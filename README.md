@@ -112,6 +112,8 @@ Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışı
 - **macOS:** `.dmg`. Uygulama henüz Apple tarafından imzalanmadığı için ilk açılışta Sistem Ayarları → Gizlilik ve Güvenlik → "Yine de Aç" gerekir.
 - **Linux:** `.AppImage` veya `.deb`.
 
+Windows sürümleri için [SignPath Foundation](https://signpath.org/) ücretsiz kod imzalama programına başvurulmuştur; onaylandığında imzalama kuralları [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) dosyasındaki gibi olacaktır. *Windows builds: application submitted to the SignPath Foundation free code signing program (free code signing provided by SignPath.io, certificate by SignPath Foundation, once approved).*
+
 ### Kaynaktan derleme
 
 ```powershell

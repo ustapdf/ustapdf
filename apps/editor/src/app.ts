@@ -1,0 +1,75 @@
+/* Shared editor state, so the viewer, panels, AI assistant and MCP bridge stay in step. */
+import type { DocEntry, Rect } from '@ustapdf/core';
+import { pdfjs, ws, ASSET_BASE } from './host';
+
+export type ToolName =
+  | 'select' | 'text' | 'highlight' | 'underline' | 'strike' | 'note' | 'pen' | 'rect' | 'ellipse' | 'arrow' | 'line'
+  | 'image' | 'signature' | 'whiteout' | 'redact' | 'link' | 'stamp' | 'model3d' | 'eraser';
+
+export interface Selection { page: number; text: string; rects: Rect[] }
+
+export const app = {
+  zoom: Number(localStorage.getItem('ustapdf.zoom')) || 1.25,
+  tool: 'select' as ToolName,
+  color: '#e53935',
+  strokeWidth: 2,
+  fontSize: 14,
+  /** current page of the active document (1-based) */
+  page: 1,
+  /** pages selected in the thumbnail strip */
+  selPages: new Set<number>(),
+  selection: undefined as Selection | undefined,
+  /* hooks filled in by the modules that own them */
+  goto: (_page: number, _rects?: Rect[], _message?: string) => {},
+  refreshViewer: (_force?: boolean) => {},
+  refreshPanels: () => {},
+  setTool: (_t: ToolName) => {},
+  viewChanged: () => {},
+  save: async (_saveAs?: boolean) => {},
+};
+
+export function activeDoc(): DocEntry | undefined {
+  try {
+    return ws.list().length ? ws.get() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** pdf.js documents for the viewer, one per open document, reloaded when the version changes. */
+const pdfCache = new Map<string, { version: number; doc: Promise<any> }>();
+
+export function getPdf(d: DocEntry): Promise<any> {
+  const c = pdfCache.get(d.id);
+  if (c && c.version === d.version) return c.doc;
+  c?.doc.then((x) => x.destroy()).catch(() => {});
+  const doc = pdfjs.getDocument({
+    data: d.bytes.slice(),
+    standardFontDataUrl: `${ASSET_BASE}pdfjs/standard_fonts/`,
+    cMapUrl: `${ASSET_BASE}pdfjs/cmaps/`,
+    cMapPacked: true,
+    wasmUrl: `${ASSET_BASE}pdfjs/wasm/`,
+    iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
+  }).promise;
+  pdfCache.set(d.id, { version: d.version, doc });
+  return doc;
+}
+
+export function dropPdf(id: string) {
+  pdfCache.get(id)?.doc.then((x) => x.destroy()).catch(() => {});
+  pdfCache.delete(id);
+}
+
+/** Desktop (Electron) bridge from preload.cjs, when running as the desktop app. */
+export interface DesktopApi {
+  openFiles(): Promise<{ name: string; path: string; data: Uint8Array }[]>;
+  saveFile(o: { name: string; path?: string; data: Uint8Array; saveAs?: boolean }): Promise<string | null>;
+  onOpenFile(fn: (f: { name: string; path: string; data: Uint8Array }) => void): void;
+  readFile(path: string): Promise<Uint8Array>;
+  /** bundled veraPDF (desktop builds that include vendor/) */
+  validatorAvailable?(): Promise<boolean>;
+  validate?(data: Uint8Array, profile: string): Promise<string>;
+  /** network access for signature time-stamps and revocation data (desktop app) */
+  pkiHttp?(url: string, body?: Uint8Array, contentType?: string): Promise<Uint8Array>;
+}
+export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;

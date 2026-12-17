@@ -1,0 +1,1397 @@
+import { z } from 'zod';
+import type { Engine } from './engine.js';
+import type { FontProvider } from './fonts.js';
+import { Workspace, DocEntry } from './workspace.js';
+import { PdfToolError, fromBase64, isPdf, toBase64 } from './util.js';
+import * as pages from './ops/pages.js';
+import * as content from './ops/content.js';
+import * as annots from './ops/annotations.js';
+import * as forms from './ops/forms.js';
+import * as document from './ops/document.js';
+import * as convert from './ops/convert.js';
+import * as eng from './ops/engineOps.js';
+import * as m3d from './ops/model3d.js';
+import * as structure from './ops/structure.js';
+import * as office from './ops/office.js';
+import * as textedit from './ops/textedit.js';
+import * as sign from './ops/sign.js';
+import * as pdfa from './ops/pdfa.js';
+import * as images from './ops/images.js';
+import * as validation from './ops/validate.js';
+import * as autotag from './ops/autotag.js';
+
+/* ================================================================== types */
+
+/** File access supplied by the host (Node file system, or the browser's uploaded/downloaded files). */
+export interface FileHost {
+  read(path: string): Promise<Uint8Array>;
+  /** returns the resolved path actually written */
+  write(path: string, bytes: Uint8Array): Promise<string>;
+  /** resolve a path relative to the working folder */
+  resolve?(path: string): string;
+  list?(dir: string, pattern?: RegExp): Promise<string[]>;
+  basename(path: string): string;
+}
+
+export interface ToolContext {
+  ws: Workspace;
+  fonts: FontProvider;
+  engine?: Engine;
+  files?: FileHost;
+  /** tag passed with workspace events, so a view can ignore its own changes */
+  origin?: string;
+  /** optional external Office converter (LibreOffice) supplied by the host */
+  office?: OfficeConverter;
+  /** optional formal validator (veraPDF) supplied by the host */
+  validator?: validation.PdfValidator;
+  /** HTTP access for time-stamp servers and certificate revocation data (default: fetch) */
+  http?: (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
+}
+
+/** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
+export const DEFAULT_TSA = 'http://timestamp.digicert.com';
+const tsaOf = (url?: string) => ({ url: url || DEFAULT_TSA });
+
+export interface OfficeConverter {
+  available(): Promise<boolean>;
+  /** convert a document (docx, xlsx, pptx, odt, doc, rtf, html…) to PDF bytes */
+  convert(bytes: Uint8Array, name: string): Promise<Uint8Array>;
+}
+
+export interface ToolImage { data: Uint8Array; mimeType: string }
+
+export interface ToolResult {
+  /** short human/AI-readable outcome */
+  text: string;
+  /** structured data (also returned as MCP structuredContent) */
+  data?: unknown;
+  images?: ToolImage[];
+  isError?: boolean;
+}
+
+export interface ToolAnnotations { readOnly?: boolean; destructive?: boolean; idempotent?: boolean; openWorld?: boolean }
+
+export type ToolCategory = 'document' | 'inspect' | 'pages' | 'content' | 'annotate' | 'forms' | 'security' | 'convert' | 'automation' | 'model3d';
+
+export interface ToolDef<S extends z.ZodObject<any> = z.ZodObject<any>> {
+  name: string;
+  title: string;
+  category: ToolCategory;
+  description: string;
+  input: S;
+  annotations?: ToolAnnotations;
+  /** needs a FileHost (paths) to be useful */
+  needsFiles?: boolean;
+  /** needs the pdf.js engine */
+  needsEngine?: boolean;
+  run(args: z.infer<S>, ctx: ToolContext): Promise<ToolResult>;
+}
+
+function tool<S extends z.ZodObject<any>>(def: ToolDef<S>): ToolDef<S> {
+  return def;
+}
+
+/* ================================================================== shared schema pieces */
+
+const COORDS = 'Coordinates are PDF points (1/72 in) on the page as displayed: origin at the TOP-LEFT, y grows downward (same as render_page images; A4 is 595x842). Use render_page with grid=true, get_text_layout or search_text to find positions.';
+
+const doc = z.string().optional().describe('Document id (e.g. "d1") or file name. Default: the active document');
+const pagesSel = (d = 'all') => z.string().optional().describe(`Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: ${d}`);
+const pageNum = z.number().int().min(1).describe('1-based page number');
+const rect = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
+const color = z.string().optional().describe('Colour: "#rrggbb", "rgb(r,g,b)" or a name (red, blue, yellow, gray...)');
+const anchor = z.enum(['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right', 'bottom-left', 'bottom-center', 'bottom-right']);
+const pageSize = z.union([z.string(), z.tuple([z.number(), z.number()])]).describe('"A4", "A4-landscape", "Letter", "A3", "A5", "Legal" ... or [width, height] in points');
+const font = z.object({
+  family: z.string().optional().describe('"Helvetica" (default), "Times", "Courier", "Noto Sans", or a .ttf/.otf path. Non-Latin-1 text (e.g. Turkish ğ ş ı) automatically uses embedded Noto Sans.'),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+});
+const fileOrData = (what: string) => ({
+  path: z.string().optional().describe(`${what} file path`),
+  base64: z.string().optional().describe(`${what} as base64 (alternative to path)`),
+});
+
+/* ================================================================== helpers */
+
+function describeDoc(ctx: ToolContext, d: DocEntry): string {
+  const s = ctx.ws.summary(d);
+  return `"${s.name}" [${s.id}] · ${s.pages} page${s.pages === 1 ? '' : 's'} · ${s.sizeKB} KB${s.unsaved ? ' · unsaved changes' : ''}`;
+}
+
+async function change(ctx: ToolContext, ref: string | undefined, label: string, fn: (b: Uint8Array) => Promise<Uint8Array>, extra?: string): Promise<ToolResult> {
+  const d = await ctx.ws.mutate(ref, label, fn, ctx.origin);
+  return { text: `✓ ${label}${extra ? ` — ${extra}` : ''}\n${describeDoc(ctx, d)} (undo available)`, data: ctx.ws.summary(d) };
+}
+
+function needFiles(ctx: ToolContext): FileHost {
+  if (!ctx.files) throw new PdfToolError('File access is not available in this environment');
+  return ctx.files;
+}
+
+async function readInput(ctx: ToolContext, a: { path?: string; base64?: string }, what: string): Promise<Uint8Array> {
+  if (a.base64) return fromBase64(a.base64);
+  if (a.path) return needFiles(ctx).read(a.path);
+  throw new PdfToolError(`Give the ${what} as path or base64`);
+}
+
+/** A PDF given as an open document reference, or as a path to a file on disk. */
+async function pdfSource(ctx: ToolContext, ref: string): Promise<{ bytes: Uint8Array; name: string }> {
+  try {
+    const d = ctx.ws.get(ref);
+    return { bytes: d.bytes, name: d.name };
+  } catch (e) {
+    if (ctx.files && /\.pdf$/i.test(ref)) {
+      const bytes = await ctx.files.read(ref);
+      return { bytes, name: ctx.files.basename(ref) };
+    }
+    throw e;
+  }
+}
+
+function baseName(name: string) {
+  return name.replace(/\.pdf$/i, '');
+}
+
+function needEngine(ctx: ToolContext): Engine {
+  if (!ctx.engine) throw new PdfToolError('Rendering engine not available');
+  return ctx.engine;
+}
+
+function clip(s: string, max: number) {
+  return s.length > max ? `${s.slice(0, max)}\n… [truncated ${s.length - max} characters — request fewer pages or raise maxChars]` : s;
+}
+
+/* ================================================================== tools */
+
+export const tools: ToolDef[] = [
+  /* -------------------------------------------------------------- document lifecycle */
+  tool({
+    name: 'open_pdf', title: 'Open PDF', category: 'document',
+    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted).',
+    input: z.object({ ...fileOrData('PDF'), name: z.string().optional().describe('Display name'), password: z.string().optional() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      let bytes = await readInput(ctx, a, 'PDF');
+      if (!isPdf(bytes)) throw new PdfToolError('That file is not a PDF');
+      if (await document.isEncrypted(bytes)) {
+        if (!a.password) throw new PdfToolError('This PDF is password protected: call open_pdf again with password');
+        bytes = await document.decrypt(bytes, a.password);
+      }
+      const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
+      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin });
+      const info = await document.getInfo(d.bytes);
+      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}`, data: { ...ctx.ws.summary(d), info } };
+    },
+  }),
+  tool({
+    name: 'create_pdf', title: 'Create blank PDF', category: 'document',
+    description: 'Create a new document with blank pages.',
+    input: z.object({ pages: z.number().int().min(1).max(500).optional(), size: pageSize.optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const d = await ctx.ws.add(await convert.createBlank(a.pages ?? 1, a.size ?? 'A4'), a.name ?? 'new.pdf', { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'text_to_pdf', title: 'Create PDF from text / Markdown', category: 'convert',
+    description: 'Typeset text or light Markdown (# headings, - lists, 1. lists, > quotes, | tables |, --- rules, "<<<pagebreak>>>") into a new, nicely formatted PDF. Full Unicode. Great for writing reports, letters, summaries.',
+    input: z.object({ text: z.string(), name: z.string().optional(), title: z.string().optional(), size: pageSize.optional(), fontSize: z.number().min(5).max(40).optional(), margin: z.number().optional(), family: z.string().optional() }),
+    async run(a, ctx) {
+      const bytes = await convert.textToPdf(ctx.fonts, a.text, { size: a.size, fontSize: a.fontSize, margin: a.margin, title: a.title, family: a.family });
+      const d = await ctx.ws.add(bytes, a.name ?? (a.title ? `${a.title}.pdf` : 'text.pdf'), { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'images_to_pdf', title: 'Images to PDF', category: 'convert', needsFiles: true,
+    description: 'Build a PDF from PNG/JPEG images, one per page (e.g. scans or photos).',
+    input: z.object({ paths: z.array(z.string()).min(1), size: z.union([z.literal('fit'), pageSize]).optional().describe('"fit" = page matches image (default), or a paper size'), margin: z.number().optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const f = needFiles(ctx);
+      const imgs = await Promise.all(a.paths.map((p) => f.read(p)));
+      const d = await ctx.ws.add(await convert.imagesToPdf(imgs, { size: a.size as any, margin: a.margin }), a.name ?? 'images.pdf', { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)} from ${imgs.length} image(s)`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'list_documents', title: 'List open documents', category: 'document',
+    description: 'List documents open in this session, with ids, page counts, unsaved state and undo availability.',
+    input: z.object({}),
+    annotations: { readOnly: true, idempotent: true },
+    async run(_a, ctx) {
+      const list = ctx.ws.list().map((d) => ctx.ws.summary(d));
+      return { text: list.length ? list.map((s) => `${s.active ? '▶' : ' '} [${s.id}] ${s.name} · ${s.pages}p${s.unsaved ? ' · unsaved' : ''}${s.path ? ` · ${s.path}` : ''}`).join('\n') : 'No documents open.', data: { documents: list } };
+    },
+  }),
+  tool({
+    name: 'select_document', title: 'Switch active document', category: 'document',
+    description: 'Make another open document the active one (the default target of other tools).',
+    input: z.object({ doc: z.string() }),
+    async run(a, ctx) {
+      const d = ctx.ws.activate(a.doc, ctx.origin);
+      return { text: `Active: ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'save_pdf', title: 'Save PDF', category: 'document', needsFiles: true,
+    description: 'Write a document to disk. Without path it overwrites the file it was opened from. Optionally password-protect the written file (AES-256) without changing the open copy.',
+    input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const f = needFiles(ctx);
+      const d = ctx.ws.get(a.doc);
+      const target = a.path ?? d.path;
+      if (!target) throw new PdfToolError('This document has no file yet: give a path');
+      let out = d.bytes;
+      if (a.userPassword || a.ownerPassword) out = await document.encrypt(out, { userPassword: a.userPassword, ownerPassword: a.ownerPassword });
+      const resolved = f.resolve ? f.resolve(target) : target;
+      if (a.path && resolved !== d.path && !a.overwrite) {
+        let exists = false;
+        try { await f.read(a.path); exists = true; } catch { /* does not exist */ }
+        if (exists) throw new PdfToolError(`"${a.path}" already exists. Pass overwrite=true to replace it.`);
+      }
+      const written = await f.write(target, out);
+      ctx.ws.markSaved(d, a.userPassword || a.ownerPassword ? d.path : written, ctx.origin);
+      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}`, data: { path: written, bytes: out.byteLength } };
+    },
+  }),
+  tool({
+    name: 'close_document', title: 'Close document', category: 'document',
+    description: 'Close an open document (unsaved changes are discarded).',
+    input: z.object({ doc }),
+    async run(a, ctx) {
+      const d = ctx.ws.close(a.doc, ctx.origin);
+      return { text: `Closed ${d.name}${d.dirty ? ' (had unsaved changes)' : ''}` };
+    },
+  }),
+  tool({
+    name: 'rename_document', title: 'Rename document', category: 'document',
+    description: 'Change the display name of an open document (used as default file name when saving/exporting).',
+    input: z.object({ doc, name: z.string() }),
+    async run(a, ctx) {
+      const d = ctx.ws.rename(a.doc, a.name);
+      return { text: `Renamed → ${describeDoc(ctx, d)}` };
+    },
+  }),
+  tool({
+    name: 'undo', title: 'Undo', category: 'document',
+    description: 'Undo the last change(s) to a document.',
+    input: z.object({ doc, steps: z.number().int().min(1).max(40).optional() }),
+    async run(a, ctx) {
+      const r = ctx.ws.undo(a.doc, a.steps ?? 1, ctx.origin);
+      return { text: `Undid: ${r.undone.join(', ')}\n${describeDoc(ctx, r.doc)}` };
+    },
+  }),
+  tool({
+    name: 'redo', title: 'Redo', category: 'document',
+    description: 'Redo change(s) previously undone.',
+    input: z.object({ doc, steps: z.number().int().min(1).max(40).optional() }),
+    async run(a, ctx) {
+      const r = ctx.ws.redo(a.doc, a.steps ?? 1, ctx.origin);
+      return { text: `Redid: ${r.redone.join(', ')}\n${describeDoc(ctx, r.doc)}` };
+    },
+  }),
+  tool({
+    name: 'get_history', title: 'Edit history', category: 'document',
+    description: 'Show the list of changes that can be undone / redone.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const hist = d.history.map((h, i) => ({ step: i + 1, label: h.label, at: new Date(h.at).toISOString() }));
+      return { text: hist.length ? hist.map((h) => `${h.step}. ${h.label}`).join('\n') + (d.future.length ? `\n(redo: ${d.future.map((f) => f.label).reverse().join(', ')})` : '') : 'No changes yet.', data: { history: hist, redo: d.future.map((f) => f.label).reverse() } };
+    },
+  }),
+
+  /* -------------------------------------------------------------- inspection */
+  tool({
+    name: 'get_info', title: 'Document info', category: 'inspect',
+    description: 'Page count, page sizes and rotation, metadata, form/annotation/bookmark/attachment counts.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const info = await document.getInfo(d.bytes);
+      const sizes = new Map<string, number[]>();
+      for (const p of info.pages) {
+        const k = `${p.sizeName ?? `${p.width}x${p.height}pt`}${p.rotation ? ` rot ${p.rotation}` : ''}`;
+        sizes.set(k, [...(sizes.get(k) ?? []), p.page]);
+      }
+      const m = Object.entries(info.metadata).filter(([, v]) => v).map(([k, v]) => `  ${k}: ${v}`).join('\n');
+      return {
+        text: `${describeDoc(ctx, d)}\nPDF ${info.pdfVersion ?? '?'} · pages: ${[...sizes].map(([k, v]) => `${k} (${v.length})`).join(', ')}\nForm fields: ${info.fieldCount} · annotations: ${info.annotationCount} · bookmarks: ${info.outlineCount} · attachments: ${info.attachmentCount}${m ? `\nMetadata:\n${m}` : ''}`,
+        data: info,
+      };
+    },
+  }),
+  tool({
+    name: 'get_text', title: 'Extract text', category: 'inspect', needsEngine: true,
+    description: 'Extract the text of pages (reading order). Use for reading, summarising, translating, Q&A. Scanned pages have no text — run ocr first.',
+    input: z.object({ doc, pages: pagesSel(), maxChars: z.number().int().min(500).max(400000).optional().describe('Default 60000') }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
+      const joined = res.map((p) => `--- page ${p.page} ---\n${p.text || '[no text layer: image-only page, try ocr]'}`).join('\n\n');
+      return { text: clip(joined, a.maxChars ?? 60000), data: { pages: res.map((p) => ({ page: p.page, chars: p.text.length })) } };
+    },
+  }),
+  tool({
+    name: 'get_text_layout', title: 'Text with positions', category: 'inspect', needsEngine: true,
+    description: `Text runs of one page with their bounding boxes. ${COORDS}`,
+    input: z.object({ doc, page: pageNum, maxItems: z.number().int().optional().describe('Default 600') }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const pt = await needEngine(ctx).pageText(d.bytes, a.page);
+      const items = pt.items.filter((i) => i.str.trim()).slice(0, a.maxItems ?? 600);
+      return {
+        text: `Page ${a.page} (${Math.round(pt.width)}x${Math.round(pt.height)} pt), ${items.length} runs:\n` + items.map((i) => `[x=${i.x} y=${i.y} w=${i.width} h=${i.height} size=${i.fontSize}] ${i.str}`).join('\n'),
+        data: { width: pt.width, height: pt.height, items },
+      };
+    },
+  }),
+  tool({
+    name: 'search_text', title: 'Search text', category: 'inspect', needsEngine: true,
+    description: `Find text (plain or regex, case-insensitive by default, Turkish-i tolerant). Returns page, context and rects you can pass to highlight/redact/link tools. ${COORDS}`,
+    input: z.object({ doc, query: z.string(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), pages: pagesSel(), limit: z.number().int().min(1).max(2000).optional() }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const hits = await eng.searchText(ctx.engine, d.bytes, a.query, a);
+      const byPage = new Map<number, number>();
+      hits.forEach((h) => byPage.set(h.page, (byPage.get(h.page) ?? 0) + 1));
+      return {
+        text: hits.length
+          ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more in data` : '')
+          : 'No matches.',
+        data: { count: hits.length, hits },
+      };
+    },
+  }),
+  tool({
+    name: 'render_page', title: 'Look at a page', category: 'inspect', needsEngine: true,
+    description: 'Render a page to an image so you can SEE it (layout, scans, signatures, charts, where to place things). grid=true overlays a coordinate grid labelled in points. highlight shows search hits.',
+    input: z.object({
+      doc, page: pageNum, dpi: z.number().min(30).max(300).optional().describe('Default 100'),
+      grid: z.union([z.boolean(), z.number().min(10)]).optional().describe('true = grid every 50 pt, or a step in pt'),
+      highlight: z.string().optional().describe('Mark occurrences of this text on the image'),
+      region: rect.optional().describe('Crop to this area (points) to zoom in; combine with higher dpi'),
+    }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      const marks = a.highlight ? (await eng.searchText(e, d.bytes, a.highlight, { pages: String(a.page) })).flatMap((h) => h.rects) : undefined;
+      const r = await e.renderPage(d.bytes, a.page, { dpi: a.dpi ?? (a.region ? 200 : 100), grid: a.grid, marks, region: a.region, format: 'png' });
+      const where = r.region ? ` Region x=${Math.round(r.region.x)} y=${Math.round(r.region.y)} ${Math.round(r.region.width)}x${Math.round(r.region.height)} pt (image px / ${r.scale.toFixed(3)} + region origin = page pt).` : '';
+      return {
+        text: `Page ${a.page}/${d.pageCount} of ${d.name}: ${Math.round(r.pageWidth)}x${Math.round(r.pageHeight)} pt rendered at ${r.widthPx}x${r.heightPx}px (1 pt = ${r.scale.toFixed(3)} px).${marks ? ` ${marks.length} highlight(s).` : ''}${where}`,
+        images: [{ data: r.data, mimeType: r.mimeType }],
+        data: { page: a.page, widthPt: r.pageWidth, heightPt: r.pageHeight, widthPx: r.widthPx, heightPx: r.heightPx, pxPerPt: r.scale, region: r.region },
+      };
+    },
+  }),
+  tool({
+    name: 'find_sensitive_data', title: 'Find personal data', category: 'security', needsEngine: true,
+    description: 'Detect personal/sensitive data (validated): e-mail, phone, T.C. Kimlik No (checksum), IBAN (mod-97), payment cards (Luhn), IP addresses, dates. Returns rects ready for redact.',
+    input: z.object({ doc, kinds: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional().describe('Default: email, phone, tckn, iban, creditCard'), pages: pagesSel() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const hits = await eng.findSensitive(ctx.engine, d.bytes, a.kinds, a.pages);
+      return { text: hits.length ? `${hits.length} item(s):\n` + hits.map((h) => `p${h.page} ${h.kind}: ${h.text}`).join('\n') : 'No sensitive data found.', data: { hits } };
+    },
+  }),
+  tool({
+    name: 'compare_documents', title: 'Compare documents', category: 'inspect', needsEngine: true,
+    description: 'Text diff between two PDFs (open documents or file paths): added / removed lines with page numbers.',
+    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)') }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const A = await pdfSource(ctx, a.a), B = await pdfSource(ctx, a.b);
+      const r = await eng.compareText(ctx.engine, A.bytes, B.bytes);
+      return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + r.changes.slice(0, 150).map((c) => `${c.op} [${c.page}] ${c.text}`).join('\n'), data: r };
+    },
+  }),
+
+  /* -------------------------------------------------------------- pages */
+  tool({
+    name: 'merge_documents', title: 'Merge PDFs', category: 'pages',
+    description: 'Combine documents (open docs or file paths), optionally choosing pages from each, into a NEW document which becomes active.',
+    input: z.object({ sources: z.array(z.object({ doc: z.string().describe('id, name or path'), pages: z.string().optional() })).min(1), name: z.string().optional() }),
+    async run(a, ctx) {
+      const srcs = await Promise.all(a.sources.map(async (s) => ({ ...(await pdfSource(ctx, s.doc)), pages: s.pages })));
+      const d = await ctx.ws.add(await pages.merge(srcs), a.name ?? 'merged.pdf', { origin: ctx.origin });
+      return { text: `Merged ${srcs.map((s) => s.name).join(' + ')} → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'extract_pages', title: 'Extract pages', category: 'pages',
+    description: 'Copy selected pages (in the given order) into a NEW document; the original is unchanged.',
+    input: z.object({ doc, pages: z.string(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const src = ctx.ws.get(a.doc);
+      const d = await ctx.ws.add(await pages.extractPages(src.bytes, a.pages), a.name ?? `${baseName(src.name)} p${a.pages.replace(/[^\w-]+/g, '_')}.pdf`, { origin: ctx.origin });
+      return { text: `Extracted → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'split_document', title: 'Split PDF', category: 'pages',
+    description: 'Split into several NEW documents: by ranges ["1-3","4-10"], every N pages, or one per page. With outputDir (and file access) the parts are also written to disk.',
+    input: z.object({ doc, mode: z.enum(['ranges', 'every', 'single']), ranges: z.array(z.string()).optional(), n: z.number().int().min(1).optional(), outputDir: z.string().optional() }),
+    async run(a, ctx) {
+      const src = ctx.ws.get(a.doc);
+      const opts: pages.SplitMode = a.mode === 'ranges' ? { mode: 'ranges', ranges: a.ranges ?? [] } : a.mode === 'every' ? { mode: 'every', n: a.n ?? 1 } : { mode: 'single' };
+      if (opts.mode === 'ranges' && !opts.ranges.length) throw new PdfToolError('mode "ranges" needs ranges');
+      const parts = await pages.split(src.bytes, opts);
+      const out: string[] = [];
+      for (const [i, p] of parts.entries()) {
+        const name = `${baseName(src.name)}-${String(i + 1).padStart(2, '0')}.pdf`;
+        if (a.outputDir) out.push(await needFiles(ctx).write(`${a.outputDir.replace(/[\\/]$/, '')}/${name}`, p.bytes));
+        else out.push(`[${(await ctx.ws.add(p.bytes, name, { activate: false, origin: ctx.origin })).id}] ${name} (pages ${p.pages})`);
+      }
+      return { text: `Split ${src.name} into ${parts.length} part(s):\n${out.join('\n')}`, data: { parts: out } };
+    },
+  }),
+  tool({
+    name: 'delete_pages', title: 'Delete pages', category: 'pages',
+    description: 'Remove pages from the document.',
+    input: z.object({ doc, pages: z.string() }),
+    annotations: { destructive: true },
+    run: (a, ctx) => change(ctx, a.doc, `delete pages ${a.pages}`, (b) => pages.deletePages(b, a.pages)),
+  }),
+  tool({
+    name: 'rotate_pages', title: 'Rotate pages', category: 'pages',
+    description: 'Rotate pages by a multiple of 90° clockwise (negative = counter-clockwise). absolute=true sets the rotation instead of adding.',
+    input: z.object({ doc, pages: pagesSel(), angle: z.number().int().describe('90, 180, 270, -90'), absolute: z.boolean().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `rotate ${a.pages ?? 'all'} by ${a.angle}°`, (b) => pages.rotatePages(b, a.pages ?? 'all', a.angle, a.absolute)),
+  }),
+  tool({
+    name: 'reorder_pages', title: 'Reorder pages', category: 'pages',
+    description: 'Rebuild the page order from a list of current page numbers, e.g. "3,1,2,4-10". Pages left out are removed, repeated pages are duplicated.',
+    input: z.object({ doc, order: z.string() }),
+    annotations: { destructive: true },
+    run: (a, ctx) => change(ctx, a.doc, `reorder pages → ${a.order}`, (b) => pages.reorderPages(b, a.order)),
+  }),
+  tool({
+    name: 'move_pages', title: 'Move pages', category: 'pages',
+    description: 'Move selected pages so they start at position `to` (1-based) in the result.',
+    input: z.object({ doc, pages: z.string(), to: z.number().int().min(1) }),
+    run: (a, ctx) => change(ctx, a.doc, `move pages ${a.pages} to ${a.to}`, (b) => pages.movePages(b, a.pages, a.to)),
+  }),
+  tool({
+    name: 'duplicate_pages', title: 'Duplicate pages', category: 'pages',
+    description: 'Insert copies of pages right after each original.',
+    input: z.object({ doc, pages: z.string(), copies: z.number().int().min(1).max(50).optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `duplicate pages ${a.pages}`, (b) => pages.duplicatePages(b, a.pages, a.copies ?? 1)),
+  }),
+  tool({
+    name: 'reverse_pages', title: 'Reverse page order', category: 'pages',
+    description: 'Reverse the order of all pages.',
+    input: z.object({ doc }),
+    run: (a, ctx) => change(ctx, a.doc, 'reverse page order', (b) => pages.reversePages(b)),
+  }),
+  tool({
+    name: 'insert_blank_pages', title: 'Insert blank pages', category: 'pages',
+    description: 'Insert blank pages after page `after` (0 = at the start). Size defaults to the neighbouring page.',
+    input: z.object({ doc, after: z.number().int().min(0), count: z.number().int().min(1).max(200).optional(), size: pageSize.optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `insert ${a.count ?? 1} blank page(s) after ${a.after}`, (b) => pages.insertBlankPages(b, a.after, a.count ?? 1, a.size as any)),
+  }),
+  tool({
+    name: 'insert_pdf', title: 'Insert pages from another PDF', category: 'pages',
+    description: 'Insert pages of another document (open doc or path) after page `after` (0 = at the start).',
+    input: z.object({ doc, source: z.string().describe('id, name or path'), sourcePages: z.string().optional(), after: z.number().int().min(0) }),
+    async run(a, ctx) {
+      const src = await pdfSource(ctx, a.source);
+      return change(ctx, a.doc, `insert ${src.name}${a.sourcePages ? ` p${a.sourcePages}` : ''} after page ${a.after}`, (b) => pages.insertPdf(b, src.bytes, a.after, a.sourcePages));
+    },
+  }),
+  tool({
+    name: 'crop_pages', title: 'Crop pages', category: 'pages',
+    description: `Crop pages with margins (points from each visible edge) or to an exact rect. ${COORDS}`,
+    input: z.object({ doc, pages: pagesSel(), top: z.number().optional(), right: z.number().optional(), bottom: z.number().optional(), left: z.number().optional(), rect: rect.optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `crop pages ${a.pages ?? 'all'}`, (b) => pages.cropPages(b, a.pages ?? 'all', a.rect ?? { top: a.top, right: a.right, bottom: a.bottom, left: a.left })),
+  }),
+  tool({
+    name: 'resize_pages', title: 'Change page size', category: 'pages',
+    description: 'Change paper size. fit = scale content proportionally (default), stretch = fill, canvas = keep 100% scale and only change paper. Annotations on resized pages are dropped.',
+    input: z.object({ doc, pages: pagesSel(), size: pageSize, mode: z.enum(['fit', 'stretch', 'canvas']).optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `resize pages ${a.pages ?? 'all'} to ${JSON.stringify(a.size)}`, (b) => pages.resizePages(b, a.pages ?? 'all', a.size as any, a.mode)),
+  }),
+  tool({
+    name: 'n_up', title: 'N-up layout', category: 'pages',
+    description: 'Create a NEW document with several pages per sheet (2, 4, 6, 8, 9, 16) — handouts, booklets proofs.',
+    input: z.object({ doc, perSheet: z.union([z.literal(2), z.literal(4), z.literal(6), z.literal(8), z.literal(9), z.literal(16)]), size: pageSize.optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const src = ctx.ws.get(a.doc);
+      const d = await ctx.ws.add(await pages.nUp(src.bytes, a.perSheet, (a.size as any) ?? (a.perSheet === 2 || a.perSheet === 8 ? 'A4-landscape' : 'A4')), a.name ?? `${baseName(src.name)} ${a.perSheet}-up.pdf`, { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+
+  /* -------------------------------------------------------------- content */
+  tool({
+    name: 'add_text', title: 'Add text', category: 'content',
+    description: `Draw text on pages (permanent page content). Supports multi-line with wrapping (maxWidth), alignment, rotation, background box, underline/strike, any Unicode. Place with x/y (top-left of the text box) or an anchor preset. ${COORDS}`,
+    input: z.object({
+      doc, pages: pagesSel('1'), text: z.string(), x: z.number().optional(), y: z.number().optional(), anchor: anchor.optional(), margin: z.number().optional(),
+      size: z.number().min(1).max(500).optional().describe('Font size in pt (default 12)'), color, font: font.optional(), opacity: z.number().min(0).max(1).optional(),
+      maxWidth: z.number().optional(), lineHeight: z.number().optional().describe('Multiple of size (default 1.2)'), align: z.enum(['left', 'center', 'right']).optional(),
+      rotate: z.number().optional().describe('Degrees counter-clockwise'), background: z.string().optional(), underline: z.boolean().optional(), strike: z.boolean().optional(),
+    }),
+    run: (a, ctx) => change(ctx, a.doc, `add text "${a.text.slice(0, 30)}${a.text.length > 30 ? '…' : ''}"`, (b) => content.addText(b, ctx.fonts, { ...a, ...a.font })),
+  }),
+  tool({
+    name: 'add_image', title: 'Add image / signature', category: 'content',
+    description: `Place a PNG/JPEG (logo, photo, scanned signature) on pages. Give width or height to keep aspect ratio. ${COORDS}`,
+    input: z.object({ doc, pages: pagesSel('1'), ...fileOrData('Image'), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), anchor: anchor.optional(), margin: z.number().optional(), opacity: z.number().min(0).max(1).optional(), rotate: z.number().optional() }),
+    async run(a, ctx) {
+      const image = await readInput(ctx, a, 'image');
+      return change(ctx, a.doc, 'add image', (b) => content.addImage(b, { ...a, image }));
+    },
+  }),
+  tool({
+    name: 'add_shapes', title: 'Draw shapes', category: 'content',
+    description: `Draw rectangles, ellipses, lines, arrows, polylines or freehand ink strokes. ${COORDS}`,
+    input: z.object({
+      doc, pages: pagesSel('1'),
+      shapes: z.array(z.object({
+        type: z.enum(['rectangle', 'ellipse', 'line', 'arrow', 'polyline', 'ink']),
+        x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), radius: z.number().optional(),
+        x1: z.number().optional(), y1: z.number().optional(), x2: z.number().optional(), y2: z.number().optional(),
+        points: z.array(z.tuple([z.number(), z.number()])).optional(), closed: z.boolean().optional(),
+        strokes: z.array(z.array(z.tuple([z.number(), z.number()]))).optional(),
+        stroke: z.string().optional(), fill: z.string().optional(), strokeWidth: z.number().optional(), opacity: z.number().optional(), dash: z.array(z.number()).optional(),
+      })).min(1),
+    }),
+    run: (a, ctx) => change(ctx, a.doc, `draw ${a.shapes.length} shape(s)`, (b) => content.addShapes(b, a.pages ?? '1', a.shapes as any)),
+  }),
+  tool({
+    name: 'whiteout', title: 'White-out areas', category: 'content',
+    description: 'Cover areas with an opaque colour (cosmetic: the text underneath is still in the file — use redact to really remove it).',
+    input: z.object({ doc, page: pageNum, rects: z.array(rect).min(1), color }),
+    run: (a, ctx) => change(ctx, a.doc, `white-out ${a.rects.length} area(s) on p${a.page}`, (b) => content.whiteout(b, a.page, a.rects, a.color)),
+  }),
+  tool({
+    name: 'add_watermark', title: 'Watermark', category: 'content',
+    description: 'Add a text or image watermark (diagonal by default), centred or tiled, semi-transparent.',
+    input: z.object({ doc, pages: pagesSel(), text: z.string().optional(), ...fileOrData('Watermark image'), size: z.number().optional(), color, opacity: z.number().min(0).max(1).optional(), angle: z.number().optional(), mode: z.enum(['center', 'tile']).optional(), font: font.optional(), width: z.number().optional() }),
+    async run(a, ctx) {
+      const image = a.path || a.base64 ? await readInput(ctx, a, 'image') : undefined;
+      return change(ctx, a.doc, `watermark "${a.text ?? 'image'}"`, (b) => content.addWatermark(b, ctx.fonts, { ...a, image }));
+    },
+  }),
+  tool({
+    name: 'add_header_footer', title: 'Header & footer', category: 'content',
+    description: 'Add headers/footers with left/center/right slots. Placeholders: {page} {total} {date} {title} {bates}. E.g. footer.center = "Sayfa {page} / {total}". Bates numbering: {bates} with batesPrefix/batesDigits.',
+    input: z.object({
+      doc, pages: pagesSel(),
+      header: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
+      footer: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
+      size: z.number().optional(), color, margin: z.number().optional(), font: font.optional(), startNumber: z.number().int().optional(),
+      batesPrefix: z.string().optional(), batesDigits: z.number().int().optional(), date: z.string().optional(), title: z.string().optional(),
+    }),
+    run: (a, ctx) => change(ctx, a.doc, 'add header/footer', (b) => content.addHeaderFooter(b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'add_page_numbers', title: 'Page numbers', category: 'content',
+    description: 'Number pages. format placeholders {page} {total}, e.g. "{page}", "Page {page} of {total}", "Sayfa {page}/{total}".',
+    input: z.object({ doc, pages: pagesSel(), format: z.string().optional(), position: z.enum(['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left']).optional(), size: z.number().optional(), color, margin: z.number().optional(), startNumber: z.number().int().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, 'add page numbers', (b) => content.addPageNumbers(b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'add_stamp', title: 'Stamp', category: 'content',
+    description: `Rubber-stamp style label. Presets: ${content.stampPresets.join(', ')}; or custom text (+ subtext such as a date/name).`,
+    input: z.object({ doc, pages: pagesSel('1'), preset: z.string().optional(), text: z.string().optional(), subtext: z.string().optional(), color, x: z.number().optional(), y: z.number().optional(), anchor: anchor.optional(), size: z.number().optional(), angle: z.number().optional(), opacity: z.number().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `stamp ${a.preset ?? a.text}`, (b) => content.addStamp(b, ctx.fonts, a)),
+  }),
+
+  /* -------------------------------------------------------------- annotations */
+  tool({
+    name: 'highlight_text', title: 'Highlight / underline / strike', category: 'annotate', needsEngine: true,
+    description: 'Add real highlight/underline/strike-out/squiggly annotations, either on every match of `query` or on explicit rects of one page. Optional comment note.',
+    input: z.object({ doc, query: z.string().optional(), regex: z.boolean().optional(), pages: pagesSel(), page: pageNum.optional(), rects: z.array(rect).optional(), kind: z.enum(['Highlight', 'Underline', 'StrikeOut', 'Squiggly']).optional(), color, opacity: z.number().optional(), note: z.string().optional(), author: z.string().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      let groups: { page: number; rects: annots.Rect[] }[] = [];
+      if (a.query) groups = (await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, pages: a.pages })).map((h) => ({ page: h.page, rects: h.rects }));
+      else if (a.page && a.rects?.length) groups = [{ page: a.page, rects: a.rects }];
+      else throw new PdfToolError('Give query, or page + rects');
+      if (!groups.length) return { text: `No matches for "${a.query}" — nothing highlighted.` };
+      return change(ctx, a.doc, `${(a.kind ?? 'highlight').toLowerCase()} ${a.query ? `"${a.query}"` : `${a.rects!.length} area(s)`}`, async (b) => {
+        for (const g of groups) b = await annots.addTextMarkup(b, { ...g, kind: a.kind, color: a.color, opacity: a.opacity, note: a.note, author: a.author });
+        return b;
+      }, `${groups.length} mark(s)`);
+    },
+  }),
+  tool({
+    name: 'add_note', title: 'Sticky note', category: 'annotate',
+    description: `Add a sticky-note comment at a point. ${COORDS}`,
+    input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), text: z.string(), author: z.string().optional(), color, icon: z.enum(['Comment', 'Note', 'Help', 'Insert', 'Key', 'NewParagraph', 'Paragraph']).optional(), open: z.boolean().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `note on p${a.page}`, (b) => annots.addNote(b, a)),
+  }),
+  tool({
+    name: 'add_text_box_annotation', title: 'Text box (editable)', category: 'annotate',
+    description: `Add an editable FreeText annotation (typewriter box readers can edit later). For permanent text use add_text. ${COORDS}`,
+    input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), text: z.string(), size: z.number().optional(), color, border: z.string().optional(), background: z.string().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `text box on p${a.page}`, (b) => annots.addFreeTextAnnotation(b, a)),
+  }),
+  tool({
+    name: 'add_link', title: 'Add link', category: 'annotate',
+    description: `Make an area clickable: open a URL or jump to a page. Tip: use search_text to get the rect of a word. ${COORDS}`,
+    input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), url: z.string().optional(), toPage: z.number().int().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `link on p${a.page} → ${a.url ?? `page ${a.toPage}`}`, (b) => annots.addLink(b, a)),
+  }),
+  tool({
+    name: 'list_annotations', title: 'List annotations', category: 'annotate',
+    description: 'List comments, highlights, links etc. with page, index, type, rect, text and author.',
+    input: z.object({ doc, pages: pagesSel() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const list = await annots.listAnnotations(ctx.ws.get(a.doc).bytes, a.pages);
+      const visible = list.filter((x) => x.type !== 'Widget' && x.type !== 'Popup');
+      return { text: visible.length ? visible.map((x) => `p${x.page} #${x.index} ${x.type}${x.author ? ` by ${x.author}` : ''}${x.contents ? `: ${x.contents}` : ''}${x.url ? ` → ${x.url}` : ''}`).join('\n') : 'No annotations (form widgets excluded).', data: { annotations: list } };
+    },
+  }),
+  tool({
+    name: 'remove_annotations', title: 'Remove annotations', category: 'annotate',
+    description: 'Delete annotations by page, type (e.g. ["Highlight","Text","Link"]) and/or index from list_annotations. Form fields are kept unless includeWidgets.',
+    input: z.object({ doc, pages: pagesSel(), types: z.array(z.string()).optional(), indices: z.array(z.number().int()).optional(), includeWidgets: z.boolean().optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      let removed = 0;
+      const r = await change(ctx, a.doc, 'remove annotations', async (b) => { const x = await annots.removeAnnotations(b, a); removed = x.removed; return x.bytes; });
+      r.text = r.text.replace('remove annotations', `removed ${removed} annotation(s)`);
+      return r;
+    },
+  }),
+  tool({
+    name: 'flatten', title: 'Flatten annotations / form', category: 'annotate',
+    description: 'Burn annotations (and with includeForms, form fields) into the page so they can no longer be edited.',
+    input: z.object({ doc, pages: pagesSel(), includeForms: z.boolean().optional() }),
+    annotations: { destructive: true },
+    run: (a, ctx) => change(ctx, a.doc, 'flatten', async (b) => (await annots.flattenAnnotations(b, { pages: a.pages, includeWidgets: a.includeForms })).bytes),
+  }),
+
+  /* -------------------------------------------------------------- forms */
+  tool({
+    name: 'list_form_fields', title: 'Form fields', category: 'forms',
+    description: 'List fillable form fields: name, type, current value, options, required, position.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const f = await forms.listFields(ctx.ws.get(a.doc).bytes);
+      return {
+        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
+        data: { fields: f },
+      };
+    },
+  }),
+  tool({
+    name: 'fill_form', title: 'Fill form', category: 'forms',
+    description: 'Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. flatten=true makes the result non-editable.',
+    input: z.object({ doc, values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])), flatten: z.boolean().optional() }),
+    async run(a, ctx) {
+      let info = { filled: [] as string[], errors: [] as string[] };
+      const r = await change(ctx, a.doc, `fill ${Object.keys(a.values).length} field(s)`, async (b) => {
+        const x = await forms.fillFields(b, ctx.fonts, a.values, a.flatten);
+        info = x;
+        return x.bytes;
+      });
+      r.text += `\nFilled: ${info.filled.length}${info.errors.length ? `\nProblems:\n${info.errors.join('\n')}` : ''}`;
+      r.data = { ...(r.data as object), ...info };
+      return r;
+    },
+  }),
+  tool({
+    name: 'create_form_field', title: 'Create form field', category: 'forms',
+    description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field. ${COORDS}`,
+    input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `create ${a.type} field "${a.name}"`, (b) => forms.createField(b, ctx.fonts, a)),
+  }),
+
+  /* -------------------------------------------------------------- document properties */
+  tool({
+    name: 'set_metadata', title: 'Set metadata', category: 'document',
+    description: 'Set title, author, subject, keywords, creator, producer, language (e.g. "tr-TR").',
+    input: z.object({ doc, title: z.string().optional(), author: z.string().optional(), subject: z.string().optional(), keywords: z.union([z.string(), z.array(z.string())]).optional(), creator: z.string().optional(), producer: z.string().optional(), language: z.string().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, 'set metadata', (b) => document.setMetadata(b, a)),
+  }),
+  tool({
+    name: 'get_outline', title: 'Bookmarks', category: 'document',
+    description: 'Read the bookmark (outline / table of contents) tree.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const o = await document.getOutline(ctx.ws.get(a.doc).bytes);
+      const lines: string[] = [];
+      const walk = (items: document.OutlineItem[], depth: number) => items.forEach((i) => { lines.push(`${'  '.repeat(depth)}- ${i.title}${i.page ? ` (p${i.page})` : ''}`); if (i.children) walk(i.children, depth + 1); });
+      walk(o, 0);
+      return { text: lines.length ? lines.join('\n') : 'No bookmarks.', data: { outline: o } };
+    },
+  }),
+  tool({
+    name: 'set_outline', title: 'Set bookmarks', category: 'document',
+    description: 'Replace the bookmark tree, e.g. [{"title":"Giriş","page":1},{"title":"Bölüm 1","page":3,"children":[{"title":"1.1","page":4}]}]. Tip: build it from get_text headings.',
+    input: z.object({ doc, items: z.array(z.any()).describe('[{title, page, children?}]') }),
+    run: (a, ctx) => change(ctx, a.doc, `set ${a.items.length} top-level bookmark(s)`, (b) => document.setOutline(b, a.items as any)),
+  }),
+  tool({
+    name: 'list_attachments', title: 'List attachments', category: 'document',
+    description: 'List files embedded in the PDF.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const l = await document.listAttachments(ctx.ws.get(a.doc).bytes);
+      return { text: l.length ? l.map((x) => `• ${x.name} (${Math.round(x.size / 1024)} KB)${x.description ? ` — ${x.description}` : ''}`).join('\n') : 'No attachments.', data: { attachments: l } };
+    },
+  }),
+  tool({
+    name: 'add_attachment', title: 'Attach file', category: 'document', needsFiles: true,
+    description: 'Embed any file (spreadsheet, XML e-invoice, image...) inside the PDF.',
+    input: z.object({ doc, ...fileOrData('File'), name: z.string().optional(), mimeType: z.string().optional(), description: z.string().optional() }),
+    async run(a, ctx) {
+      const bytes = await readInput(ctx, a, 'file');
+      const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'attachment.bin');
+      return change(ctx, a.doc, `attach ${name}`, (b) => document.addAttachment(b, bytes, name, a));
+    },
+  }),
+  tool({
+    name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true,
+    description: 'Save an embedded file to disk.',
+    input: z.object({ doc, name: z.string(), path: z.string().optional().describe('Default: the attachment name in the working folder') }),
+    async run(a, ctx) {
+      const bytes = await document.getAttachment(ctx.ws.get(a.doc).bytes, a.name);
+      const p = await needFiles(ctx).write(a.path ?? a.name, bytes);
+      return { text: `Wrote ${a.name} → ${p} (${Math.round(bytes.byteLength / 1024)} KB)`, data: { path: p } };
+    },
+  }),
+  tool({
+    name: 'remove_attachments', title: 'Remove attachments', category: 'document',
+    description: 'Remove embedded files (all, or by name).',
+    input: z.object({ doc, names: z.array(z.string()).optional() }),
+    annotations: { destructive: true },
+    run: (a, ctx) => change(ctx, a.doc, 'remove attachments', (b) => document.removeAttachments(b, a.names)),
+  }),
+
+  /* -------------------------------------------------------------- security */
+  tool({
+    name: 'redact', title: 'Redact (permanently remove)', category: 'security', needsEngine: true,
+    description: 'TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images). Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
+    input: z.object({
+      doc, query: z.string().optional(), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
+      sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
+      areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
+    }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const areas = [...(a.areas ?? [])];
+      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects });
+      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects });
+      if (!areas.length) return { text: 'Nothing matched — no changes made.' };
+      let pagesDone: number[] = [];
+      const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
+        const x = await eng.redact(ctx.engine, b, areas, a.dpi);
+        pagesDone = x.pages;
+        return x.bytes;
+      });
+      r.text += `\nRedacted pages: ${pagesDone.join(', ')} (now image-only; run ocr if they must stay searchable).`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'encrypt_pdf', title: 'Password-protect', category: 'security',
+    description: 'Encrypt the open document with AES-256. userPassword is needed to open; ownerPassword controls permissions (printing, copying, editing...). Takes effect on save.',
+    input: z.object({ doc, userPassword: z.string().optional(), ownerPassword: z.string().optional(), permissions: z.object({ printing: z.union([z.boolean(), z.enum(['lowResolution', 'highResolution'])]).optional(), modifying: z.boolean().optional(), copying: z.boolean().optional(), annotating: z.boolean().optional(), fillingForms: z.boolean().optional(), contentAccessibility: z.boolean().optional(), documentAssembly: z.boolean().optional() }).optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      // keep the working copy editable; store protection by producing an encrypted save target
+      const d = ctx.ws.get(a.doc);
+      const enc = await document.encrypt(d.bytes, a);
+      const name = `${baseName(d.name)} (protected).pdf`;
+      const nd = await ctx.ws.add(enc, name, { activate: false, origin: ctx.origin });
+      return { text: `Created encrypted copy ${describeDoc(ctx, nd)}. Save it with save_pdf doc="${nd.id}". (Editing tools cannot open it without the password.)`, data: ctx.ws.summary(nd) };
+    },
+  }),
+  tool({
+    name: 'decrypt_pdf', title: 'Remove password', category: 'security',
+    description: 'Remove encryption from a PDF file on disk (or base64) using its password, and open the unlocked copy.',
+    input: z.object({ ...fileOrData('PDF'), password: z.string(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const bytes = await document.decrypt(await readInput(ctx, a, 'PDF'), a.password);
+      const d = await ctx.ws.add(bytes, a.name ?? (a.path ? `${baseName(ctx.files!.basename(a.path))} (unlocked).pdf` : 'unlocked.pdf'), { origin: ctx.origin });
+      return { text: `Unlocked → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'sanitize', title: 'Sanitize', category: 'security',
+    description: 'Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links.',
+    input: z.object({ doc, metadata: z.boolean().optional(), javascript: z.boolean().optional(), attachments: z.boolean().optional(), comments: z.boolean().optional(), links: z.boolean().optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      let removed: string[] = [];
+      const r = await change(ctx, a.doc, 'sanitize', async (b) => { const x = await document.sanitize(b, a); removed = x.removed; return x.bytes; });
+      r.text += `\nRemoved: ${removed.join(', ') || 'nothing found'}`;
+      return r;
+    },
+  }),
+
+  /* -------------------------------------------------------------- optimise / convert */
+  tool({
+    name: 'optimize', title: 'Optimize (lossless)', category: 'convert',
+    description: 'Shrink the file without quality loss: compressed object streams and removal of unused objects.',
+    input: z.object({ doc }),
+    async run(a, ctx) {
+      const before = ctx.ws.get(a.doc).bytes.byteLength;
+      const r = await change(ctx, a.doc, 'optimize', (b) => document.optimize(b));
+      const after = ctx.ws.get(a.doc).bytes.byteLength;
+      r.text += `\n${Math.round(before / 1024)} KB → ${Math.round(after / 1024)} KB (${Math.round((1 - after / before) * 100)}% smaller)`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'compress_as_images', title: 'Compress (rasterize)', category: 'convert', needsEngine: true,
+    description: 'Strong compression for scanned/image-heavy PDFs: re-encode pages as JPEG at the given dpi. Removes text layer and vectors (lossy).',
+    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(50).max(300).optional().describe('Default 150'), quality: z.number().min(0.2).max(0.95).optional().describe('JPEG quality, default 0.75') }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const before = ctx.ws.get(a.doc).bytes.byteLength;
+      const r = await change(ctx, a.doc, `rasterize pages ${a.pages ?? 'all'} @${a.dpi ?? 150}dpi`, (b) => eng.rasterize(ctx.engine, b, a.pages, a.dpi, a.quality));
+      const after = ctx.ws.get(a.doc).bytes.byteLength;
+      r.text += `\n${Math.round(before / 1024)} KB → ${Math.round(after / 1024)} KB`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'ocr', title: 'OCR (make searchable)', category: 'convert', needsEngine: true,
+    description: 'Recognise text on scanned/image pages and add an invisible, selectable & searchable text layer. lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
+    input: z.object({ doc, pages: pagesSel(), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
+    annotations: { openWorld: true },
+    async run(a, ctx) {
+      let report: { page: number; words: number; skipped?: string }[] = [];
+      const r = await change(ctx, a.doc, `OCR (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
+      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words`}`).join('\n');
+      return r;
+    },
+  }),
+  tool({
+    name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true,
+    description: 'Save pages as PNG or JPEG files (thumbnails, slides, social posts).',
+    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg']).optional(), outputDir: z.string().optional().describe('Default: working folder') }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      const f = needFiles(ctx);
+      const { parsePages } = await import('./util.js');
+      const out: string[] = [];
+      for (const i of parsePages(a.pages, d.pageCount)) {
+        const r = await e.renderPage(d.bytes, i + 1, { dpi: a.dpi ?? 150, format: a.format ?? 'png', maxPixels: 12000 });
+        const name = `${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${a.format === 'jpeg' ? 'jpg' : 'png'}`;
+        out.push(await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, r.data));
+      }
+      return { text: `Wrote ${out.length} image(s):\n${out.join('\n')}`, data: { files: out } };
+    },
+  }),
+  tool({
+    name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true,
+    description: 'Write the document text to a .txt or .md file.',
+    input: z.object({ doc, path: z.string().optional(), pages: pagesSel() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
+      const md = (a.path ?? '').endsWith('.md');
+      const body = res.map((p) => (md ? `## Page ${p.page}\n\n${p.text}` : p.text)).join(md ? '\n\n' : '\n\f\n');
+      const p = await needFiles(ctx).write(a.path ?? `${baseName(d.name)}.txt`, new TextEncoder().encode(body));
+      return { text: `Wrote ${body.length} characters → ${p}`, data: { path: p } };
+    },
+  }),
+
+  /* -------------------------------------------------------------- 3D */
+  tool({
+    name: 'add_3d_model', title: 'Embed 3D model', category: 'model3d',
+    description: `Embed a 3D model (STL, OBJ, glTF, GLB, PLY or U3D) in an area of a page as a real PDF 3D annotation: the model is converted to U3D so Adobe Acrobat/Reader shows it interactively (rotate, zoom, model tree), and the UstaPDF editor shows it too. The original file is kept inside the PDF unchanged (extract_3d_model). Other readers show a poster rendered from the model. Default area: centred, 60% of the page width. ${COORDS}`,
+    input: z.object({
+      doc, page: pageNum, ...fileOrData('Model'), name: z.string().optional().describe('File name incl. extension (needed with base64)'),
+      x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(),
+      posterPath: z.string().optional().describe('PNG/JPEG shown by readers without 3D (default: rendered from the model)'), description: z.string().optional(),
+      yaw: z.number().optional().describe('Initial view: degrees around the vertical axis (default 35)'), pitch: z.number().optional().describe('Degrees above the horizon (default 25)'), zoom: z.number().positive().optional(),
+      background: z.string().optional().describe('Background colour of the 3D view, #rrggbb'),
+      lighting: z.enum(['headlamp', 'cad', 'day', 'night', 'hard', 'primary', 'white', 'blue', 'red', 'cube', 'none', 'artwork']).optional().describe('Acrobat lighting scheme (default headlamp)'),
+      mode: z.enum(['native', 'attachment']).optional().describe('native (default) = PDF 3D annotation for Acrobat; attachment = model file attachment shown only by UstaPDF'),
+    }),
+    async run(a, ctx) {
+      const model = await readInput(ctx, a, 'model');
+      const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'model.glb');
+      const stats = m3d.analyzeModel(model, name);
+      const d = ctx.ws.get(a.doc);
+      const info = await document.getInfo(d.bytes);
+      const pg = info.pages[a.page - 1];
+      if (!pg) throw new PdfToolError(`Page ${a.page} is out of range`);
+      const width = a.width ?? pg.width * 0.6;
+      const height = a.height ?? width * 0.75;
+      const poster = a.posterPath ? await needFiles(ctx).read(a.posterPath) : undefined;
+      let res: Awaited<ReturnType<typeof m3d.add3dModelEx>> | undefined;
+      const r = await change(ctx, a.doc, `embed 3D model ${name} on p${a.page}`, async (b) => {
+        res = await m3d.add3dModelEx(b, {
+          model, name, page: a.page, x: a.x ?? (pg.width - width) / 2, y: a.y ?? (pg.height - height) / 2, width, height, poster, description: a.description,
+          camera: { yaw: a.yaw, pitch: a.pitch, zoom: a.zoom }, background: a.background, lighting: a.lighting, mode: a.mode,
+        });
+        return res.bytes;
+      });
+      r.text += `\nModel: ${stats.format.toUpperCase()}${stats.triangles ? `, ${stats.triangles.toLocaleString()} triangles` : ''}${stats.bbox ? `, size ${stats.bbox.size.join(' × ')}` : ''}${stats.note ? ` (${stats.note})` : ''}`;
+      r.text += res?.mode === 'native' ? '\nStored as a PDF 3D annotation (U3D): interactive in Adobe Acrobat/Reader and in UstaPDF.' : '\nStored as a file attachment: interactive in UstaPDF; other readers show the poster.';
+      if (res?.notes.length) r.text += `\nNotes: ${res.notes.join('; ')}`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'list_3d_models', title: '3D models', category: 'model3d',
+    description: 'List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count and bounding box. acrobat=true means Acrobat/Reader shows the model interactively.',
+    input: z.object({ doc, pages: pagesSel() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const list = await m3d.list3dModels(d.bytes, a.pages);
+      const rows = [];
+      for (const m of list) {
+        let stats: m3d.ModelStats | undefined;
+        try { stats = m3d.analyzeModel((await m3d.get3dModel(d.bytes, m.page, m.index)).bytes, m.name); } catch { /* unreadable model: list it anyway */ }
+        rows.push({ ...m, stats });
+      }
+      return {
+        text: rows.length ? rows.map((m) => `p${m.page} #${m.index} ${m.name} (${m.format.toUpperCase()}, ${m.kind}${m.acrobat ? ', PDF 3D' : ''}, ${Math.round(m.size / 1024)} KB)${m.stats?.triangles ? ` ${m.stats.triangles} triangles` : ''}${m.stats?.bbox ? ` size ${m.stats.bbox.size.join('×')}` : ''} @[${m.rect.x},${m.rect.y},${m.rect.width}x${m.rect.height}]`).join('\n') : 'No 3D models.',
+        data: { models: rows },
+      };
+    },
+  }),
+  tool({
+    name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true,
+    description: 'Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for UstaPDF models, the U3D/PRC stream for PDF 3D made elsewhere. stream=true saves the U3D/PRC stream Acrobat reads.',
+    input: z.object({ doc, page: pageNum, index: z.number().int().optional().describe('From list_3d_models; default: first model on the page'), path: z.string().optional(), stream: z.boolean().optional().describe('Save the PDF 3D (U3D/PRC) stream instead of the original file') }),
+    async run(a, ctx) {
+      const m = await m3d.get3dModel(ctx.ws.get(a.doc).bytes, a.page, a.index, { stream: a.stream });
+      const p = await needFiles(ctx).write(a.path ?? m.info.name, m.bytes);
+      return { text: `Wrote ${m.info.name} → ${p} (${Math.round(m.bytes.byteLength / 1024)} KB)`, data: { path: p, ...m.info } };
+    },
+  }),
+
+  /* -------------------------------------------------------------- structure & export */
+  tool({
+    name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true,
+    description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.',
+    input: z.object({ doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
+      let saved = '';
+      if (a.path) {
+        const ext = a.path.toLowerCase().split('.').pop();
+        const out = ext === 'xlsx' ? structure.toXlsx(tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows })))
+          : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows)).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
+        saved = `\nSaved → ${await needFiles(ctx).write(a.path, out)}`;
+      }
+      const max = a.maxRows ?? 40;
+      return {
+        text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : 'No tables found (tables drawn as images need ocr first).',
+        data: { tables: tables.map(({ lineIndexes, ...t }) => t) },
+      };
+    },
+  }),
+  tool({
+    name: 'export_document', title: 'Convert PDF to Word / Excel / Markdown / HTML', category: 'convert', needsEngine: true,
+    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over.',
+    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)') }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const base = baseName(d.name);
+      if (a.format === 'xlsx') {
+        const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
+        const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
+          : [{ name: 'Text', rows: (await eng.extractText(ctx.engine, d.bytes, a.pages)).flatMap((p) => p.text.split('\n').map((l) => [l])) }];
+        const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, structure.toXlsx(sheets));
+        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}`, data: { path: p, sheets: sheets.length } };
+      }
+      const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
+      const stats = `${blocks.filter((b) => b.type === 'heading').length} headings, ${blocks.filter((b) => b.type === 'paragraph').length} paragraphs, ${blocks.filter((b) => b.type === 'table').length} tables`;
+      if (a.format === 'docx') {
+        const info = await document.getInfo(d.bytes);
+        const p = await needFiles(ctx).write(a.path ?? `${base}.docx`, structure.toDocx(blocks, { title: info.metadata.title ?? base, pageWidthPt: info.pages[0]?.width, pageHeightPt: info.pages[0]?.height }));
+        return { text: `Wrote Word document (${stats}) → ${p}`, data: { path: p } };
+      }
+      const textOut = a.format === 'md' ? structure.toMarkdown(blocks) : structure.toHtml(blocks, base);
+      if (a.path || (!a.maxChars && textOut.length > 60000 && ctx.files)) {
+        const p = await needFiles(ctx).write(a.path ?? `${base}.${a.format}`, new TextEncoder().encode(textOut));
+        return { text: `Wrote ${a.format.toUpperCase()} (${stats}) → ${p}`, data: { path: p } };
+      }
+      return { text: clip(textOut, a.maxChars ?? 60000), data: { format: a.format, chars: textOut.length } };
+    },
+  }),
+  tool({
+    name: 'convert_to_pdf', title: 'Office / HTML to PDF', category: 'convert',
+    description: 'Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.',
+    input: z.object({ ...fileOrData('Source'), html: z.string().optional().describe('Inline HTML instead of a file'), name: z.string().optional().describe('Source file name incl. extension (needed with base64)'), engine: z.enum(['auto', 'builtin', 'libreoffice']).optional().describe('Default auto') }),
+    async run(a, ctx) {
+      let bytes: Uint8Array, name: string;
+      if (a.html !== undefined) { bytes = new TextEncoder().encode(a.html); name = a.name ?? 'page.html'; }
+      else { bytes = await readInput(ctx, a, 'source file'); name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document'); }
+      const kind = office.officeKind(name, bytes);
+      const outName = `${name.replace(/\.[^.]+$/, '')}.pdf`;
+      const warnings: string[] = [];
+      let pdf: Uint8Array | undefined;
+      let via = 'built-in converter';
+      if (a.engine !== 'builtin' && ctx.office && (a.engine === 'libreoffice' || await ctx.office.available())) {
+        try { pdf = await ctx.office.convert(bytes, name); via = 'LibreOffice'; } catch (e: any) {
+          if (a.engine === 'libreoffice' || !kind) throw new PdfToolError(`LibreOffice conversion failed: ${e?.message ?? e}`);
+          warnings.push(`LibreOffice failed (${e?.message ?? e}); used the built-in converter`);
+        }
+      } else if (a.engine === 'libreoffice') throw new PdfToolError('LibreOffice is not available here');
+      if (!pdf) {
+        if (!kind) throw new PdfToolError(`Unsupported file type "${name}" for the built-in converter (supported: docx, xlsx, csv, pptx, html, md, txt; others need LibreOffice)`);
+        const title = name.replace(/\.[^.]+$/, '');
+        const dec = () => new TextDecoder().decode(bytes);
+        const r = kind === 'docx' ? await office.docxToPdf(bytes, ctx.fonts, title)
+          : kind === 'xlsx' ? await office.sheetsToPdf(office.xlsxSheets(bytes), ctx.fonts, title)
+          : kind === 'csv' ? await office.sheetsToPdf([{ name: '', rows: office.parseCsv(dec()) }], ctx.fonts, title)
+          : kind === 'pptx' ? await office.pptxToPdf(bytes, ctx.fonts, title)
+          : kind === 'html' ? await office.htmlToPdf(dec(), ctx.fonts, { title })
+          : { pdf: await convert.textToPdf(ctx.fonts, dec(), { title }), warnings: [] };
+        pdf = r.pdf;
+        warnings.push(...r.warnings);
+      }
+      const d = await ctx.ws.add(pdf, a.name ? outName : outName, { origin: ctx.origin });
+      return { text: `Converted ${name} with the ${via} → ${describeDoc(ctx, d)}${warnings.length ? `\nNotes: ${[...new Set(warnings)].join('; ')}` : ''}`, data: { ...ctx.ws.summary(d), via, warnings } };
+    },
+  }),
+
+  /* -------------------------------------------------------------- text editing & visual compare */
+  tool({
+    name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
+    description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. Regex replacement supports $1 groups.',
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional() }),
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof textedit.replaceText>> | undefined;
+      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, ctx.fonts, b, a); return res.bytes; });
+      r.text = `✓ Replaced ${res!.replaced} occurrence(s)\n` + res!.matches.slice(0, 20).map((m) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`).join('\n') + `\n${res!.note}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), matches: res!.matches } };
+    },
+  }),
+  tool({
+    name: 'compare_visual', title: 'Compare visually', category: 'inspect', needsEngine: true,
+    description: 'Pixel comparison of two PDFs (open documents or paths), page by page: percentage changed and the changed regions (points). overlay=true returns diff images (red = only in A / darker in A, green = added in B) for up to 4 changed pages. Complements compare_documents (text diff).',
+    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)'), pages: pagesSel(), dpi: z.number().min(30).max(200).optional().describe('Default 72'), threshold: z.number().min(0).max(1).optional().describe('Colour difference ignored below this (0-1, default 0.1)'), overlay: z.boolean().optional().describe('Default true') }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const A = await pdfSource(ctx, a.a), B = await pdfSource(ctx, a.b);
+      const r = await textedit.compareVisual(ctx.engine, A.bytes, B.bytes, { pages: a.pages, dpi: a.dpi, threshold: a.threshold, overlay: a.overlay !== false });
+      const changed = r.pages.filter((p) => p.changedPercent > 0 || p.onlyIn || p.sizeDiffers);
+      return {
+        text: r.identical ? `${A.name} and ${B.name} look identical (${r.pages.length} page(s) compared).`
+          : `${changed.length} of ${r.pages.length} page(s) differ:\n` + changed.map((p) => `p${p.page}: ${p.onlyIn ? `only in ${p.onlyIn.toUpperCase()}` : `${p.changedPercent}% changed${p.sizeDiffers ? ', page size differs' : ''}, ${p.regions.length} region(s) ${p.regions.slice(0, 6).map((g) => `[${g.x},${g.y},${g.width}x${g.height}]`).join(' ')}`}`).join('\n'),
+        images: r.overlays.slice(0, 4).map((o) => ({ data: o.png, mimeType: 'image/png' })),
+        data: { identical: r.identical, pages: r.pages },
+      };
+    },
+  }),
+
+  /* -------------------------------------------------------------- digital signatures */
+  tool({
+    name: 'create_certificate', title: 'Create signing certificate', category: 'security', needsFiles: true,
+    description: 'Create a self-signed RSA-2048 signing certificate and save it as a password-protected .p12 file, for sign_pdf. Self-signed certificates prove a document was not changed, but readers show the signer as "unknown" unless they trust the certificate; for legally recognised signatures use a certificate from a trusted provider (e.g. e-imza).',
+    input: z.object({ name: z.string().describe('Signer name (certificate common name)'), email: z.string().optional(), organization: z.string().optional(), country: z.string().optional().describe('2-letter code, e.g. TR'), years: z.number().min(1).max(30).optional(), password: z.string().min(4).describe('Password protecting the .p12 file'), path: z.string().optional().describe('Default: <name>.p12') }),
+    async run(a, ctx) {
+      const c = sign.createCertificate(a);
+      const f = needFiles(ctx);
+      const p = await f.write(a.path ?? `${a.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.p12`, c.p12);
+      return { text: `Created certificate for ${c.info.subject}, valid until ${c.info.validTo.slice(0, 10)} → ${p}\nKeep the file and password safe; use them with sign_pdf.`, data: { path: p, ...c.info } };
+    },
+  }),
+  tool({
+    name: 'sign_pdf', title: 'Digitally sign (certificate)', category: 'security',
+    description: `Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time-stamp from a time-stamp authority (proves when it was signed; only a hash is sent to the TSA); ltv=true then embeds certificate chains and revocation data (OCSP/CRL) so the signature stays verifiable after the certificate expires. Optional visible signature box with name, date, reason and a hand-written signature image. Do this LAST: any later edit invalidates the signature (a further sign_pdf, add_ltv or timestamp_pdf is fine — they are added as incremental updates). For a picture of a signature only, use add_image instead. ${COORDS}`,
+    input: z.object({
+      doc, certificatePath: z.string().optional().describe('.p12 / .pfx file'), certificateBase64: z.string().optional(), password: z.string().describe('Certificate password'),
+      reason: z.string().optional(), location: z.string().optional(), contact: z.string().optional(), name: z.string().optional().describe('Signer name shown (default: from certificate)'),
+      page: z.number().int().min(1).optional().describe('Page of the visible signature'), x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
+      imagePath: z.string().optional().describe('PNG/JPEG of a hand-written signature for the box'), text: z.string().optional().describe('Extra line in the box'), fieldName: z.string().optional(),
+      timestamp: z.boolean().optional().describe('Add a signature time-stamp from a time-stamp authority (network)'),
+      tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default ${DEFAULT_TSA})`),
+      ltv: z.boolean().optional().describe('Also embed long-term validation data (certificate chain, OCSP/CRL; network)'),
+      format: z.enum(['pades', 'pkcs7']).optional().describe('pades (default, ETSI.CAdES.detached) or pkcs7 (adbe.pkcs7.detached, for very old readers)'),
+    }),
+    async run(a, ctx) {
+      const p12 = await readInput(ctx, { path: a.certificatePath, base64: a.certificateBase64 }, 'certificate');
+      const image = a.imagePath ? await needFiles(ctx).read(a.imagePath) : undefined;
+      const visible = a.x !== undefined && a.y !== undefined;
+      let res: Awaited<ReturnType<typeof sign.signPdf>> | undefined;
+      let ltv: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
+      const r = await change(ctx, a.doc, 'digital signature', async (b) => {
+        res = await sign.signPdf(b, ctx.fonts, {
+          p12, password: a.password, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
+          rect: visible ? { x: a.x!, y: a.y!, width: a.width ?? 180, height: a.height ?? 55 } : undefined, image, text: a.text,
+          format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined, http: ctx.http,
+        });
+        if (!a.ltv) return res.bytes;
+        ltv = await sign.addLtv(res.bytes, { http: ctx.http });
+        return ltv.bytes;
+      });
+      const res2 = res!;
+      r.text = `✓ Signed by ${res2.signer.subject} (field ${res2.field}, ${res2.format}, ${res2.visible ? 'visible' : 'invisible'}${res2.incremental ? ', added as incremental update' : ''})`
+        + (res2.timestamp ? `\n✓ Time-stamped ${res2.timestamp.time} by ${res2.timestamp.tsa ?? 'the TSA'}` : '')
+        + (ltv ? `\n✓ Long-term validation data: ${ltv.certs} certificate(s), ${ltv.ocsps} OCSP response(s), ${ltv.crls} CRL(s)${ltv.notes.length ? `\n  ${ltv.notes.join('\n  ')}` : ''}` : '')
+        + (res2.signer.selfSigned ? '\nNote: self-signed certificate — readers will show the signer as not trusted.' : '')
+        + '\nSave the document now; editing it afterwards breaks the signature.\n' + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), field: res2.field, signer: res2.signer, format: res2.format, timestamp: res2.timestamp, ltv: ltv && { certs: ltv.certs, ocsps: ltv.ocsps, crls: ltv.crls, notes: ltv.notes } } };
+    },
+  }),
+  tool({
+    name: 'verify_signatures', title: 'Verify signatures', category: 'security',
+    description: 'Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. Trust chains are not checked against a certificate store.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const src = a.doc ? await pdfSource(ctx, a.doc) : { bytes: ctx.ws.get().bytes, name: ctx.ws.get().name };
+      const r = await sign.verifySignatures(src.bytes);
+      return {
+        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
+        data: r,
+      };
+    },
+  }),
+
+  tool({
+    name: 'add_ltv', title: 'Long-term validation (LTV)', category: 'security',
+    description: 'Make the existing signatures verifiable long-term (PAdES B-LT): download each signer\'s and time-stamp authority\'s certificate chain and revocation data (OCSP responses / CRLs) and embed them in the document security store (DSS) as an incremental update, so the signatures stay valid. timestamp=true then adds a document time-stamp (PAdES B-LTA). Needs network access; existing signatures stay intact.',
+    input: z.object({ doc, timestamp: z.boolean().optional().describe('Add a document time-stamp afterwards (B-LTA)'), tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    annotations: { openWorld: true },
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
+      const r = await change(ctx, a.doc, 'long-term validation data', async (b) => { res = await sign.addLtv(b, { http: ctx.http, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined }); return res.bytes; });
+      const x = res!;
+      r.text = `✓ Validation data for ${x.signatures} signature(s)/time-stamp(s): ${x.certs} certificate(s), ${x.ocsps} OCSP response(s), ${x.crls} CRL(s)${x.timestamp ? `\n✓ Document time-stamp ${x.timestamp.time} (${x.timestamp.tsa ?? 'TSA'})` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), certs: x.certs, ocsps: x.ocsps, crls: x.crls, notes: x.notes, timestamp: x.timestamp } };
+    },
+  }),
+  tool({
+    name: 'timestamp_pdf', title: 'Document time-stamp', category: 'security',
+    description: 'Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificate needed. Only a hash of the document is sent to the TSA. Added as an incremental update, so existing signatures stay valid.',
+    input: z.object({ doc, tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    annotations: { openWorld: true },
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof sign.timestampPdf>> | undefined;
+      const r = await change(ctx, a.doc, 'document time-stamp', async (b) => { res = await sign.timestampPdf(b, { tsa: tsaOf(a.tsaUrl), http: ctx.http }); return res.bytes; });
+      r.text = `✓ Time-stamped ${res!.time} by ${res!.tsa ?? 'the TSA'} (field ${res!.field})\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), field: res!.field, time: res!.time, tsa: res!.tsa } };
+    },
+  }),
+
+  /* -------------------------------------------------------------- archiving & accessibility */
+  tool({
+    name: 'convert_to_pdfa', title: 'Convert to PDF/A (archive)', category: 'convert',
+    description: 'Make the document PDF/A for long-term archiving (e-Devlet / KEP / e-Arşiv style requirements): embeds substitutes for non-embedded fonts, removes JavaScript and forbidden actions/multimedia, fixes annotation flags and form appearances, adds sRGB output intent, XMP metadata and file ID. Level 2b by default; 3b keeps any attachments. Pages using fonts that cannot be embedded are rasterised. The result is validated with veraPDF (the reference PDF/A validator) when the host has it.',
+    input: z.object({ doc, level: z.enum(['2b', '2u', '3b', '3u']).optional(), rasterizeUnfixable: z.boolean().optional().describe('Default true'), validate: z.boolean().optional().describe('Validate the result with veraPDF (default true)') }),
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof pdfa.convertToPdfa>> | undefined;
+      const r = await change(ctx, a.doc, `convert to PDF/A-${a.level ?? '2b'}`, async (b) => { res = await pdfa.convertToPdfa(ctx.engine, ctx.fonts, b, { level: a.level, rasterizeUnfixable: a.rasterizeUnfixable }); return res.bytes; });
+      const bytes = ctx.ws.get(a.doc).bytes;
+      const formal = a.validate === false ? undefined : await runValidator(ctx, bytes, (a.level ?? '2b') as validation.ValidationProfile);
+      const check = await pdfa.checkPdfa(bytes, a.level ?? '2b');
+      const verdict = formal?.report
+        ? `Validation: ${validation.formatReport(formal.report, 15)}`
+        : `Check: ${check.compliant ? 'no remaining problems found' : `${check.findings.filter((f) => f.severity === 'error').length} problem(s) remain: ${check.findings.map((f) => f.message).join('; ')}`}${formal?.error ? ` (quick check; veraPDF: ${formal.error})` : ''}`;
+      r.text = `✓ ${res!.level}${res!.fixes.length ? `\nFixes:\n- ${res!.fixes.join('\n- ')}` : ''}${res!.warnings.length ? `\nWarnings:\n- ${res!.warnings.join('\n- ')}` : ''}\n${verdict}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), fixes: res!.fixes, warnings: res!.warnings, check, validation: formal?.report } };
+    },
+  }),
+  tool({
+    name: 'check_pdfa', title: 'Check PDF/A', category: 'inspect',
+    description: 'Validate the document against PDF/A (1a…4e) with veraPDF, the reference validator of the PDF Association: reports every failed rule with its ISO clause. Falls back to a quick built-in pre-flight (fonts, output intent, metadata, actions, annotations, encryption, transparency) where veraPDF is not available, e.g. in the browser without the MCP server.',
+    input: z.object({
+      doc,
+      level: z.enum(['auto', '1a', '1b', '2a', '2b', '2u', '3a', '3b', '3u', '4', '4f', '4e']).optional().describe('Default: the level the document claims (auto), else 2b'),
+      validator: z.enum(['auto', 'verapdf', 'quick']).optional().describe('auto (default): veraPDF when available, else the quick check'),
+    }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const bytes = ctx.ws.get(a.doc).bytes;
+      let note = '';
+      if (a.validator !== 'quick') {
+        const quickClaim = (await pdfa.checkPdfa(bytes)).claimed;
+        const level = a.level && a.level !== 'auto' ? a.level : quickClaim ? 'auto' : '2b';
+        const formal = await runValidator(ctx, bytes, level as validation.ValidationProfile);
+        if (formal.report) return { text: validation.formatReport(formal.report) + (quickClaim ? '' : '\n(the document does not claim PDF/A: validated as PDF/A-2b)'), data: formal.report };
+        if (a.validator === 'verapdf') throw new PdfToolError(`veraPDF is not available: ${formal.error}`);
+        note = `\nveraPDF not available (${formal.error}): quick built-in check used.`;
+      }
+      const lv = a.level === 'auto' ? undefined : a.level;
+      const r = await pdfa.checkPdfa(bytes, lv && ['1b', '2b', '2u', '3b', '3u'].includes(lv) ? (lv as '2b') : undefined);
+      return { text: `${r.target}: ${r.compliant ? '✓ no problems found' : `${r.findings.filter((f) => f.severity === 'error').length} problem(s)`}${r.claimed ? ` (claims ${r.claimed})` : ' (no PDF/A claim)'}\n` + r.findings.map((f) => `${f.severity === 'error' ? '✗' : '!'} [${f.rule}] ${f.message}${f.count ? ` (${f.count})` : ''}`).join('\n') + `\n${r.note}${note}`, data: r };
+    },
+  }),
+  tool({
+    name: 'check_accessibility', title: 'Accessibility check', category: 'inspect',
+    description: 'Check accessibility (PDF/UA / WCAG machine-checkable items): tags, language, title, alt text of figures, form field descriptions, tab order, bookmarks, embedded fonts, scanned pages without text.',
+    input: z.object({ doc, standard: z.enum(['ua1', 'ua2', 'none']).optional().describe('Also validate against PDF/UA-1 (default) or PDF/UA-2 with veraPDF when available; none = only the quick check') }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const bytes = ctx.ws.get(a.doc).bytes;
+      const r = await pdfa.checkAccessibility(ctx.engine, bytes);
+      const formal = a.standard === 'none' ? undefined : await runValidator(ctx, bytes, a.standard ?? 'ua1');
+      const ua = formal?.report ? `\n\n${validation.formatReport(formal.report, 20)}` : formal?.error ? `\n(PDF/UA validation with veraPDF not available: ${formal.error})` : '';
+      return { text: `Accessibility score ${r.score}/100\n` + r.findings.map((f) => `${f.severity === 'error' ? '✗' : '!'} ${f.message}${f.count ? ` (${f.count})` : ''}`).join('\n') + (r.passed.length ? `\nPassed: ${r.passed.join('; ')}` : '') + `\n${r.note}${ua}`, data: { ...r, pdfua: formal?.report } };
+    },
+  }),
+  tool({
+    name: 'auto_tag', title: 'Auto-tag (accessibility)', category: 'document', needsEngine: true,
+    description: 'Tag an untagged PDF automatically so screen readers can follow it (PDF/UA groundwork): detects headings, paragraphs, lists, tables (header row as TH), figures, links and form fields, wraps every piece of page content in a structure element or marks it as an artifact (page numbers, decorations), builds the structure tree in reading order, and sets language, title display and tab order. By default also embeds missing fonts and declares PDF/UA-1. Figures get placeholder alternate text: look at them (render_page) and describe them with set_alt_text. Check the result with check_accessibility (standard ua1). Pages look exactly the same afterwards.',
+    input: z.object({ doc, lang: z.string().optional().describe('Document language, e.g. tr-TR (default: guessed from the text)'), title: z.string().optional(), force: z.boolean().optional().describe('Replace existing tags'), pdfua: z.boolean().optional().describe('Embed missing fonts and declare PDF/UA-1 (default true)') }),
+    async run(a, ctx) {
+      let res: autotag.TagResult | undefined;
+      const r = await change(ctx, a.doc, 'auto-tag', async (b) => { res = await autotag.autoTag(ctx.engine, ctx.fonts, b, { lang: a.lang, title: a.title, force: a.force, pdfua: a.pdfua }); return res.bytes; });
+      const x = res!;
+      const order = ['Document', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'L', 'LI', 'Lbl', 'LBody', 'Table', 'THead', 'TBody', 'TR', 'TH', 'TD', 'Figure', 'Link', 'Form', 'Annot'];
+      const rank = (k: string) => (order.indexOf(k) < 0 ? 99 : order.indexOf(k));
+      const summary = Object.entries(x.elements).sort((p, q) => rank(p[0]) - rank(q[0])).map(([k, v]) => `${k} ${v}`).join(', ');
+      r.text = `✓ Tagged ${x.pages} page(s): ${summary}${x.figures.length ? `\nFigures needing a description: ${x.figures.map((f) => `#${f.index} p${f.page}`).join(', ')}` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), elements: x.elements, figures: x.figures, notes: x.notes } };
+    },
+  }),
+  tool({
+    name: 'set_alt_text', title: 'Alternate text for figures', category: 'document',
+    description: 'List the figures of a tagged PDF with their alternate text (no items), or set the alternate text read by screen readers for figures by index. Describe what the image shows and why it matters in one or two sentences; decorative images should be artifacts instead.',
+    input: z.object({ doc, items: z.array(z.object({ index: z.number().int().min(0), alt: z.string().min(1) })).optional() }),
+    async run(a, ctx) {
+      if (!a.items?.length) {
+        const figs = await autotag.listFigures(ctx.ws.get(a.doc).bytes);
+        return { text: figs.length ? figs.map((f) => `#${f.index}${f.page ? ` p${f.page}` : ''}: ${f.alt ? `"${f.alt}"` : '(no alternate text)'}`).join('\n') : 'The document has no figures in its structure tree.', data: { figures: figs } };
+      }
+      let res: Awaited<ReturnType<typeof autotag.setAltText>> | undefined;
+      const r = await change(ctx, a.doc, 'alternate text', async (b) => { res = await autotag.setAltText(b, a.items!); return res.bytes; });
+      r.text = `✓ Set alternate text for ${res!.set} of ${res!.figures} figure(s)\n` + r.text.split('\n').slice(1).join('\n');
+      return r;
+    },
+  }),
+  tool({
+    name: 'improve_accessibility', title: 'Improve accessibility', category: 'document',
+    description: 'Fix the automatically fixable accessibility items: document language, title shown in the window, structure tab order, form field descriptions (from field names). For untagged documents run auto_tag.',
+    input: z.object({ doc, lang: z.string().optional().describe('BCP-47 language, e.g. "tr-TR" (default when missing), "en-US"'), title: z.string().optional() }),
+    async run(a, ctx) {
+      let fixes: string[] = [];
+      const r = await change(ctx, a.doc, 'improve accessibility', async (b) => { const x = await pdfa.improveAccessibility(b, a); fixes = x.fixes; return x.bytes; });
+      r.text = `✓ ${fixes.join('\n- ')}\n` + r.text.split('\n').slice(1).join('\n');
+      return r;
+    },
+  }),
+
+  /* -------------------------------------------------------------- images & QR */
+  tool({
+    name: 'extract_embedded_images', title: 'Extract embedded images', category: 'convert', needsFiles: true,
+    description: 'Save the original images embedded in the PDF (photos, logos, scans) at their native resolution: JPEGs as .jpg unchanged, others as .png (with transparency). To capture a whole page use export_images instead.',
+    input: z.object({ doc, pages: pagesSel(), outputDir: z.string().optional().describe('Default: working folder'), minSize: z.number().int().min(1).optional().describe('Skip images smaller than this many pixels per side (default 16)'), limit: z.number().int().min(1).max(2000).optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const r = await images.extractEmbeddedImages(d.bytes, { pages: a.pages, minSize: a.minSize, limit: a.limit });
+      const f = needFiles(ctx);
+      const out: string[] = [];
+      for (const im of r.images) {
+        const name = `${baseName(d.name)}-${im.name}.${im.ext}`.replace(/[^\p{L}\p{N}._-]+/gu, '_');
+        out.push(`${await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, im.bytes)} (${im.width}x${im.height} ${im.colorSpace})`);
+      }
+      return { text: `${r.images.length} image(s) saved${out.length ? `:\n${out.join('\n')}` : ''}${r.skipped.length ? `\nSkipped ${r.skipped.length}: ${r.skipped.slice(0, 10).map((s) => `${s.name} (${s.reason})`).join('; ')}` : ''}`, data: { files: out, skipped: r.skipped, images: r.images.map(({ bytes, ...m }) => m) } };
+    },
+  }),
+  tool({
+    name: 'add_qr_code', title: 'Add QR code', category: 'content',
+    description: `Draw a vector QR code (URL, text, contact, payment info…) on pages. Default: 72 pt square near the bottom-right corner. ${COORDS}`,
+    input: z.object({ doc, text: z.string().describe('Content to encode, e.g. a URL'), pages: pagesSel('1'), x: z.number().optional(), y: z.number().optional(), size: z.number().min(20).max(800).optional(), color, background: z.string().optional().describe('Colour or "none" (default white)'), level: z.enum(['L', 'M', 'Q', 'H']).optional().describe('Error correction (default M)') }),
+    async run(a, ctx) {
+      let info = { modules: 0, version: 0 };
+      const r = await change(ctx, a.doc, 'QR code', async (b) => { const x = await images.addQrCode(b, a); info = x; return x.bytes; }, `version ${'{v}'}`);
+      r.text = r.text.replace('{v}', `${info.version} (${info.modules}×${info.modules})`);
+      return r;
+    },
+  }),
+];
+
+/* ================================================================== pipeline (batch) */
+
+const pipeline = tool({
+  name: 'run_pipeline', title: 'Run several steps atomically', category: 'automation',
+  description: 'Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back. Example steps: [{"tool":"rotate_pages","args":{"pages":"2","angle":90}},{"tool":"add_page_numbers","args":{}},{"tool":"add_watermark","args":{"text":"TASLAK"}}]. The doc argument is applied to every step that does not set its own.',
+  input: z.object({ doc, steps: z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.any()).optional() })).min(1).max(50) }),
+  async run(a, ctx) {
+    const d = ctx.ws.get(a.doc);
+    const snapshot = { bytes: d.bytes, history: [...d.history], future: [...d.future] };
+    const log: string[] = [];
+    const images: ToolImage[] = [];
+    for (const [i, step] of a.steps.entries()) {
+      const t = toolMap.get(step.tool);
+      try {
+        if (!t || t.name === 'run_pipeline') throw new PdfToolError(`Unknown tool "${step.tool}"`);
+        const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
+        const r = await t.run(args, ctx);
+        if (r.isError) throw new PdfToolError(r.text);
+        log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
+        if (r.images) images.push(...r.images);
+      } catch (e: any) {
+        await ctx.ws.restore(d, snapshot, ctx.origin);
+        const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : e?.message ?? String(e);
+        return { isError: true, text: `Step ${i + 1} (${step.tool}) failed: ${msg}\nAll ${i} previous step(s) were rolled back.\n${log.join('\n')}` };
+      }
+    }
+    // collapse the pipeline into a single undo step
+    const added = d.history.length - snapshot.history.length;
+    if (added > 1) {
+      const first = d.history[snapshot.history.length];
+      d.history.splice(snapshot.history.length, added, { ...first, label: `pipeline (${a.steps.length} steps)` });
+    }
+    return { text: `✓ Pipeline finished (${a.steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined };
+  },
+});
+tools.push(pipeline as ToolDef);
+
+export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
+
+/* ================================================================== invocation */
+
+/** Validate arguments and run a tool, turning every failure into a readable error result. */
+export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<ToolResult> {
+  const t = toolMap.get(name);
+  if (!t) return { isError: true, text: `Unknown tool "${name}"` };
+  const parsed = t.input.safeParse(rawArgs ?? {});
+  if (!parsed.success) {
+    return { isError: true, text: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
+  }
+  try {
+    return await t.run(parsed.data, ctx);
+  } catch (e: any) {
+    return { isError: true, text: e instanceof PdfToolError ? e.message : `${name} failed: ${e?.message ?? e}` };
+  }
+}
+
+/** Tools usable in a given environment. */
+export function availableTools(o: { files: boolean; engine: boolean; ocr?: boolean }): ToolDef[] {
+  return tools.filter((t) => (o.files || !t.needsFiles) && (o.engine || !t.needsEngine) && (t.name !== 'ocr' || o.ocr !== false));
+}
+
+/** JSON Schema for a tool's input (for LLM APIs that take raw JSON Schema). */
+export function toolJsonSchema(t: ToolDef): Record<string, unknown> {
+  const s = z.toJSONSchema(t.input, { target: 'draft-7', unrepresentable: 'any' }) as Record<string, unknown>;
+  delete s.$schema;
+  return s;
+}
+
+export { toBase64 };
+
+/** Run the host's formal validator; never throws (returns the reason instead). */
+async function runValidator(ctx: ToolContext, bytes: Uint8Array, profile: validation.ValidationProfile): Promise<{ report?: validation.ValidationReport; error?: string }> {
+  if (!ctx.validator) return { error: 'this host has no veraPDF (use the MCP server or the desktop app)' };
+  try {
+    return { report: await ctx.validator.validate(bytes, profile) };
+  } catch (e: any) {
+    return { error: e?.message ?? String(e) };
+  }
+}

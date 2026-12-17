@@ -1,0 +1,68 @@
+{
+  "name": "@ustapdf/mcp",
+  "version": "0.1.0",
+  "description": "UstaPDF MCP server: 92 PDF tools for AI agents (edit, redact, OCR, forms, signatures, PDF/A, PDF/UA, 3D, Office conversion) with a live editor",
+  "license": "MIT",
+  "author": "UstaPDF contributors",
+  "homepage": "https://github.com/ustapdf/ustapdf#readme",
+  "bugs": {
+    "url": "https://github.com/ustapdf/ustapdf/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "mcpName": "io.github.ustapdf/ustapdf",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ustapdf/ustapdf.git",
+    "directory": "packages/mcp"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "pdf",
+    "pdf-editor",
+    "claude",
+    "ai",
+    "llm",
+    "ocr",
+    "redaction",
+    "pdfa"
+  ],
+  "type": "module",
+  "bin": {
+    "ustapdf-mcp": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "editor",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsx test/run.ts",
+    "start": "node dist/cli.js",
+    "prepack": "node scripts/prepack.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@napi-rs/canvas": "^1.2.0",
+    "@ustapdf/core": "0.1.0",
+    "pdfjs-dist": "^6.5.0",
+    "ws": "^8.23.0",
+    "zod": "^4.6.0"
+  },
+  "optionalDependencies": {
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "name": "@ustapdf/core",
+  "version": "0.1.0",
+  "description": "Isomorphic PDF editing engine and shared AI tool registry for UstaPDF",
+  "license": "MIT",
+  "author": "UstaPDF contributors",
+  "homepage": "https://github.com/ustapdf/ustapdf#readme",
+  "bugs": {
+    "url": "https://github.com/ustapdf/ustapdf/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ustapdf/ustapdf.git",
+    "directory": "packages/core"
+  },
+  "keywords": [
+    "pdf",
+    "pdf-editor",
+    "pdf-lib",
+    "ai",
+    "llm",
+    "redaction",
+    "ocr",
+    "pdfa",
+    "pdfua",
+    "signature",
+    "pades"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsx test/run.ts"
+  },
+  "dependencies": {
+    "@cantoo/fontkit": "^2.0.12",
+    "@cantoo/pdf-lib": "^2.11.1",
+    "@expo-google-fonts/noto-sans": "^0.4.2",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
+    "node-forge": "^1.4.5",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/node-forge": "^1.3.14",
+    "@types/qrcode": "^1.5.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,385 @@
+/*
+ * Reading structure from positioned text: lines, paragraphs, headings and tables.
+ * Used for table extraction and for PDF → Word / Excel / Markdown / HTML.
+ */
+import type { Engine, PageText, Rect, TextItem } from '../engine.js';
+import { parsePages, PdfToolError } from '../util.js';
+import { esc, zip } from './binary.js';
+
+export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean }
+export interface Segment { x0: number; x1: number; text: string }
+export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; lineIndexes: number[]; /** x-intervals of the columns */ cols?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
+export type DocBlock =
+  | { type: 'heading'; level: number; text: string; page: number }
+  | { type: 'paragraph'; text: string; page: number; bold?: boolean; italic?: boolean; list?: boolean }
+  | { type: 'table'; rows: string[][]; page: number }
+  | { type: 'pagebreak'; page: number };
+
+const BOLD = /bold|black|heavy|semibold|demibold|-bd\b|,bold/i;
+const ITALIC = /italic|oblique|-it\b|,italic/i;
+
+/** Group text runs into visual lines (top to bottom, left to right). */
+export function buildLines(pt: PageText): Line[] {
+  const items = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2)
+    .sort((a, b) => a.y + a.height / 2 - (b.y + b.height / 2));
+  const lines: TextItem[][] = [];
+  for (const it of items) {
+    const cy = it.y + it.height / 2;
+    const l = lines.find((ln) => {
+      const r = ln[0];
+      return Math.abs(r.y + r.height / 2 - cy) < Math.min(r.height, it.height) * 0.45;
+    });
+    if (l) l.push(it); else lines.push([it]);
+  }
+  return lines.map((ln) => {
+    ln.sort((a, b) => a.x - b.x);
+    const fontSize = median(ln.map((i) => i.fontSize));
+    let text = '';
+    ln.forEach((it, k) => {
+      const prev = ln[k - 1];
+      if (prev) {
+        const gap = it.x - (prev.x + prev.width);
+        if (gap > it.fontSize * 0.15 && !text.endsWith(' ') && !it.str.startsWith(' ')) text += gap > it.fontSize * 1.5 ? '\t' : ' ';
+      }
+      text += it.str;
+    });
+    const fonts = ln.map((i) => i.fontName ?? '');
+    return {
+      y: Math.min(...ln.map((i) => i.y)), height: Math.max(...ln.map((i) => i.y + i.height)) - Math.min(...ln.map((i) => i.y)), fontSize,
+      items: ln, x0: ln[0].x, x1: Math.max(...ln.map((i) => i.x + i.width)), text: text.replace(/ +/g, ' ').trim(),
+      bold: fonts.length > 0 && fonts.every((f) => BOLD.test(f)), italic: fonts.length > 0 && fonts.every((f) => ITALIC.test(f)),
+    };
+  }).sort((a, b) => a.y - b.y);
+}
+
+function median(a: number[]): number {
+  if (!a.length) return 0;
+  const s = [...a].sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)];
+}
+
+/** Split a line where the horizontal gap is wider than normal word spacing. */
+export function segmentsOf(line: Line): Segment[] {
+  const segs: Segment[] = [];
+  for (const it of line.items) {
+    const last = segs[segs.length - 1];
+    const gap = last ? it.x - last.x1 : Infinity;
+    if (last && gap <= Math.max(5, it.fontSize * 0.85)) {
+      last.text += (gap > it.fontSize * 0.15 && !last.text.endsWith(' ') && !it.str.startsWith(' ') ? ' ' : '') + it.str;
+      last.x1 = Math.max(last.x1, it.x + it.width);
+    } else {
+      segs.push({ x0: it.x, x1: it.x + it.width, text: it.str });
+    }
+  }
+  for (const s of segs) s.text = s.text.replace(/\s+/g, ' ').trim();
+  // a list marker drawn apart from its text is not a column
+  for (let i = segs.length - 2; i >= 0; i--) {
+    if (/^([•▪◦●○■□\-–*]|\d{1,3}[.)]|[a-z][.)])$/.test(segs[i].text)) {
+      segs[i] = { x0: segs[i].x0, x1: segs[i + 1].x1, text: `${segs[i].text} ${segs[i + 1].text}` };
+      segs.splice(i + 1, 1);
+    }
+  }
+  return segs.filter((s) => s.text);
+}
+
+/**
+ * Find tables: runs of consecutive lines with several cells whose columns line up.
+ * Column boundaries are the vertical "rivers" of white space shared by all rows.
+ */
+export function detectTables(pt: PageText, lines = buildLines(pt)): Table[] {
+  const segs = lines.map(segmentsOf);
+  const tables: Table[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (segs[i].length < 2) { i++; continue; }
+    const block = [i];
+    let j = i + 1;
+    while (j < lines.length) {
+      const gap = lines[j].y - (lines[j - 1].y + lines[j - 1].height);
+      if (gap > Math.max(lines[j].fontSize, lines[j - 1].fontSize) * 2.2) break;
+      if (segs[j].length >= 2) { block.push(j); j++; continue; }
+      // a one-cell line inside a table (e.g. wrapped text) is kept when another table row follows
+      if (segs[j].length === 1 && j + 1 < lines.length && segs[j + 1].length >= 2 && block.length >= 1) { block.push(j); j++; continue; }
+      break;
+    }
+    const t = blockToTable(pt.page, lines, segs, block);
+    if (t) tables.push(t);
+    i = Math.max(j, i + 1);
+  }
+  return tables;
+}
+
+function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: number[]): Table | undefined {
+  const multi = idx.filter((k) => segs[k].length >= 2);
+  if (multi.length < 2) return undefined;
+  // column clusters = merged x-intervals of all multi-cell rows
+  const iv = multi.flatMap((k) => segs[k].map((s) => [s.x0, s.x1] as [number, number])).sort((a, b) => a[0] - b[0]);
+  const cols: [number, number][] = [];
+  for (const [a, b] of iv) {
+    const c = cols[cols.length - 1];
+    if (c && a <= c[1] + 2) c[1] = Math.max(c[1], b); else cols.push([a, b]);
+  }
+  if (cols.length < 2 || cols.length > 40) return undefined;
+  const rows: string[][] = [];
+  const rowOfLine: number[] = [];
+  // a segment running across a column boundary holds several cells (narrow gaps): split it into words by position
+  const pieces = (s: Segment): Segment[] => {
+    const crossed = cols.filter(([a, b]) => s.x0 < b - 1 && s.x1 > a + 1).length;
+    if (crossed < 2 || !s.text.includes(' ')) return [s];
+    const words = s.text.split(' ');
+    const per = (s.x1 - s.x0) / Math.max(1, s.text.length);
+    const out: Segment[] = [];
+    let pos = 0;
+    for (const w of words) {
+      const x0 = s.x0 + pos * per, x1 = x0 + w.length * per;
+      pos += w.length + 1;
+      const c = cols.findIndex(([a, b]) => (x0 + x1) / 2 >= a - 1 && (x0 + x1) / 2 <= b + 1);
+      const last = out[out.length - 1];
+      const lc = last ? cols.findIndex(([a, b]) => (last.x0 + last.x1) / 2 >= a - 1 && (last.x0 + last.x1) / 2 <= b + 1) : -2;
+      if (last && lc === c) { last.text += ` ${w}`; last.x1 = x1; } else out.push({ x0, x1, text: w });
+    }
+    return out;
+  };
+  for (const k of idx) {
+    const row = cols.map(() => '');
+    const parts = segs[k].flatMap(pieces);
+    for (const s of parts) {
+      const mid = (s.x0 + s.x1) / 2;
+      let c = cols.findIndex(([a, b]) => mid >= a - 1 && mid <= b + 1);
+      if (c < 0) c = cols.reduce((best, [a], n) => (Math.abs(a - s.x0) < Math.abs(cols[best][0] - s.x0) ? n : best), 0);
+      row[c] = row[c] ? `${row[c]} ${s.text}` : s.text;
+    }
+    // a lone cell continuing the row above (wrapped text)
+    if (parts.length === 1 && rows.length) {
+      const c = row.findIndex((x) => x);
+      const prev = rows[rows.length - 1];
+      prev[c] = prev[c] ? `${prev[c]} ${row[c]}` : row[c];
+      rowOfLine.push(rows.length - 1);
+      continue;
+    }
+    rowOfLine.push(rows.length);
+    rows.push(row);
+  }
+  const filled = rows.map((r) => r.filter(Boolean).length);
+  const avgFilled = filled.reduce((a, b) => a + b, 0) / rows.length;
+  if (avgFilled < 1.6) return undefined;
+  // two long text columns = a two-column page layout, not a table
+  const avgLen = rows.flat().filter(Boolean).reduce((n, s) => n + s.length, 0) / Math.max(1, rows.flat().filter(Boolean).length);
+  if (cols.length === 2 && avgLen > 45) return undefined;
+  const ls = idx.map((k) => lines[k]);
+  const y0 = Math.min(...ls.map((l) => l.y)), y1 = Math.max(...ls.map((l) => l.y + l.height));
+  const x0 = Math.min(...cols.map((c) => c[0])), x1 = Math.max(...cols.map((c) => c[1]));
+  return { page, rect: { x: r1(x0), y: r1(y0), width: r1(x1 - x0), height: r1(y1 - y0) }, rows, columns: cols.length, lineIndexes: idx, cols, rowOfLine };
+}
+
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+export async function extractTables(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<Table[]> {
+  if (!engine) throw new PdfToolError('This operation needs the rendering engine');
+  const n = await engine.pageCount(bytes);
+  const out: Table[] = [];
+  for (const i of parsePages(pages, n)) out.push(...detectTables(await engine.pageText(bytes, i + 1)));
+  return out;
+}
+
+/* ------------------------------------------------------------------ document structure */
+
+export interface PageAnalysis { pt: PageText; lines: Line[]; tables: Table[] }
+/** One block of a page with the lines it is made of (for tagging). */
+export type LayoutBlock =
+  | { type: 'heading'; level: number; lines: number[] }
+  | { type: 'paragraph'; lines: number[]; list: boolean }
+  | { type: 'table'; table: Table }
+  | { type: 'furniture'; lines: number[] };
+
+/** Text, lines and tables of pages, plus the heading classifier shared by the whole document. */
+export async function analysePages(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<{ pages: PageAnalysis[]; headingLevel: (l: Line) => number }> {
+  if (!engine) throw new PdfToolError('This operation needs the rendering engine');
+  const n = await engine.pageCount(bytes);
+  const pageIdx = parsePages(pages, n);
+  const pts: PageAnalysis[] = [];
+  for (const i of pageIdx) {
+    const pt = await engine.pageText(bytes, i + 1, { fonts: true });
+    const lines = buildLines(pt);
+    pts.push({ pt, lines, tables: detectTables(pt, lines) });
+  }
+  const body = median(pts.flatMap((p) => p.lines.flatMap((l) => Array(Math.max(1, Math.round(l.text.length / 20))).fill(l.fontSize)))) || 11;
+  const headingSizes = [...new Set(pts.flatMap((p) => p.lines.filter((l) => l.fontSize >= body * 1.18 && l.text.length < 140).map((l) => Math.round(l.fontSize))))].sort((a, b) => b - a);
+  const headingLevel = (l: Line) => {
+    if (l.fontSize >= body * 1.18 && l.text.length < 140) return Math.min(6, headingSizes.indexOf(Math.round(l.fontSize)) + 1) || 1;
+    if (l.bold && l.text.length < 90 && !/[.:,;]$/.test(l.text)) return Math.min(6, headingSizes.length + 1);
+    return 0;
+  };
+  return { pages: pts, headingLevel };
+}
+
+const LIST_START = /^([•▪◦●○■□\-–*]|\d+[.)]|[a-z][.)])\s/;
+
+/** Blocks of one page in reading order. */
+export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l: Line) => number): LayoutBlock[] {
+  const out: LayoutBlock[] = [];
+  const inTable = new Map<number, Table>();
+  for (const t of tables) for (const k of t.lineIndexes) inTable.set(k, t);
+  const done = new Set<Table>();
+  let para: number[] | undefined;
+  const flush = () => {
+    if (!para) return;
+    const txt = lines[para[0]].text;
+    out.push({ type: 'paragraph', lines: para, list: LIST_START.test(txt) });
+    para = undefined;
+  };
+  // page furniture: lone page numbers at the very top/bottom
+  const furniture = (l: Line) => (l.y < pt.height * 0.06 || l.y > pt.height * 0.93) && /^(\d+|sayfa \d+( ?\/ ?\d+)?|page \d+( of \d+)?|\d+ ?\/ ?\d+)$/i.test(l.text);
+  lines.forEach((l, k) => {
+    const t = inTable.get(k);
+    if (t) {
+      flush();
+      if (!done.has(t)) { out.push({ type: 'table', table: t }); done.add(t); }
+      return;
+    }
+    if (furniture(l)) { flush(); out.push({ type: 'furniture', lines: [k] }); return; }
+    const lv = headingLevel(l);
+    if (lv) { flush(); out.push({ type: 'heading', level: lv, lines: [k] }); return; }
+    const prevIdx = para?.[para.length - 1];
+    const prev = prevIdx !== undefined ? lines[prevIdx] : undefined;
+    const newPara = !prev
+      || l.y - (prev.y + prev.height) > Math.max(l.fontSize, prev.fontSize) * 0.9
+      || Math.abs(l.fontSize - prev.fontSize) > 1
+      || LIST_START.test(l.text)
+      || (prev.x1 < pt.width * 0.6 && /[.:!?]$/.test(prev.text));
+    if (newPara) { flush(); para = [k]; } else para!.push(k);
+  });
+  flush();
+  return out;
+}
+
+/** Headings, paragraphs, lists and tables of the whole document, in reading order. */
+export async function documentStructure(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<DocBlock[]> {
+  const { pages: pts, headingLevel } = await analysePages(engine, bytes, pages);
+  const out: DocBlock[] = [];
+  pts.forEach((pa, pi) => {
+    const { pt, lines } = pa;
+    if (pi > 0) out.push({ type: 'pagebreak', page: pt.page });
+    for (const b of pageLayout(pa, headingLevel)) {
+      if (b.type === 'table') out.push({ type: 'table', rows: b.table.rows, page: pt.page });
+      else if (b.type === 'heading') out.push({ type: 'heading', level: b.level, text: lines[b.lines[0]].text.replace(/\t/g, ' '), page: pt.page });
+      else if (b.type === 'paragraph') {
+        const ls = b.lines.map((k) => lines[k]);
+        const txt = ls.map((l) => l.text.replace(/\t/g, ' ')).reduce((acc, s) => (acc.endsWith('-') && /^[a-zçğıöşü]/.test(s) ? acc.slice(0, -1) + s : acc ? `${acc} ${s}` : s), '');
+        out.push({ type: 'paragraph', text: txt, page: pt.page, bold: ls.every((l) => l.bold) || undefined, italic: ls.every((l) => l.italic) || undefined, list: b.list || undefined });
+      }
+    }
+  });
+  return out;
+}
+
+/* ------------------------------------------------------------------ writers */
+
+export function toMarkdown(blocks: DocBlock[]): string {
+  const out: string[] = [];
+  for (const b of blocks) {
+    if (b.type === 'heading') out.push(`${'#'.repeat(b.level)} ${b.text}`);
+    else if (b.type === 'paragraph') out.push(b.bold ? `**${b.text}**` : b.italic ? `*${b.text}*` : b.list ? b.text.replace(/^[•▪◦–*]\s*/, '- ') : b.text);
+    else if (b.type === 'table') out.push(tableMarkdown(b.rows));
+    else out.push('---');
+  }
+  return out.join('\n\n') + '\n';
+}
+
+export function tableMarkdown(rows: string[][]): string {
+  if (!rows.length) return '';
+  const cell = (s: string) => s.replace(/\|/g, '\\|');
+  const [head, ...rest] = rows;
+  return [`| ${head.map(cell).join(' | ')} |`, `|${head.map(() => ' --- ').join('|')}|`, ...rest.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n');
+}
+
+export function toHtml(blocks: DocBlock[], title = 'Document'): string {
+  const body = blocks.map((b) => {
+    if (b.type === 'heading') return `<h${b.level}>${esc(b.text)}</h${b.level}>`;
+    if (b.type === 'paragraph') { const t = esc(b.text); return `<p>${b.bold ? `<strong>${t}</strong>` : b.italic ? `<em>${t}</em>` : t}</p>`; }
+    if (b.type === 'table') return `<table>\n${b.rows.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`)).join('')}</tr>`).join('\n')}\n</table>`;
+    return '<hr class="page">';
+  }).join('\n');
+  return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>${esc(title)}</title>\n<style>body{font-family:system-ui,sans-serif;max-width:52em;margin:2em auto;line-height:1.5;padding:0 1em}table{border-collapse:collapse;margin:1em 0}td,th{border:1px solid #bbb;padding:4px 8px;text-align:left}th{background:#f2f4f7}hr.page{border:none;border-top:1px dashed #ccc;margin:2em 0}</style>\n</head><body>\n${body}\n</body></html>\n`;
+}
+
+export function toCsv(rows: string[][], sep = ','): string {
+  const q = (s: string) => (/[",;\n\r\t]/.test(s) || s.includes(sep) ? `"${s.replace(/"/g, '""')}"` : s);
+  return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n';
+}
+
+/** "1.234,56" / "1,234.56" / "%12" → number, else undefined */
+export function parseNumber(s: string): number | undefined {
+  const t = s.trim().replace(/\s/g, '').replace(/^[₺$€£]|[₺$€£]$|TL$/i, '');
+  if (!t || !/^[-+]?[\d.,]+%?$/.test(t)) return undefined;
+  const pct = t.endsWith('%');
+  let v = pct ? t.slice(0, -1) : t;
+  if (/^[-+]?\d{1,3}(\.\d{3})+(,\d+)?$/.test(v) || /^[-+]?\d+,\d+$/.test(v)) v = v.replace(/\./g, '').replace(',', '.');
+  else if (/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(v)) v = v.replace(/,/g, '');
+  else if (!/^[-+]?\d+(\.\d+)?$/.test(v)) return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? (pct ? n / 100 : n) : undefined;
+}
+
+const colName = (i: number): string => (i < 26 ? String.fromCharCode(65 + i) : colName(Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26)));
+
+/** Minimal valid .xlsx: one sheet per table, numbers stored as numbers, first row bold. */
+export function toXlsx(sheets: { name: string; rows: string[][] }[]): Uint8Array {
+  if (!sheets.length) sheets = [{ name: 'Sheet1', rows: [] }];
+  const used = new Set<string>();
+  const names = sheets.map((s, i) => {
+    let n = (s.name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || `Sheet${i + 1}`;
+    while (used.has(n.toLowerCase())) n = `${n.slice(0, 28)} ${i + 1}`;
+    used.add(n.toLowerCase());
+    return n;
+  });
+  const files: Record<string, string> = {
+    '[Content_Types].xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${names.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`,
+    '_rels/.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${esc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${names.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>`,
+  };
+  sheets.forEach((s, i) => {
+    const widths = (s.rows[0] ?? []).map((_, c) => Math.min(60, Math.max(8, ...s.rows.map((r) => (r[c] ?? '').length + 2))));
+    const rowsXml = s.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => {
+      if (v === '' || v == null) return '';
+      const ref = `${colName(ci)}${ri + 1}`;
+      const st = ri === 0 ? ' s="1"' : '';
+      const num = ri === 0 ? undefined : parseNumber(v);
+      return num !== undefined ? `<c r="${ref}"${st}><v>${num}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+    }).join('')}</row>`).join('');
+    files[`xl/worksheets/sheet${i + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${widths.length ? `<cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rowsXml}</sheetData></worksheet>`;
+  });
+  return zip(files);
+}
+
+/** Editable .docx with real headings, paragraphs, lists and tables. */
+export function toDocx(blocks: DocBlock[], o: { title?: string; pageWidthPt?: number; pageHeightPt?: number } = {}): Uint8Array {
+  const tw = (pt: number) => Math.round(pt * 20);
+  const run = (t: string, rpr = '') => `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
+  const body = blocks.map((b) => {
+    if (b.type === 'heading') return `<w:p><w:pPr><w:pStyle w:val="Heading${Math.min(b.level, 6)}"/></w:pPr>${run(b.text)}</w:p>`;
+    if (b.type === 'paragraph') {
+      const list = b.list ? '<w:pStyle w:val="ListParagraph"/><w:ind w:left="360" w:hanging="360"/>' : '';
+      return `<w:p>${list ? `<w:pPr>${list}</w:pPr>` : ''}${run(b.text, `${b.bold ? '<w:b/>' : ''}${b.italic ? '<w:i/>' : ''}`)}</w:p>`;
+    }
+    if (b.type === 'table') {
+      const cols = Math.max(...b.rows.map((r) => r.length));
+      const border = '<w:top w:val="single" w:sz="4" w:color="999999"/><w:left w:val="single" w:sz="4" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:color="999999"/><w:right w:val="single" w:sz="4" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:color="999999"/>';
+      return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${border}</w:tblBorders></w:tblPr><w:tblGrid>${Array.from({ length: cols }, () => '<w:gridCol/>').join('')}</w:tblGrid>${b.rows.map((r, ri) => `<w:tr>${ri === 0 ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${Array.from({ length: cols }, (_, c) => `<w:tc><w:p>${run(r[c] ?? '', ri === 0 ? '<w:b/>' : '')}</w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl><w:p/>`;
+    }
+    return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  }).join('');
+  const W = tw(o.pageWidthPt ?? 595.28), H = tw(o.pageHeightPt ?? 841.89);
+  const sect = `<w:sectPr><w:pgSz w:w="${W}" w:h="${H}"${W > H ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>`;
+  const heading = (n: number, size: number) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="${n === 1 ? 360 : 240}" w:after="120"/><w:outlineLvl w:val="${n - 1}"/></w:pPr><w:rPr><w:b/><w:sz w:val="${size}"/></w:rPr></w:style>`;
+  return zip({
+    '[Content_Types].xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    '_rels/.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
+    'docProps/core.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(o.title ?? '')}</dc:title><dc:creator>UstaPDF</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</dcterms:created></cp:coreProperties>`,
+    'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+    'word/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:lang w:val="tr-TR"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${heading(1, 36)}${heading(2, 30)}${heading(3, 26)}${heading(4, 24)}${heading(5, 22)}${heading(6, 22)}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/></w:style></w:styles>`,
+    'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${body}${sect}</w:body></w:document>`,
+  });
+}

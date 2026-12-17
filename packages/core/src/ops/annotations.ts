@@ -1,0 +1,255 @@
+import {
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPage, PDFRef, PDFStream, PDFString,
+  pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
+} from '@cantoo/pdf-lib';
+import { colorToArray, pageFrame, parseColor, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
+import { load, save } from './common.js';
+
+export interface Rect { x: number; y: number; width: number; height: number }
+
+const pdfDate = (d = new Date()) => {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `D:${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+};
+
+function text(s: string) {
+  return PDFHexString.fromText(s);
+}
+
+function decode(obj: unknown): string | undefined {
+  if (obj instanceof PDFString || obj instanceof PDFHexString) return obj.decodeText();
+  if (obj instanceof PDFName) return obj.decodeText();
+  return undefined;
+}
+
+function addAnnot(page: PDFPage, doc: PDFDocument, dict: Record<string, any>): PDFRef {
+  const ref = doc.context.register(doc.context.obj(dict));
+  page.node.addAnnot(ref);
+  return ref;
+}
+
+/** Highlight / underline / strike-out / squiggly markup over visual rects (e.g. from search_text). */
+export async function addTextMarkup(bytes: Uint8Array, o: {
+  page: number; rects: Rect[]; kind?: 'Highlight' | 'Underline' | 'StrikeOut' | 'Squiggly';
+  color?: string; opacity?: number; note?: string; author?: string;
+}): Promise<Uint8Array> {
+  if (!o.rects.length) throw new PdfToolError('No rectangles to mark');
+  const doc = await load(bytes);
+  const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
+  const f = pageFrame(page);
+  const kind = o.kind ?? 'Highlight';
+  const color = parseColor(o.color ?? (kind === 'Highlight' ? '#ffeb3b' : '#e53935'));
+  const opacity = o.opacity ?? (kind === 'Highlight' ? 0.45 : 1);
+  const quads: number[] = [];
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  const ops: string[] = [];
+  const [r, g, b] = colorToArray(color);
+  for (const rc of o.rects) {
+    const [x1, y1, x2, y2] = f.rectToUser(rc.x, rc.y, rc.width, rc.height);
+    // QuadPoints: TL, TR, BL, BR in visual reading order
+    const tl = f.toUser(rc.x, rc.y), tr = f.toUser(rc.x + rc.width, rc.y);
+    const bl = f.toUser(rc.x, rc.y + rc.height), br = f.toUser(rc.x + rc.width, rc.y + rc.height);
+    quads.push(tl.x, tl.y, tr.x, tr.y, bl.x, bl.y, br.x, br.y);
+    minX = Math.min(minX, x1); minY = Math.min(minY, y1); maxX = Math.max(maxX, x2); maxY = Math.max(maxY, y2);
+    if (kind === 'Highlight') ops.push(`${x1} ${y1} ${x2 - x1} ${y2 - y1} re f`);
+    else {
+      const lw = Math.max(0.6, (rc.height) / 14);
+      const at = (t: number) => { // point along the bottom (t=0) .. top (t=1) of the rect, left & right
+        const l = f.toUser(rc.x, rc.y + rc.height * (1 - t)); const rr = f.toUser(rc.x + rc.width, rc.y + rc.height * (1 - t));
+        return [l, rr];
+      };
+      const [l, rr] = kind === 'StrikeOut' ? at(0.45) : at(0.08);
+      if (kind === 'Squiggly') {
+        const n = Math.max(2, Math.round(rc.width / 3));
+        const pts = Array.from({ length: n + 1 }, (_, k) => {
+          const p = f.toUser(rc.x + (rc.width * k) / n, rc.y + rc.height - (k % 2 ? rc.height * 0.1 : 0));
+          return `${p.x} ${p.y} ${k ? 'l' : 'm'}`;
+        });
+        ops.push(`${lw} w ${pts.join(' ')} S`);
+      } else ops.push(`${lw} w ${l.x} ${l.y} m ${rr.x} ${rr.y} l S`);
+    }
+  }
+  const bbox = [minX - 2, minY - 2, maxX + 2, maxY + 2];
+  const content = kind === 'Highlight'
+    ? `/GS0 gs ${r} ${g} ${b} rg ${ops.join(' ')}`
+    : `/GS0 gs ${r} ${g} ${b} RG ${ops.join(' ')}`;
+  const ap = doc.context.register(doc.context.stream(content, {
+    Type: 'XObject', Subtype: 'Form', BBox: bbox,
+    Resources: { ExtGState: { GS0: { Type: 'ExtGState', BM: kind === 'Highlight' ? 'Multiply' : 'Normal', ca: opacity, CA: opacity } } },
+  }));
+  addAnnot(page, doc, {
+    Type: 'Annot', Subtype: kind, Rect: bbox, QuadPoints: quads, C: colorToArray(color), CA: opacity, F: 4,
+    Contents: text(o.note ?? ''), T: text(o.author ?? 'UstaPDF'), M: PDFString.of(pdfDate()), NM: text(`ustapdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
+    AP: { N: ap },
+  });
+  return save(doc);
+}
+
+/** Sticky-note comment at a visual point. */
+export async function addNote(bytes: Uint8Array, o: { page: number; x: number; y: number; text: string; author?: string; color?: string; icon?: string; open?: boolean }): Promise<Uint8Array> {
+  const doc = await load(bytes);
+  const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
+  const f = pageFrame(page);
+  const [x1, y1, x2, y2] = f.rectToUser(o.x, o.y, 20, 20);
+  addAnnot(page, doc, {
+    Type: 'Annot', Subtype: 'Text', Rect: [x1, y1, x2, y2], Contents: text(o.text), T: text(o.author ?? 'UstaPDF'),
+    Name: o.icon ?? 'Comment', C: colorToArray(parseColor(o.color ?? '#ffd54f')), Open: o.open ?? false, F: 4, M: PDFString.of(pdfDate()),
+  });
+  return save(doc);
+}
+
+/** Free-text (typewriter) annotation, editable in any PDF reader. */
+export async function addFreeTextAnnotation(bytes: Uint8Array, o: Rect & { page: number; text: string; size?: number; color?: string; border?: string; background?: string }): Promise<Uint8Array> {
+  const doc = await load(bytes);
+  const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
+  const f = pageFrame(page);
+  const rect = f.rectToUser(o.x, o.y, o.width, o.height);
+  const [r, g, b] = colorToArray(parseColor(o.color ?? '#000000'));
+  const dict: Record<string, any> = {
+    Type: 'Annot', Subtype: 'FreeText', Rect: rect, Contents: text(o.text), F: 4, M: PDFString.of(pdfDate()),
+    DA: PDFString.of(`/Helv ${o.size ?? 12} Tf ${r} ${g} ${b} rg`), Rotate: f.rotation,
+  };
+  if (o.border) dict.C = colorToArray(parseColor(o.border));
+  if (o.background) dict.IC = colorToArray(parseColor(o.background));
+  dict.BS = { W: o.border ? 1 : 0 };
+  addAnnot(page, doc, dict);
+  return save(doc);
+}
+
+/** Clickable link to a URL or to a page of this document. */
+export async function addLink(bytes: Uint8Array, o: Rect & { page: number; url?: string; toPage?: number }): Promise<Uint8Array> {
+  if (!o.url && !o.toPage) throw new PdfToolError('A link needs url or toPage');
+  const doc = await load(bytes);
+  const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
+  const f = pageFrame(page);
+  const dict: Record<string, any> = { Type: 'Annot', Subtype: 'Link', Rect: f.rectToUser(o.x, o.y, o.width, o.height), Border: [0, 0, 0], F: 4 };
+  if (o.url) dict.A = { Type: 'Action', S: 'URI', URI: PDFString.of(o.url) };
+  else {
+    const target = doc.getPage(parsePages(o.toPage, doc.getPageCount())[0]);
+    dict.Dest = doc.context.obj([target.ref, 'Fit']);
+  }
+  addAnnot(page, doc, dict);
+  return save(doc);
+}
+
+export interface AnnotationInfo {
+  page: number;
+  index: number;
+  type: string;
+  rect: Rect;
+  contents?: string;
+  author?: string;
+  url?: string;
+  fieldName?: string;
+}
+
+function annotsOf(page: PDFPage): PDFArray | undefined {
+  return page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+}
+
+export async function listAnnotations(bytes: Uint8Array, pages?: string): Promise<AnnotationInfo[]> {
+  const doc = await load(bytes);
+  const out: AnnotationInfo[] = [];
+  for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
+    const page = doc.getPage(i);
+    const f = pageFrame(page);
+    const arr = annotsOf(page);
+    if (!arr) continue;
+    for (let k = 0; k < arr.size(); k++) {
+      const d = arr.lookup(k);
+      if (!(d instanceof PDFDict)) continue;
+      const rectArr = d.lookupMaybe(PDFName.of('Rect'), PDFArray);
+      let rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+      if (rectArr) {
+        const [x1, y1, x2, y2] = rectArr.asArray().map((n) => (n instanceof PDFNumber ? n.asNumber() : 0));
+        const a = f.toVisual(x1, y1), b = f.toVisual(x2, y2);
+        rect = { x: round(Math.min(a.x, b.x)), y: round(Math.min(a.y, b.y)), width: round(Math.abs(b.x - a.x)), height: round(Math.abs(b.y - a.y)) };
+      }
+      const action = d.lookupMaybe(PDFName.of('A'), PDFDict);
+      out.push({
+        page: i + 1,
+        index: k,
+        type: decode(d.get(PDFName.of('Subtype'))) ?? 'Unknown',
+        rect,
+        contents: decode(d.lookup(PDFName.of('Contents'))) || undefined,
+        author: decode(d.lookup(PDFName.of('T'))) || undefined,
+        url: action ? decode(action.lookup(PDFName.of('URI'))) : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+/** Remove annotations by page and optional type filter / indices (from list_annotations). Form widgets are kept unless includeWidgets. */
+export async function removeAnnotations(bytes: Uint8Array, o: { pages?: string; types?: string[]; indices?: number[]; includeWidgets?: boolean }): Promise<{ bytes: Uint8Array; removed: number }> {
+  const doc = await load(bytes);
+  let removed = 0;
+  const types = o.types?.map((t) => t.toLowerCase());
+  for (const i of uniqueSorted(parsePages(o.pages, doc.getPageCount()))) {
+    const page = doc.getPage(i);
+    const arr = annotsOf(page);
+    if (!arr) continue;
+    for (let k = arr.size() - 1; k >= 0; k--) {
+      const d = arr.lookup(k);
+      if (!(d instanceof PDFDict)) continue;
+      const t = (decode(d.get(PDFName.of('Subtype'))) ?? '').toLowerCase();
+      if (t === 'widget' && !o.includeWidgets) continue;
+      if (types && !types.includes(t)) continue;
+      if (o.indices && !o.indices.includes(k)) continue;
+      arr.remove(k);
+      removed++;
+    }
+  }
+  return { bytes: await save(doc), removed };
+}
+
+/**
+ * Burn annotation appearances into the page content so they can no longer be edited or removed.
+ * Links and popups are dropped; form widgets are only flattened when includeWidgets is true.
+ */
+export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string; includeWidgets?: boolean } = {}): Promise<{ bytes: Uint8Array; flattened: number }> {
+  const doc = await load(bytes);
+  let flattened = 0;
+  if (o.includeWidgets) {
+    try { doc.getForm().flatten(); } catch { /* no form */ }
+  }
+  for (const i of uniqueSorted(parsePages(o.pages, doc.getPageCount()))) {
+    const page = doc.getPage(i);
+    const arr = annotsOf(page);
+    if (!arr) continue;
+    for (let k = arr.size() - 1; k >= 0; k--) {
+      const d = arr.lookup(k);
+      if (!(d instanceof PDFDict)) continue;
+      const t = decode(d.get(PDFName.of('Subtype'))) ?? '';
+      if (t === 'Widget') continue;
+      if (t === 'Link' || t === 'Popup') { arr.remove(k); continue; }
+      const flags = d.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
+      const hidden = (flags & 2) !== 0;
+      const ap = d.lookupMaybe(PDFName.of('AP'), PDFDict);
+      let n: unknown = ap?.get(PDFName.of('N'));
+      let nObj = ap?.lookup(PDFName.of('N'));
+      if (nObj instanceof PDFDict && !(nObj instanceof PDFStream)) {
+        const as = d.get(PDFName.of('AS'));
+        n = as instanceof PDFName ? nObj.get(as) : undefined;
+        nObj = as instanceof PDFName ? nObj.lookup(as) : undefined;
+      }
+      const rectArr = d.lookupMaybe(PDFName.of('Rect'), PDFArray);
+      if (!hidden && n instanceof PDFRef && nObj instanceof PDFStream && rectArr) {
+        const [x1, y1, x2, y2] = rectArr.asArray().map((v) => (v as PDFNumber).asNumber());
+        const bb = nObj.dict.lookupMaybe(PDFName.of('BBox'), PDFArray)?.asArray().map((v) => (v as PDFNumber).asNumber()) ?? [0, 0, x2 - x1, y2 - y1];
+        const bw = bb[2] - bb[0] || 1, bh = bb[3] - bb[1] || 1;
+        const sx = (Math.abs(x2 - x1)) / bw, sy = (Math.abs(y2 - y1)) / bh;
+        const name = page.node.newXObject('FlatAnnot', n);
+        page.pushOperators(
+          pushGraphicsState(),
+          concatTransformationMatrix(sx, 0, 0, sy, Math.min(x1, x2) - bb[0] * sx, Math.min(y1, y2) - bb[1] * sy),
+          drawObject(name),
+          popGraphicsState(),
+        );
+        flattened++;
+      }
+      arr.remove(k);
+    }
+  }
+  return { bytes: await save(doc), flattened };
+}

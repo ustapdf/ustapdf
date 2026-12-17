@@ -1,0 +1,266 @@
+/**
+ * Rendering / text engine built on Mozilla pdf.js. The pdf.js module and a canvas host are
+ * injected so the same code runs in the browser (DOM canvas) and in Node (@napi-rs/canvas).
+ * All coordinates returned are visual points, top-left origin (see util.pageFrame).
+ */
+export interface Rect { x: number; y: number; width: number; height: number }
+
+export interface RenderOptions {
+  /** resolution; 72 = 1px per point. Default 110 */
+  dpi?: number;
+  format?: 'png' | 'jpeg';
+  quality?: number;
+  /** draw a labelled coordinate grid (in points) every N points; true = 50 */
+  grid?: boolean | number;
+  /** black boxes painted after rendering (visual points) */
+  redact?: Rect[];
+  /** highlight boxes painted semi-transparently (visual points), e.g. to show search hits */
+  marks?: Rect[];
+  /** render form fields / annotations (default true) */
+  annotations?: boolean;
+  /** limit longest side in pixels (default 2400) */
+  maxPixels?: number;
+  /** render only this area of the page (visual points) — zoom in on details */
+  region?: Rect;
+}
+
+export interface RenderedPage {
+  data: Uint8Array;
+  mimeType: 'image/png' | 'image/jpeg';
+  widthPx: number;
+  heightPx: number;
+  /** pixels per point */
+  scale: number;
+  pageWidth: number;
+  pageHeight: number;
+  /** area rendered, when a region was requested */
+  region?: Rect;
+}
+
+export interface TextItem extends Rect { str: string; fontSize: number; /** 'sans-serif' | 'serif' | 'monospace' (pdf.js guess) */ fontFamily?: string; /** font resource name when known, e.g. ABCDEF+Arial-BoldMT */ fontName?: string; /** baseline y (horizontal text only) */ baseline?: number }
+
+/** Raw RGBA pixels of a rendered page (or region). */
+export interface PagePixels { width: number; height: number; data: Uint8ClampedArray; scale: number; pageWidth: number; pageHeight: number; region: Rect }
+
+export interface PageText {
+  page: number;
+  width: number;
+  height: number;
+  text: string;
+  items: TextItem[];
+}
+
+export interface OcrWord { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }
+
+export interface Engine {
+  pageCount(bytes: Uint8Array): Promise<number>;
+  renderPage(bytes: Uint8Array, page: number, opts?: RenderOptions): Promise<RenderedPage>;
+  /** Render to raw RGBA pixels (for comparisons and colour sampling) */
+  renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number }): Promise<PagePixels>;
+  /** Encode raw RGBA pixels as PNG/JPEG */
+  encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg'): Promise<Uint8Array>;
+  /** fonts=true also resolves real font names (bold/italic detection), at the cost of parsing the page */
+  pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean }): Promise<PageText>;
+  /** Relative advance width of a string (any unit); used to locate characters inside a text run */
+  measureText?(s: string): number;
+  /** Optional OCR (tesseract.js) on an image; bbox in image pixels */
+  ocr?(image: Uint8Array, lang: string): Promise<OcrWord[]>;
+}
+
+export interface CanvasHost {
+  create(width: number, height: number): { canvas: any; context: any };
+  encode(canvas: any, mime: 'image/png' | 'image/jpeg', quality?: number): Promise<Uint8Array>;
+}
+
+export interface PdfjsEngineOptions {
+  standardFontDataUrl?: string;
+  cMapUrl?: string;
+  wasmUrl?: string;
+  iccUrl?: string;
+  /** extra getDocument params (e.g. { isEvalSupported: false }) */
+  docParams?: Record<string, unknown>;
+  ocr?: Engine['ocr'];
+}
+
+export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngineOptions = {}): Engine {
+  const cache = new Map<Uint8Array, Promise<any>>();
+  const open = (bytes: Uint8Array): Promise<any> => {
+    let p = cache.get(bytes);
+    if (!p) {
+      p = pdfjs.getDocument({
+        data: bytes.slice(), // pdf.js transfers (detaches) the buffer it is given
+        standardFontDataUrl: opts.standardFontDataUrl,
+        cMapUrl: opts.cMapUrl,
+        cMapPacked: true,
+        wasmUrl: opts.wasmUrl,
+        iccUrl: opts.iccUrl,
+        isEvalSupported: false,
+        fontExtraProperties: true,
+        useSystemFonts: false,
+        verbosity: 0,
+        ...opts.docParams,
+      }).promise;
+      cache.set(bytes, p!);
+      if (cache.size > 6) {
+        const [oldKey, oldVal] = cache.entries().next().value!;
+        cache.delete(oldKey);
+        oldVal.then((d: any) => d.destroy()).catch(() => {});
+      }
+      p!.catch(() => cache.delete(bytes));
+    }
+    return p!;
+  };
+
+  const getPage = async (bytes: Uint8Array, n: number) => {
+    const doc = await open(bytes);
+    if (!Number.isInteger(n) || n < 1 || n > doc.numPages) throw new Error(`Page ${n} is out of range (document has ${doc.numPages} pages)`);
+    return doc.getPage(n);
+  };
+
+  let measureCtx: any;
+  return {
+    ocr: opts.ocr,
+
+    measureText(s: string) {
+      if (!measureCtx) {
+        measureCtx = host.create(8, 8).context;
+        measureCtx.font = '100px sans-serif';
+      }
+      return measureCtx.measureText(s).width;
+    },
+
+    async pageCount(bytes) {
+      return (await open(bytes)).numPages;
+    },
+
+    async renderPage(bytes, n, o = {}) {
+      const page = await getPage(bytes, n);
+      const base = page.getViewport({ scale: 1 });
+      const reg = o.region
+        ? (() => {
+            const x = Math.max(0, o.region.x), y = Math.max(0, o.region.y);
+            return { x, y, width: Math.min(base.width - x, o.region.width), height: Math.min(base.height - y, o.region.height) };
+          })()
+        : { x: 0, y: 0, width: base.width, height: base.height };
+      if (reg.width <= 0 || reg.height <= 0) throw new Error('Region is outside the page');
+      let scale = (o.dpi ?? 110) / 72;
+      const maxPx = o.maxPixels ?? 2400;
+      scale = Math.min(scale, maxPx / Math.max(reg.width, reg.height));
+      const vp = page.getViewport({ scale, offsetX: -reg.x * scale, offsetY: -reg.y * scale });
+      const w = Math.max(1, Math.round(reg.width * scale));
+      const h = Math.max(1, Math.round(reg.height * scale));
+      const ox = reg.x * scale, oy = reg.y * scale;
+      const { canvas, context } = host.create(w, h);
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, w, h);
+      await page.render({
+        canvas,
+        canvasContext: context,
+        viewport: vp,
+        annotationMode: o.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE,
+      }).promise;
+      if (o.marks?.length) {
+        context.fillStyle = 'rgba(255, 200, 0, 0.35)';
+        context.strokeStyle = 'rgba(230, 81, 0, 0.9)';
+        context.lineWidth = Math.max(1, scale);
+        for (const r of o.marks) {
+          context.fillRect(r.x * scale - ox, r.y * scale - oy, r.width * scale, r.height * scale);
+          context.strokeRect(r.x * scale - ox, r.y * scale - oy, r.width * scale, r.height * scale);
+        }
+      }
+      if (o.redact?.length) {
+        context.fillStyle = '#000000';
+        for (const r of o.redact) context.fillRect(Math.floor(r.x * scale - ox), Math.floor(r.y * scale - oy), Math.ceil(r.width * scale) + 1, Math.ceil(r.height * scale) + 1);
+      }
+      if (o.grid) {
+        const step = typeof o.grid === 'number' ? o.grid : 50;
+        context.save();
+        context.lineWidth = 1;
+        context.font = `${Math.max(9, Math.round(8 * scale))}px sans-serif`;
+        context.translate(-ox, -oy);
+        const gw = w + ox, gh = h + oy;
+        for (let x = step; x < base.width; x += step) {
+          context.strokeStyle = x % (step * 2) === 0 ? 'rgba(0,120,255,0.45)' : 'rgba(0,120,255,0.2)';
+          context.beginPath(); context.moveTo(x * scale + 0.5, oy); context.lineTo(x * scale + 0.5, gh); context.stroke();
+          if (x % (step * 2) === 0) { context.fillStyle = 'rgba(0,80,200,0.9)'; context.fillText(String(x), x * scale + 2, oy + 10 * scale); }
+        }
+        for (let y = step; y < base.height; y += step) {
+          context.strokeStyle = y % (step * 2) === 0 ? 'rgba(255,60,0,0.45)' : 'rgba(255,60,0,0.2)';
+          context.beginPath(); context.moveTo(ox, y * scale + 0.5); context.lineTo(gw, y * scale + 0.5); context.stroke();
+          if (y % (step * 2) === 0) { context.fillStyle = 'rgba(200,40,0,0.9)'; context.fillText(String(y), ox + 2, y * scale - 2); }
+        }
+        context.restore();
+      }
+      const mimeType = o.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+      const data = await host.encode(canvas, mimeType, o.quality ?? 0.85);
+      page.cleanup();
+      return { data, mimeType, widthPx: w, heightPx: h, scale, pageWidth: base.width, pageHeight: base.height, region: o.region ? reg : undefined };
+    },
+
+    async renderPixels(bytes, n, o = {}) {
+      const page = await getPage(bytes, n);
+      const base = page.getViewport({ scale: 1 });
+      const reg = o.region
+        ? { x: Math.max(0, o.region.x), y: Math.max(0, o.region.y), width: Math.min(base.width - Math.max(0, o.region.x), o.region.width), height: Math.min(base.height - Math.max(0, o.region.y), o.region.height) }
+        : { x: 0, y: 0, width: base.width, height: base.height };
+      if (reg.width <= 0 || reg.height <= 0) throw new Error('Region is outside the page');
+      const scale = Math.min((o.dpi ?? 72) / 72, (o.maxPixels ?? 3000) / Math.max(reg.width, reg.height));
+      const vp = page.getViewport({ scale, offsetX: -reg.x * scale, offsetY: -reg.y * scale });
+      const w = Math.max(1, Math.round(reg.width * scale)), h = Math.max(1, Math.round(reg.height * scale));
+      const { canvas, context } = host.create(w, h);
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, w, h);
+      await page.render({ canvas, canvasContext: context, viewport: vp, annotationMode: o.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE }).promise;
+      const img = context.getImageData(0, 0, w, h);
+      page.cleanup();
+      return { width: w, height: h, data: img.data as Uint8ClampedArray, scale, pageWidth: base.width, pageHeight: base.height, region: reg };
+    },
+
+    async encodePixels(px, mime = 'image/png') {
+      const { canvas, context } = host.create(px.width, px.height);
+      const img = context.createImageData(px.width, px.height);
+      img.data.set(px.data);
+      context.putImageData(img, 0, 0);
+      return host.encode(canvas, mime, 0.88);
+    },
+
+    async pageText(bytes, n, po = {}) {
+      const page = await getPage(bytes, n);
+      if (po.fonts) await page.getOperatorList().catch(() => {});
+      const vp = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent({ includeMarkedContent: false });
+      const items: TextItem[] = [];
+      let text = '';
+      for (const it of content.items as any[]) {
+        if (typeof it.str !== 'string') continue;
+        const tx = pdfjs.Util.transform(vp.transform, it.transform);
+        const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(it.height) || 10;
+        const angle = Math.atan2(tx[1], tx[0]);
+        const ascent = content.styles?.[it.fontName]?.ascent || 0.8;
+        const width = it.width * (vp.scale ?? 1);
+        let rect: Rect;
+        if (Math.abs(angle) < 0.01) rect = { x: tx[4], y: tx[5] - fontHeight * ascent, width, height: fontHeight };
+        else {
+          // bounding box of the rotated text run
+          const c = Math.cos(angle), s = Math.sin(angle);
+          const pts = [[0, 0], [width, 0], [0, -fontHeight], [width, -fontHeight]].map(([dx, dy]) => [tx[4] + dx * c - dy * s, tx[5] + dx * s + dy * c]);
+          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+          rect = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+        }
+        if (it.str) {
+          let fontName: string | undefined;
+          try { fontName = page.commonObjs.has(it.fontName) ? page.commonObjs.get(it.fontName)?.name : undefined; } catch { /* font not loaded */ }
+          items.push({ str: it.str, fontSize: Math.round(fontHeight * 10) / 10, fontFamily: content.styles?.[it.fontName]?.fontFamily, fontName, ...roundRect(rect), ...(Math.abs(angle) < 0.01 ? { baseline: Math.round(tx[5] * 10) / 10 } : {}) });
+        }
+        text += it.str + (it.hasEOL ? '\n' : '');
+      }
+      page.cleanup();
+      return { page: n, width: vp.width, height: vp.height, text: text.replace(/[ \t]+\n/g, '\n').trim(), items };
+    },
+  };
+}
+
+function roundRect(r: Rect): Rect {
+  const q = (n: number) => Math.round(n * 10) / 10;
+  return { x: q(r.x), y: q(r.y), width: q(r.width), height: q(r.height) };
+}

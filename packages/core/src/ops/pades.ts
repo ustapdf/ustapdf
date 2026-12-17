@@ -1,0 +1,458 @@
+/*
+ * CMS / PAdES building blocks: SignedData builder and parser, RFC 3161 time-stamp client,
+ * OCSP / CRL / certificate fetching for long-term validation (LTV).
+ * Built on node-forge ASN.1 so it runs in Node and in the browser.
+ */
+import forge from 'node-forge';
+import { PdfToolError } from '../util.js';
+
+const A = forge.asn1;
+type Asn1 = forge.asn1.Asn1;
+const U = A.Class.UNIVERSAL;
+const T = A.Type;
+
+export const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s; };
+export const fromLatin1 = (s: string) => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 0xff; return b; };
+
+export const OID = {
+  data: '1.2.840.113549.1.7.1',
+  signedData: '1.2.840.113549.1.7.2',
+  tstInfo: '1.2.840.113549.1.9.16.1.4',
+  contentType: '1.2.840.113549.1.9.3',
+  messageDigest: '1.2.840.113549.1.9.4',
+  signingTime: '1.2.840.113549.1.9.5',
+  signingCertificateV2: '1.2.840.113549.1.9.16.2.47',
+  signatureTimeStamp: '1.2.840.113549.1.9.16.2.14',
+  revocationInfoArchival: '1.2.840.113583.1.1.8',
+  rsaEncryption: '1.2.840.113549.1.1.1',
+  sha1: '1.3.14.3.2.26',
+  sha256: '2.16.840.1.101.3.4.2.1',
+  sha384: '2.16.840.1.101.3.4.2.2',
+  sha512: '2.16.840.1.101.3.4.2.3',
+  ocsp: '1.3.6.1.5.5.7.48.1',
+  caIssuers: '1.3.6.1.5.5.7.48.2',
+  ocspBasic: '1.3.6.1.5.5.7.48.1.1',
+  aia: '1.3.6.1.5.5.7.1.1',
+  crlDp: '2.5.29.31',
+};
+
+export const DIGESTS: Record<string, () => forge.md.MessageDigest> = {
+  [OID.sha1]: () => forge.md.sha1.create(),
+  [OID.sha256]: () => forge.md.sha256.create(),
+  [OID.sha384]: () => forge.md.sha384.create(),
+  [OID.sha512]: () => forge.md.sha512.create(),
+};
+export const digest = (oid: string, data: string) => {
+  const m = DIGESTS[oid];
+  if (!m) throw new PdfToolError(`unsupported digest algorithm ${oid}`);
+  return m().update(data).digest().getBytes();
+};
+
+/* ------------------------------------------------------------------ ASN.1 helpers */
+export const seq = (...v: Asn1[]) => A.create(U, T.SEQUENCE, true, v);
+export const set = (...v: Asn1[]) => A.create(U, T.SET, true, v);
+export const oid = (o: string) => A.create(U, T.OID, false, A.oidToDer(o).getBytes());
+export const nul = () => A.create(U, T.NULL, false, '');
+export const octets = (s: string) => A.create(U, T.OCTETSTRING, false, s);
+export const intBytes = (s: string) => A.create(U, T.INTEGER, false, s);
+export const int = (n: number) => A.create(U, T.INTEGER, false, A.integerToDer(n).getBytes());
+export const bool = (b: boolean) => A.create(U, T.BOOLEAN, false, b ? '\xff' : '\x00');
+export const ctx = (n: number, v: Asn1[] | string, constructed = Array.isArray(v)) => A.create(A.Class.CONTEXT_SPECIFIC, n, constructed, v as any);
+export const algId = (o: string, withNull = true) => (withNull ? seq(oid(o), nul()) : seq(oid(o)));
+export const der = (a: Asn1) => A.toDer(a).getBytes();
+export const fromDer = (s: string) => A.fromDer(s, { parseAllBytes: false, strict: false } as any);
+const kids = (a: Asn1) => (Array.isArray(a.value) ? (a.value as Asn1[]) : []);
+const oidOf = (a: Asn1 | undefined) => (a && a.type === T.OID && a.tagClass === U ? A.derToOid(a.value as string) : '');
+
+export function certDer(c: forge.pki.Certificate): string { return der(forge.pki.certificateToAsn1(c)); }
+export function certFromDer(s: string): forge.pki.Certificate { return forge.pki.certificateFromAsn1(fromDer(s)); }
+
+/* ------------------------------------------------------------------ SignedData builder */
+
+export interface BuildSignedData {
+  key: forge.pki.rsa.PrivateKey;
+  cert: forge.pki.Certificate;
+  chain?: forge.pki.Certificate[];
+  /** detached content (binary string) — or `eContent` for encapsulated content (time-stamp tokens) */
+  content?: string;
+  eContent?: { type: string; der: string };
+  digestOid?: string;
+  /** PAdES (ETSI.CAdES.detached): signing-certificate-v2, no signing time */
+  pades?: boolean;
+  signingTime?: Date;
+  /** extra signed attributes (e.g. adbe-revocationInfoArchival) */
+  extraSigned?: Asn1[];
+}
+
+export function attr(type: string, ...values: Asn1[]): Asn1 { return seq(oid(type), set(...values)); }
+
+/** SET OF in DER must be sorted by encoding. */
+function derSet(items: Asn1[]): Asn1 {
+  const enc = items.map((i) => ({ i, d: der(i) }));
+  enc.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
+  return set(...enc.map((e) => e.i));
+}
+
+export function issuerAndSerial(c: forge.pki.Certificate): Asn1 {
+  const tbs = kids(forge.pki.certificateToAsn1(c))[0];
+  const parts = kids(tbs);
+  const off = parts[0].tagClass === A.Class.CONTEXT_SPECIFIC ? 1 : 0;
+  // tbsCertificate: [0] version, serialNumber, signature, issuer, ...
+  return seq(parts[off + 2], parts[off]);
+}
+
+/** Returns the ContentInfo DER and the raw signature value (for signature time-stamps). */
+export function buildSignedData(o: BuildSignedData): { der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 } {
+  const dOid = o.digestOid ?? OID.sha256;
+  const eType = o.eContent?.type ?? OID.data;
+  const contentDigest = digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));
+  const signed: Asn1[] = [attr(OID.contentType, oid(eType))];
+  if (!o.pades && o.signingTime) signed.push(attr(OID.signingTime, A.create(U, T.UTCTIME, false, A.dateToUtcTime(o.signingTime))));
+  signed.push(attr(OID.messageDigest, octets(contentDigest)));
+  if (o.pades || o.eContent) {
+    // ESS signing-certificate-v2 (SHA-256 default algorithm omitted)
+    const certHash = digest(OID.sha256, certDer(o.cert));
+    const iss = issuerAndSerial(o.cert);
+    const generalNames = seq(ctx(4, [kids(iss)[0]]));
+    signed.push(attr(OID.signingCertificateV2, seq(seq(seq(octets(certHash), seq(generalNames, kids(iss)[1]))))));
+  }
+  for (const e of o.extraSigned ?? []) signed.push(e);
+  const signedSet = derSet(signed);
+  const md = DIGESTS[dOid]();
+  md.update(der(signedSet));
+  const signatureValue = o.key.sign(md);
+  const signerInfo = seq(
+    int(1), issuerAndSerial(o.cert), algId(dOid),
+    ctx(0, kids(signedSet)),
+    algId(OID.rsaEncryption), octets(signatureValue),
+  );
+  const certs = [o.cert, ...(o.chain ?? [])].map((c) => forge.pki.certificateToAsn1(c));
+  const sd = seq(
+    int(o.eContent ? 3 : 1),
+    set(algId(dOid)),
+    o.eContent ? seq(oid(eType), ctx(0, [octets(o.eContent.der)])) : seq(oid(OID.data)),
+    ctx(0, certs),
+    set(signerInfo),
+  );
+  const root = seq(oid(OID.signedData), ctx(0, [sd]));
+  return { der: der(root), signatureValue, signerInfo, root };
+}
+
+/** Add unsigned attributes (e.g. a signature time-stamp) to the first SignerInfo of a ContentInfo. */
+export function addUnsignedAttribute(contentInfoDer: string, a: Asn1): string {
+  const root = fromDer(contentInfoDer);
+  const sd = kids(kids(root)[1])[0];
+  const sis = kids(sd)[kids(sd).length - 1];
+  const si = kids(sis)[0];
+  const parts = kids(si);
+  const last = parts[parts.length - 1];
+  if (last.tagClass === A.Class.CONTEXT_SPECIFIC && last.type === 1) (last.value as Asn1[]).push(a);
+  else parts.push(ctx(1, [a]));
+  return der(root);
+}
+
+/* ------------------------------------------------------------------ SignedData parser */
+
+export interface ParsedSignerInfo {
+  serial: string;
+  issuer?: Asn1;
+  digestOid: string;
+  signedAttrs?: Asn1;
+  sigAlgOid: string;
+  signature: string;
+  unsignedAttrs: Asn1[];
+}
+export interface ParsedSignedData { certs: forge.pki.Certificate[]; signers: ParsedSignerInfo[]; eContentType: string; eContent?: string; crls: string[] }
+
+export function parseSignedData(derBytes: string): ParsedSignedData {
+  const root = fromDer(derBytes);
+  const rp = kids(root);
+  if (oidOf(rp[0]) !== OID.signedData) throw new Error('not a CMS SignedData');
+  const sd = kids(rp[1])[0];
+  const p = kids(sd);
+  const enc = kids(p[2]);
+  const eContentType = oidOf(enc[0]);
+  let eContent: string | undefined;
+  if (enc[1]) {
+    const inner = kids(enc[1])[0];
+    eContent = inner.constructed ? kids(inner).map((x) => x.value as string).join('') : (inner.value as string);
+  }
+  const certs: forge.pki.Certificate[] = [];
+  const crls: string[] = [];
+  let i = 3;
+  for (; i < p.length - 1; i++) {
+    if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 0) {
+      for (const c of kids(p[i])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* other certificate types */ } }
+    } else if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 1) {
+      for (const c of kids(p[i])) crls.push(der(c));
+    }
+  }
+  const signers: ParsedSignerInfo[] = kids(p[p.length - 1]).map((si) => {
+    const s = kids(si);
+    let k = 1;
+    const sid = s[k++];
+    let serial = '', issuer: Asn1 | undefined;
+    if (sid.tagClass === U) { issuer = kids(sid)[0]; serial = forge.util.bytesToHex(kids(sid)[1].value as string); }
+    const digestOid = oidOf(kids(s[k++])[0]);
+    let signedAttrs: Asn1 | undefined;
+    if (s[k].tagClass === A.Class.CONTEXT_SPECIFIC && s[k].type === 0) signedAttrs = s[k++];
+    const sigAlgOid = oidOf(kids(s[k++])[0]);
+    const signature = s[k++].value as string;
+    const unsignedAttrs = s[k] && s[k].tagClass === A.Class.CONTEXT_SPECIFIC && s[k].type === 1 ? kids(s[k]) : [];
+    return { serial, issuer, digestOid, signedAttrs, sigAlgOid, signature, unsignedAttrs };
+  });
+  return { certs, signers, eContentType, eContent, crls };
+}
+
+export function attrValues(attrs: Asn1[] | Asn1 | undefined, type: string): Asn1[] {
+  const list = !attrs ? [] : Array.isArray(attrs) ? attrs : kids(attrs);
+  for (const a of list) if (oidOf(kids(a)[0]) === type) return kids(kids(a)[1]);
+  return [];
+}
+
+const stripZeros = (s: string) => s.replace(/^\x00+/, '');
+
+/** Verify one SignerInfo. `content` is the detached content, or the encapsulated content. */
+export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string): { cert?: forge.pki.Certificate; digestMatches: boolean; signatureValid: boolean; signingTime?: Date; problems: string[] } {
+  const problems: string[] = [];
+  const cert = certs.find((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial))) ?? (certs.length === 1 ? certs[0] : undefined);
+  if (!cert) return { digestMatches: false, signatureValid: false, problems: ['signer certificate not included'] };
+  const mk = DIGESTS[si.digestOid];
+  if (!mk) return { cert, digestMatches: false, signatureValid: false, problems: [`unsupported digest algorithm ${si.digestOid}`] };
+  const contentDigest = mk().update(content).digest().getBytes();
+  let toVerify: string;
+  let digestMatches = true;
+  let signingTime: Date | undefined;
+  if (si.signedAttrs) {
+    const md = attrValues(si.signedAttrs, OID.messageDigest)[0]?.value as string | undefined;
+    digestMatches = md === contentDigest;
+    const t = attrValues(si.signedAttrs, OID.signingTime)[0];
+    if (t) { try { signingTime = t.type === T.UTCTIME ? A.utcTimeToDate(t.value as string) : A.generalizedTimeToDate(t.value as string); } catch { /* ignore */ } }
+    const setNode = A.create(U, T.SET, true, kids(si.signedAttrs));
+    toVerify = mk().update(der(setNode)).digest().getBytes();
+  } else toVerify = contentDigest;
+  const pub = cert.publicKey as forge.pki.rsa.PublicKey;
+  let signatureValid = false;
+  if (!pub.verify) problems.push('only RSA signatures can be verified');
+  else {
+    try {
+      if (si.sigAlgOid === '1.2.840.113549.1.1.10') signatureValid = pub.verify(toVerify, si.signature, forge.pss.create({ md: mk(), mgf: forge.mgf.mgf1.create(mk()), saltLength: 32 }));
+      else {
+        // PKCS#1 v1.5: forge checks the DigestInfo; compare the digest only so any hash OID form passes
+        const dec = (forge.pki.rsa as any).decrypt(si.signature, pub, true) as string;
+        const di = fromDer(dec);
+        signatureValid = (kids(di)[1]?.value as string) === toVerify;
+      }
+    } catch { signatureValid = false; }
+  }
+  return { cert, digestMatches, signatureValid, signingTime, problems };
+}
+
+/* ------------------------------------------------------------------ time-stamps (RFC 3161) */
+
+export type HttpFn = (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
+
+export const defaultHttp: HttpFn = async (url, body, contentType) => {
+  if (typeof fetch !== 'function') throw new PdfToolError('no network access in this host');
+  if (!/^https?:\/\//i.test(url)) throw new PdfToolError(`only http(s) URLs are supported: ${url}`);
+  const ctl = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : undefined;
+  try {
+    const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body as any, headers: contentType ? { 'Content-Type': contentType } : undefined, signal: ctl?.signal } as any);
+    if (!res.ok) throw new PdfToolError(`${url}: HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length > 20 * 1024 * 1024) throw new PdfToolError(`${url}: response too large`);
+    return buf;
+  } catch (e: any) {
+    if (e instanceof PdfToolError) throw e;
+    throw new PdfToolError(`${url}: ${e?.name === 'AbortError' ? 'timed out' : e?.message ?? e}${typeof window !== 'undefined' ? ' (in the browser the server must allow cross-origin requests; the desktop app and the MCP server have no such limit)' : ''}`);
+  } finally { if (timer) clearTimeout(timer); }
+};
+
+export interface TsaOptions { url: string; http?: HttpFn; policy?: string; username?: string; password?: string }
+
+export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; problems: string[] }
+
+/** Request a time-stamp token for the given data hash (SHA-256). Returns the token (ContentInfo DER). */
+export async function requestTimestamp(hash: string, o: TsaOptions): Promise<string> {
+  const nonce = forge.random.getBytesSync(8).replace(/^./, (c) => String.fromCharCode(c.charCodeAt(0) & 0x7f | 0x01));
+  const req = seq(int(1), seq(algId(OID.sha256), octets(hash)), ...(o.policy ? [oid(o.policy)] : []), intBytes(nonce), bool(true));
+  let url = o.url;
+  if (o.username) {
+    // credentials go in the URL only for servers that use basic auth this way
+    const u = new URL(url);
+    u.username = o.username; u.password = o.password ?? '';
+    url = u.toString();
+  }
+  const resp = latin1(await (o.http ?? defaultHttp)(url, fromLatin1(der(req)), 'application/timestamp-query'));
+  let root: Asn1;
+  try { root = fromDer(resp); } catch { throw new PdfToolError(`the time-stamp server did not return a time-stamp response (${o.url})`); }
+  const status = kids(root)[0];
+  const code = A.derToInteger(kids(status)[0].value as string);
+  if (code !== 0 && code !== 1) {
+    const text = kids(status)[1] ? kids(kids(status)[1]).map((x) => x.value).join(' ') : '';
+    throw new PdfToolError(`the time-stamp server refused the request (status ${code}${text ? `: ${text}` : ''})`);
+  }
+  const token = kids(root)[1];
+  if (!token) throw new PdfToolError('the time-stamp response has no token');
+  const tokenDer = der(token);
+  const info = checkTimestamp(tokenDer, { hash });
+  if (!info.imprintMatches) throw new PdfToolError('the time-stamp token does not match the request');
+  const n = kids(fromDer(parseSignedData(tokenDer).eContent ?? '')).find((x, i) => i > 4 && x.tagClass === U && x.type === T.INTEGER);
+  if (n && stripZeros(n.value as string) !== stripZeros(nonce)) throw new PdfToolError('the time-stamp response nonce does not match');
+  return tokenDer;
+}
+
+/** Inspect and verify a time-stamp token against the hash it should cover. */
+export function checkTimestamp(tokenDer: string, data: { hash?: string; content?: string }): TimeStampInfo {
+  const problems: string[] = [];
+  const sd = parseSignedData(tokenDer);
+  if (sd.eContentType !== OID.tstInfo || !sd.eContent) throw new PdfToolError('not a time-stamp token');
+  const tst = kids(fromDer(sd.eContent));
+  // TSTInfo: version, policy, messageImprint, serialNumber, genTime, [accuracy], [ordering], [nonce], [tsa [0]], ...
+  const policy = oidOf(tst[1]);
+  const mi = kids(tst[2]);
+  const miOid = oidOf(kids(mi[0])[0]);
+  const imprint = mi[1].value as string;
+  const serial = forge.util.bytesToHex(tst[3].value as string);
+  const time = A.generalizedTimeToDate(tst[4].value as string);
+  let tsa: string | undefined;
+  const expected = data.hash ?? (data.content !== undefined && DIGESTS[miOid] ? digest(miOid, data.content) : '');
+  const imprintMatches = expected === imprint;
+  if (!imprintMatches) problems.push('the time-stamp does not cover this data');
+  const v = sd.signers[0] ? verifySignerInfo(sd.signers[0], sd.certs, sd.eContent) : undefined;
+  if (!v) problems.push('the time-stamp has no signer');
+  else {
+    problems.push(...v.problems);
+    if (!v.digestMatches) problems.push('the time-stamp content was modified');
+    if (!v.signatureValid) problems.push('the time-stamp signature is invalid');
+    if (v.cert) tsa = tsa ?? cnOf(v.cert);
+  }
+  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, problems };
+}
+
+/* ------------------------------------------------------------------ revocation data (OCSP / CRL) */
+
+function extensionUris(cert: forge.pki.Certificate, extId: string, method?: string): string[] {
+  const ext = (cert as any).extensions?.find((e: any) => e.id === extId);
+  if (!ext?.value) return [];
+  const out: string[] = [];
+  const walk = (a: Asn1, inMethod: boolean) => {
+    if (a.tagClass === A.Class.CONTEXT_SPECIFIC && a.type === 6 && !a.constructed) { if (inMethod) out.push(String(a.value)); return; }
+    const k = kids(a);
+    if (method && a.type === T.SEQUENCE && a.tagClass === U && k.length === 2 && k[0].type === T.OID) { walk(k[1], oidOf(k[0]) === method); return; }
+    for (const c of k) walk(c, inMethod);
+  };
+  try { walk(fromDer(ext.value), !method); } catch { /* malformed */ }
+  return out.filter((u) => /^https?:\/\//i.test(u));
+}
+
+export const ocspUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.aia, OID.ocsp);
+export const caIssuerUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.aia, OID.caIssuers);
+export const crlUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.crlDp);
+
+const cnOf = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
+
+export function isSelfSigned(c: forge.pki.Certificate): boolean {
+  try { return c.isIssuer(c) && c.verify(c); } catch { return false; }
+}
+
+export function findIssuer(c: forge.pki.Certificate, pool: forge.pki.Certificate[]): forge.pki.Certificate | undefined {
+  return pool.find((p) => { try { return p !== c && p.isIssuer(c) && p.verify(c); } catch { return false; } });
+}
+
+/** Download an issuer certificate from the AIA caIssuers URL. */
+export async function fetchIssuer(c: forge.pki.Certificate, http: HttpFn): Promise<forge.pki.Certificate | undefined> {
+  for (const url of caIssuerUrls(c)) {
+    try {
+      const b = latin1(await http(url));
+      const derStr = b.startsWith('-----') ? forge.pem.decode(b)[0].body : b;
+      try { return certFromDer(derStr); } catch {
+        const sd = parseSignedData(derStr.startsWith('\x30') ? derStr : '');
+        const iss = findIssuer(c, sd.certs);
+        if (iss) return iss;
+      }
+    } catch { /* try the next URL */ }
+  }
+  return undefined;
+}
+
+export function ocspRequest(cert: forge.pki.Certificate, issuer: forge.pki.Certificate): string {
+  const nameHash = digest(OID.sha1, der(forge.pki.distinguishedNameToAsn1(cert.issuer)));
+  const keyHash = digest(OID.sha1, der(forge.pki.publicKeyToRSAPublicKey(issuer.publicKey as forge.pki.rsa.PublicKey)));
+  const certId = seq(algId(OID.sha1), octets(nameHash), octets(keyHash), intBytes(forge.util.hexToBytes(cert.serialNumber)));
+  return der(seq(seq(seq(seq(certId)))));
+}
+
+export interface OcspResult { der: string; status: 'good' | 'revoked' | 'unknown'; producedAt?: Date; certs: forge.pki.Certificate[] }
+
+export function parseOcspResponse(derStr: string): OcspResult {
+  const root = kids(fromDer(derStr));
+  const respStatus = A.derToInteger(root[0].value as string);
+  if (respStatus !== 0) throw new PdfToolError(`OCSP responder answered with status ${respStatus}`);
+  const rb = kids(kids(root[1])[0]);
+  if (oidOf(rb[0]) !== OID.ocspBasic) throw new PdfToolError('unsupported OCSP response type');
+  const basic = kids(fromDer(rb[1].value as string));
+  const tbs = kids(basic[0]);
+  let k = 0;
+  if (tbs[k].tagClass === A.Class.CONTEXT_SPECIFIC && tbs[k].type === 0) k++; // version
+  k++; // responderID
+  const producedAt = A.generalizedTimeToDate(tbs[k++].value as string);
+  const single = kids(kids(tbs[k])[0]);
+  const cs = single[1];
+  const status = cs.type === 0 ? 'good' : cs.type === 1 ? 'revoked' : 'unknown';
+  const certs: forge.pki.Certificate[] = [];
+  const certsNode = basic.find((x, i) => i >= 3 && x.tagClass === A.Class.CONTEXT_SPECIFIC && x.type === 0);
+  if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* skip */ } }
+  return { der: derStr, status, producedAt, certs };
+}
+
+export async function fetchOcsp(cert: forge.pki.Certificate, issuer: forge.pki.Certificate, http: HttpFn): Promise<OcspResult | undefined> {
+  for (const url of ocspUrls(cert)) {
+    try { return parseOcspResponse(latin1(await http(url, fromLatin1(ocspRequest(cert, issuer)), 'application/ocsp-request'))); } catch { /* next */ }
+  }
+  return undefined;
+}
+
+export async function fetchCrl(cert: forge.pki.Certificate, http: HttpFn): Promise<string | undefined> {
+  for (const url of crlUrls(cert)) {
+    try {
+      const b = latin1(await http(url));
+      return b.startsWith('-----') ? forge.pem.decode(b)[0].body : b;
+    } catch { /* next */ }
+  }
+  return undefined;
+}
+
+export interface RevocationBundle { certs: forge.pki.Certificate[]; ocsps: string[]; crls: string[]; notes: string[] }
+
+/** Build the chain of `cert` and fetch revocation data for every non-root certificate in it. */
+export async function collectValidationData(cert: forge.pki.Certificate, pool: forge.pki.Certificate[], http: HttpFn, notes: string[] = []): Promise<RevocationBundle> {
+  const chain: forge.pki.Certificate[] = [cert];
+  const out: RevocationBundle = { certs: [], ocsps: [], crls: [], notes };
+  let cur = cert;
+  for (let depth = 0; depth < 8 && !isSelfSigned(cur); depth++) {
+    let iss = findIssuer(cur, pool);
+    if (!iss) { iss = await fetchIssuer(cur, http); if (iss) pool.push(iss); }
+    if (!iss) { notes.push(`issuer of ${cnOf(cur)} not found`); break; }
+    chain.push(iss);
+    cur = iss;
+  }
+  out.certs.push(...chain);
+  for (let i = 0; i < chain.length - 1; i++) {
+    const c = chain[i], iss = chain[i + 1];
+    const cn = cnOf(c);
+    const o = iss ? await fetchOcsp(c, iss, http) : undefined;
+    if (o) {
+      out.ocsps.push(o.der);
+      out.certs.push(...o.certs);
+      if (o.status !== 'good') notes.push(`${cn}: OCSP status ${o.status}`);
+      continue;
+    }
+    const crl = await fetchCrl(c, http);
+    if (crl) out.crls.push(crl);
+    else notes.push(`${cn}: no revocation information available (no OCSP/CRL address or the server did not answer)`);
+  }
+  if (chain.length === 1 && isSelfSigned(cert)) notes.push(`${cnOf(cert)} is self-signed: there is no revocation information to add`);
+  return out;
+}

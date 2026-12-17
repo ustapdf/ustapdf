@@ -1,0 +1,107 @@
+/* Browser host: the same Workspace / tools / engine as the MCP server, running locally in the page. */
+import * as pdfjs from 'pdfjs-dist';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { createPdfjsEngine, Engine, FileHost, FontProvider, PdfToolError, ToolContext, UnicodeFontKey, Workspace } from '@ustapdf/core';
+
+pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+export { pdfjs };
+
+export const ASSET_BASE = new URL('./', document.baseURI).href;
+
+const FONT_FILES: Record<UnicodeFontKey, string> = {
+  regular: 'NotoSans_400Regular.ttf', bold: 'NotoSans_700Bold.ttf',
+  italic: 'NotoSans_400Regular_Italic.ttf', boldItalic: 'NotoSans_700Bold_Italic.ttf',
+};
+
+const fontCache = new Map<string, Promise<Uint8Array>>();
+const fetchBytes = (url: string) => {
+  if (!fontCache.has(url)) fontCache.set(url, fetch(url).then(async (r) => {
+    if (!r.ok) throw new Error(`Cannot load ${url}`);
+    return new Uint8Array(await r.arrayBuffer());
+  }));
+  return fontCache.get(url)!;
+};
+
+/**
+ * Files the user gave the app in this session (drag & drop, file pickers, chat attachments).
+ * Tools that "read a path" read from here; tools that "write a path" trigger a download
+ * (or a native save in the desktop app).
+ */
+export class BrowserFiles implements FileHost {
+  files = new Map<string, Uint8Array>();
+  onWrite?: (name: string, bytes: Uint8Array) => Promise<string>;
+
+  add(name: string, bytes: Uint8Array) {
+    this.files.set(name, bytes);
+  }
+  basename(p: string) {
+    return p.split(/[\\/]/).pop() ?? p;
+  }
+  async read(p: string) {
+    const f = this.files.get(p) ?? this.files.get(this.basename(p));
+    if (!f) throw new PdfToolError(`File "${p}" is not available. Attach it first (drag it into the window or the chat). Available: ${[...this.files.keys()].join(', ') || 'none'}`);
+    return f;
+  }
+  async write(p: string, bytes: Uint8Array) {
+    if (this.onWrite) return this.onWrite(p, bytes);
+    download(this.basename(p), bytes);
+    return `downloaded ${this.basename(p)}`;
+  }
+  async list() {
+    return [...this.files.keys()];
+  }
+}
+
+export function download(name: string, bytes: Uint8Array, mime = 'application/octet-stream') {
+  const blob = new Blob([bytes as BlobPart], { type: name.endsWith('.pdf') ? 'application/pdf' : mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+export const fonts: FontProvider = {
+  unicode: (k) => fetchBytes(`${ASSET_BASE}fonts/${FONT_FILES[k]}`),
+  standard: (f) => fetchBytes(`${ASSET_BASE}pdfjs/standard_fonts/${f}`),
+};
+
+let tesseractWorker: Promise<any> | undefined;
+let tesseractLang = '';
+
+export const engine: Engine = createPdfjsEngine(pdfjs, {
+  create(w, h) {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    return { canvas, context: canvas.getContext('2d')! };
+  },
+  encode(canvas: HTMLCanvasElement, mime, quality) {
+    return new Promise((resolve, reject) => canvas.toBlob(async (b) => (b ? resolve(new Uint8Array(await b.arrayBuffer())) : reject(new Error('encode failed'))), mime, quality));
+  },
+}, {
+  standardFontDataUrl: `${ASSET_BASE}pdfjs/standard_fonts/`,
+  cMapUrl: `${ASSET_BASE}pdfjs/cmaps/`,
+  wasmUrl: `${ASSET_BASE}pdfjs/wasm/`,
+  iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
+  async ocr(image, lang) {
+    // tesseract.js is loaded only when the user runs OCR (it fetches its language data once)
+    if (!tesseractWorker || tesseractLang !== lang) {
+      const mod: any = await import('tesseract.js');
+      const T = mod.default ?? mod;
+      tesseractLang = lang;
+      tesseractWorker = T.createWorker(lang.split('+'));
+    }
+    const w = await tesseractWorker;
+    const { data } = await w.recognize(new Blob([image as BlobPart]), {}, { blocks: true });
+    const words: any[] = [];
+    for (const b of data.blocks ?? []) for (const p of b.paragraphs ?? []) for (const l of p.lines ?? []) for (const wd of l.words ?? []) words.push({ text: wd.text, confidence: wd.confidence, bbox: wd.bbox });
+    return words;
+  },
+});
+
+export const files = new BrowserFiles();
+export const ws = new Workspace();
+export const ctx: ToolContext = { ws, fonts, engine, files, origin: 'ui' };

@@ -1,0 +1,396 @@
+/* End-to-end test of every tool through the same entry point the MCP server and the AI agent use. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { binary, callTool, pades, tools, ToolContext } from '@ustapdf/core';
+import forge from 'node-forge';
+import * as officefx from './officefx.js';
+import { createNodeContext, terminateOcr } from '../src/host.js';
+
+// every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
+const out = path.join(process.env.USTAPDF_TEST_OUT ?? path.join(os.tmpdir(), 'ustapdf-test'), `run-${Date.now()}`);
+let failures = 0;
+let ctx: ToolContext;
+const used = new Set<string>();
+
+async function call(name: string, args: Record<string, unknown> = {}, expectError = false) {
+  used.add(name);
+  const t0 = Date.now();
+  const r = await callTool(name, args, ctx);
+  const ok = expectError ? r.isError : !r.isError;
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name} (${Date.now() - t0} ms) ${r.text.split('\n')[0].slice(0, 110)}`);
+  if (!ok) console.log('      ' + r.text.replace(/\n/g, '\n      '));
+  return r;
+}
+function check(cond: boolean, msg: string) {
+  console.log(`${cond ? 'PASS' : 'FAIL'} check: ${msg}`);
+  if (!cond) failures++;
+}
+
+async function main() {
+  await fs.mkdir(out, { recursive: true });
+  ctx = await createNodeContext({ root: out, origin: 'test' });
+
+  // tiny PNG (red/white 2x2) for image tools
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64');
+  await fs.writeFile(path.join(out, 'logo.png'), png);
+
+  await call('text_to_pdf', {
+    name: 'rapor.pdf', title: 'Test Raporu',
+    text: `# Çeyrek Raporu\n\nBu belge **UstaPDF** ile oluşturuldu. Şirket: Işık Yazılım A.Ş., İzmir.\n\n## İletişim\n\n- E-posta: ayse.yilmaz@example.com\n- Telefon: 0532 123 45 67\n- IBAN: TR33 0006 1005 1978 6457 8413 26\n- TCKN: 10000000146\n\n> Gizli bilgi içerir.\n\n---\n\n1. Birinci madde\n2. İkinci madde\n\n<<<pagebreak>>>\n# Ek Bölüm\n\nİkinci sayfa metni. Sözleşme bedeli 15.000 TL'dir.\n\n<<<pagebreak>>>\n# Üçüncü\n\nSon sayfa.`,
+  });
+  await call('get_info');
+  const txt = await call('get_text');
+  check(/Işık Yazılım/.test(txt.text) && /Sözleşme/.test(txt.text), 'Turkish text round-trips through text extraction');
+  const lay = await call('get_text_layout', { page: 1 });
+  check(((lay.data as any)?.items?.length ?? 0) > 5, 'text layout has items');
+  const s = await call('search_text', { query: 'izmir' });
+  check(((s.data as any)?.count ?? 0) === 1, 'case-insensitive Turkish search finds İzmir');
+  const sens = await call('find_sensitive_data');
+  const kinds = new Set(((sens.data as any)?.hits ?? []).map((h: any) => h.kind));
+  check(['email', 'phone', 'iban', 'tckn'].every((k) => kinds.has(k)), `sensitive kinds found: ${[...kinds].join(',')}`);
+
+  await call('add_text', { pages: '1', text: 'Merhaba Dünya — ğüşöçİı', x: 300, y: 60, size: 14, color: 'blue', background: '#fff3c4', rotate: 0 });
+  await call('add_text', { pages: 'all', text: 'GİZLİ', anchor: 'top-right', size: 10, color: 'red', font: { bold: true } });
+  await call('add_image', { pages: '1', path: 'logo.png', anchor: 'top-left', width: 40, margin: 20 });
+  await call('add_shapes', { pages: '1', shapes: [
+    { type: 'rectangle', x: 50, y: 700, width: 120, height: 50, stroke: 'green', radius: 8 },
+    { type: 'ellipse', x: 200, y: 700, width: 80, height: 50, fill: '#ffcccc', stroke: 'red' },
+    { type: 'arrow', x1: 300, y1: 760, x2: 400, y2: 710, stroke: 'blue', strokeWidth: 2 },
+    { type: 'ink', strokes: [[[420, 720], [440, 700], [460, 740], [480, 705]]], stroke: 'purple' },
+  ] });
+  await call('add_watermark', { text: 'TASLAK', opacity: 0.12 });
+  await call('add_page_numbers', { format: 'Sayfa {page} / {total}' });
+  await call('add_header_footer', { header: { left: '{title}', right: '{date}' }, footer: { left: '{bates}' }, batesPrefix: 'UST-' });
+  await call('add_stamp', { pages: '1', preset: 'onaylandi', subtext: '17.12.2026' });
+  await call('highlight_text', { query: 'Sözleşme bedeli', note: 'Kontrol et' });
+  await call('highlight_text', { query: 'Birinci madde', kind: 'Underline', color: 'red' });
+  await call('add_note', { page: 1, x: 500, y: 300, text: 'Bu bölümü gözden geçir', author: 'Ayşe' });
+  await call('add_text_box_annotation', { page: 2, x: 60, y: 300, width: 200, height: 40, text: 'Düzenlenebilir kutu', border: 'red' });
+  const hit = (await call('search_text', { query: 'Ek Bölüm' })).data as any;
+  await call('add_link', { page: 1, x: 56, y: 56, width: 200, height: 30, toPage: 2 });
+  if (hit?.hits?.[0]) await call('add_link', { page: hit.hits[0].page, ...hit.hits[0].rects[0], url: 'https://example.com' });
+  const ann = await call('list_annotations');
+  check(((ann.data as any)?.annotations?.length ?? 0) >= 5, 'annotations listed');
+
+  await call('create_form_field', { type: 'text', name: 'Ad Soyad', page: 3, x: 60, y: 200, width: 220, height: 24 });
+  await call('create_form_field', { type: 'checkbox', name: 'Onay', page: 3, x: 60, y: 240, width: 16, height: 16 });
+  await call('create_form_field', { type: 'dropdown', name: 'Şehir', page: 3, x: 60, y: 270, width: 160, height: 22, options: ['İstanbul', 'Ankara', 'İzmir'] });
+  await call('create_form_field', { type: 'radio', name: 'Cinsiyet', page: 3, x: 300, y: 200, width: 16, height: 40, options: ['K', 'E'] });
+  const ff = await call('list_form_fields');
+  check(((ff.data as any)?.fields?.length ?? 0) === 4, 'four form fields');
+  const fill = await call('fill_form', { values: { 'Ad Soyad': 'Ayşe Yılmaz', Onay: true, 'Şehir': 'İzmir', Cinsiyet: 'K', Yok: 'x' } });
+  check(/Problems/.test(fill.text), 'unknown field reported, not fatal');
+  const ff2 = await call('list_form_fields');
+  check((ff2.data as any).fields.find((f: any) => f.name === 'Ad Soyad')?.value === 'Ayşe Yılmaz', 'field value stored');
+
+  await call('set_metadata', { title: 'Çeyrek Raporu', author: 'Ayşe Yılmaz', keywords: ['rapor', 'test'], language: 'tr-TR' });
+  await call('set_outline', { items: [{ title: 'Çeyrek Raporu', page: 1, children: [{ title: 'İletişim', page: 1 }] }, { title: 'Ek Bölüm', page: 2 }, { title: 'Üçüncü', page: 3 }] });
+  const ol = await call('get_outline');
+  check(/İletişim \(p1\)/.test(ol.text) && /Üçüncü \(p3\)/.test(ol.text), 'outline round-trip');
+  await call('add_attachment', { path: 'logo.png', description: 'Logo' });
+  const at = await call('list_attachments');
+  check(/logo\.png/.test(at.text), 'attachment listed');
+  await call('extract_attachment', { name: 'logo.png', path: 'logo-copy.png' });
+
+  const r1 = await call('render_page', { page: 1, grid: true, highlight: 'Rapor' });
+  if (r1.images?.[0]) await fs.writeFile(path.join(out, 'page1.png'), r1.images[0].data);
+  const rz = await call('render_page', { page: 1, region: { x: 0, y: 0, width: 300, height: 200 } });
+  check((rz.data as any)?.widthPx > 500, 'region render zooms in');
+  await call('save_pdf', { path: 'rapor-annotated.pdf' });
+
+  // pages
+  await call('duplicate_pages', { pages: '1' });
+  await call('rotate_pages', { pages: '2', angle: 90 });
+  await call('add_text', { pages: '2', text: 'Döndürülmüş sayfada yatay metin', x: 72, y: 72, size: 16, color: 'red' });
+  const r2 = await call('render_page', { page: 2, dpi: 60 });
+  if (r2.images?.[0]) await fs.writeFile(path.join(out, 'page2-rotated.png'), r2.images[0].data);
+  const rotHit = (await call('search_text', { query: 'Döndürülmüş', pages: '2' })).data as any;
+  const rr = rotHit?.hits?.[0]?.rects?.[0];
+  check(rr && Math.abs(rr.x - 72) < 3 && rr.y > 70 && rr.y < 95, `text on rotated page lands at visual (72,72): got ${JSON.stringify(rr)}`);
+  await call('move_pages', { pages: '1', to: 4 });
+  await call('reorder_pages', { order: '4,1-3' });
+  await call('insert_blank_pages', { after: 0, count: 1 });
+  await call('delete_pages', { pages: '1' });
+  await call('crop_pages', { pages: '3', top: 20, bottom: 20, left: 20, right: 20 });
+  await call('get_info');
+  const undo = await call('undo', { steps: 2 });
+  check(/Undid/.test(undo.text), 'undo 2 steps');
+  await call('redo');
+  await call('get_history');
+  await call('reverse_pages');
+  await call('resize_pages', { pages: '1', size: 'A5' });
+  await call('n_up', { perSheet: 4 });
+  await call('select_document', { doc: 'rapor.pdf' });
+  await call('extract_pages', { pages: '1-2' });
+  await call('select_document', { doc: 'rapor.pdf' });
+  await call('split_document', { mode: 'single' });
+  await call('merge_documents', { sources: [{ doc: 'rapor-01.pdf' }, { doc: 'rapor-annotated.pdf', pages: '2-3' }], name: 'birlesik.pdf' });
+  await call('insert_pdf', { source: 'rapor-annotated.pdf', sourcePages: '1', after: 0 });
+  await call('list_documents');
+  await call('compare_documents', { a: 'rapor-annotated.pdf', b: 'birlesik.pdf' });
+
+  // security
+  await call('select_document', { doc: 'rapor-annotated.pdf' });
+  await call('open_pdf', { path: 'rapor-annotated.pdf', name: 'guvenlik.pdf' });
+  const red = await call('redact', { sensitive: ['email', 'iban', 'tckn', 'phone'], query: 'Işık Yazılım' });
+  check(/Redacted pages/.test(red.text), 'redaction applied');
+  const after = await call('search_text', { query: 'example.com' });
+  check(((after.data as any)?.count ?? 1) === 0, 'redacted e-mail is gone from the text layer');
+  const r3 = await call('render_page', { page: 1, dpi: 60 });
+  if (r3.images?.[0]) await fs.writeFile(path.join(out, 'redacted.png'), r3.images[0].data);
+  await call('sanitize', { comments: true });
+  await call('optimize');
+  const enc = await call('encrypt_pdf', { userPassword: 'gizli123', permissions: { copying: false } });
+  const encId = (enc.data as any)?.id;
+  await call('save_pdf', { doc: encId, path: 'korumali.pdf' });
+  await call('open_pdf', { path: 'korumali.pdf' }, true);
+  await call('open_pdf', { path: 'korumali.pdf', password: 'yanlis' }, true);
+  await call('open_pdf', { path: 'korumali.pdf', password: 'gizli123', name: 'acilan.pdf' });
+  await call('decrypt_pdf', { path: 'korumali.pdf', password: 'gizli123' });
+
+  // convert
+  await call('select_document', { doc: 'rapor.pdf' });
+  await call('compress_as_images', { pages: '1', dpi: 80 });
+  await call('export_images', { pages: '1-2', dpi: 50, outputDir: 'img' });
+  await call('export_text', { path: 'rapor.md' });
+  await call('images_to_pdf', { paths: ['page1.png', 'redacted.png'], size: 'A4' });
+  await call('create_pdf', { pages: 2, size: 'Letter-landscape', name: 'bos.pdf' });
+  await call('flatten', { includeForms: true, doc: 'rapor-annotated.pdf' });
+  await call('remove_annotations', { doc: 'rapor-annotated.pdf' });
+  await call('remove_attachments', { doc: 'rapor-annotated.pdf' });
+  await call('whiteout', { doc: 'rapor-annotated.pdf', page: 1, rects: [{ x: 50, y: 50, width: 100, height: 20 }] });
+  await call('rename_document', { doc: 'bos.pdf', name: 'bos-sayfa' });
+
+  // 3D: binary STL cube (12 triangles, 20 mm)
+  const tris: number[][][] = [];
+  const v = (x: number, y: number, z: number) => [x * 20, y * 20, z * 20];
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => { tris.push([a, b, c], [a, c, d]); };
+  quad(v(0,0,0), v(1,0,0), v(1,1,0), v(0,1,0)); quad(v(0,0,1), v(1,0,1), v(1,1,1), v(0,1,1));
+  quad(v(0,0,0), v(1,0,0), v(1,0,1), v(0,0,1)); quad(v(0,1,0), v(1,1,0), v(1,1,1), v(0,1,1));
+  quad(v(0,0,0), v(0,1,0), v(0,1,1), v(0,0,1)); quad(v(1,0,0), v(1,1,0), v(1,1,1), v(1,0,1));
+  const stl = Buffer.alloc(84 + tris.length * 50);
+  stl.writeUInt32LE(tris.length, 80);
+  tris.forEach((t, i) => t.forEach((p, j) => p.forEach((c, k) => stl.writeFloatLE(c, 84 + i * 50 + 12 + j * 12 + k * 4))));
+  await fs.writeFile(path.join(out, 'kup.stl'), stl);
+  await call('create_pdf', { name: '3d.pdf' });
+  const m = await call('add_3d_model', { page: 1, path: 'kup.stl', description: 'Test küpü' });
+  check(/12 triangles/.test(m.text) && /20 × 20 × 20/.test(m.text), '3D model analysed (12 triangles, 20mm cube)');
+  check(/native|PDF 3D|U3D/i.test(m.text), '3D model written as a native PDF 3D (U3D) annotation');
+  const lm = await call('list_3d_models');
+  check(/kup\.stl \(STL, ustapdf/.test(lm.text) && /PDF 3D/.test(lm.text), '3D model listed as UstaPDF model, readable by Acrobat');
+  await call('extract_3d_model', { page: 1, path: 'kup.u3d', stream: true });
+  const u3dBytes = await fs.readFile(path.join(out, 'kup.u3d'));
+  check(u3dBytes.subarray(0, 4).toString('latin1') === 'U3D\0', 'U3D stream extracted');
+  await call('extract_3d_model', { page: 1, path: 'kup-out.stl' });
+  check((await fs.readFile(path.join(out, 'kup-out.stl'))).equals(stl), 'extracted model is byte-identical');
+  const att = await call('list_attachments');
+  check(/kup\.stl/.test(att.text), 'model also visible as a document attachment');
+  const r3d = await call('render_page', { page: 1, dpi: 50 });
+  if (r3d.images?.[0]) await fs.writeFile(path.join(out, '3d-poster.png'), r3d.images[0].data);
+  await call('save_pdf', { path: '3d.pdf' });
+
+  // pipeline: success and atomic rollback
+  await call('select_document', { doc: 'bos-sayfa.pdf' });
+  const p1 = await call('run_pipeline', { steps: [{ tool: 'rotate_pages', args: { angle: 90 } }, { tool: 'add_page_numbers', args: {} }, { tool: 'add_watermark', args: { text: 'KOPYA' } }] });
+  check(/Pipeline finished/.test(p1.text), 'pipeline ok');
+  const hBefore = ctx.ws.get('bos-sayfa.pdf').history.length;
+  await call('run_pipeline', { steps: [{ tool: 'add_text', args: { text: 'x' } }, { tool: 'delete_pages', args: { pages: '99' } }] }, true);
+  check(ctx.ws.get('bos-sayfa.pdf').history.length === hBefore, 'failed pipeline rolled back');
+
+  // ---------------------------------------------------------------- tables, Office, export
+  const html = `<html><head><title>Fiyat Listesi</title></head><body><h1>Fiyat Listesi</h1><p>Bu tablo <b>2026</b> fiyatlarını gösterir. Çok güzel ürünler.</p>
+<table border="1"><tr><th>Ürün</th><th>Adet</th><th>Fiyat</th></tr><tr><td>Kalem</td><td>10</td><td>12,50</td></tr><tr><td>Defter</td><td>4</td><td>45,00</td></tr><tr><td>Silgi</td><td>25</td><td>3,75</td></tr></table>
+<ul><li>Birinci madde</li><li>İkinci madde</li></ul><h2>Not</h2><p>Teslimat İstanbul içidir.</p></body></html>`;
+  await call('convert_to_pdf', { html, name: 'fiyat.html', engine: 'builtin' });
+  const tb = await call('extract_tables', { path: 'tablolar.xlsx' });
+  const t0 = (tb.data as any)?.tables?.[0];
+  check(t0?.rows?.length === 4 && t0.rows[0].includes('Ürün') && t0.rows[2].includes('Defter'), `table detected (${t0?.rows?.length}x${t0?.columns})`);
+  const md = await call('export_document', { format: 'md' });
+  check(/# Fiyat Listesi/.test(md.text) && /\| Ürün \| Adet \| Fiyat \|/.test(md.text) && /İstanbul/.test(md.text), 'markdown export has heading, table and text');
+  await call('export_document', { format: 'docx', path: 'fiyat.docx' });
+  await call('export_document', { format: 'xlsx', path: 'fiyat.xlsx' });
+  await call('export_document', { format: 'html', path: 'fiyat.html' });
+  // round trip: the generated Word / Excel files convert back to PDF
+  const back = await call('convert_to_pdf', { path: 'fiyat.docx', engine: 'builtin' });
+  check(!back.isError, 'docx → PDF (built-in)');
+  const bt = await call('get_text');
+  check(/Defter/.test(bt.text) && /Teslimat İstanbul/.test(bt.text), 'docx round-trip keeps text');
+  await call('convert_to_pdf', { path: 'fiyat.xlsx', engine: 'builtin' });
+  check(/Kalem/.test((await call('get_text')).text), 'xlsx → PDF keeps cells');
+  await fs.writeFile(path.join(out, 'liste.csv'), 'Ad;Şehir;Tutar\nAyşe;İzmir;1.250,00\nMehmet;Ankara;980,50\n');
+  await call('convert_to_pdf', { path: 'liste.csv' , engine: 'builtin' });
+  const { binary } = await import('@ustapdf/core');
+  const slide = (title: string, body: string) => `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="274638"/><a:ext cx="8229600" cy="1143000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="4000" b="1"/><a:t>${title}</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="B"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="8229600" cy="4525963"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:rPr sz="2400"/><a:t>${body}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+  const rels = (items: string[]) => `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.join('')}</Relationships>`;
+  const pptx = binary.zip({
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>',
+    '_rels/.rels': rels(['<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>']),
+    'ppt/presentation.xml': '<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': rels(['<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>', '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>']),
+    'ppt/slides/slide1.xml': slide('Sunum Başlığı', 'Güçlü yönler'), 'ppt/slides/slide2.xml': slide('İkinci Slayt', 'Sonuç ve öneriler'),
+  });
+  await fs.writeFile(path.join(out, 'sunum.pptx'), pptx);
+  const pp = await call('convert_to_pdf', { path: 'sunum.pptx', engine: 'builtin' });
+  check(/2 pages/.test(pp.text) && /İkinci Slayt/.test((await call('get_text')).text), 'pptx → PDF: 2 slides with text');
+  if (await ctx.office?.available()) {
+    const lo = await call('convert_to_pdf', { path: 'fiyat.docx', engine: 'libreoffice' });
+    check(/LibreOffice/.test(lo.text), 'docx → PDF via LibreOffice');
+  } else console.log('SKIP LibreOffice conversion (not installed)');
+  // charts, headers / footers, footnotes in the built-in converter
+  await fs.writeFile(path.join(out, 'grafik.docx'), officefx.docx(binary.zip));
+  await fs.writeFile(path.join(out, 'grafik.xlsx'), officefx.xlsx(binary.zip));
+  await fs.writeFile(path.join(out, 'grafik.pptx'), officefx.pptx(binary.zip));
+  const gd = await call('convert_to_pdf', { path: 'grafik.docx', engine: 'builtin' });
+  const gdt = (await call('get_text')).text;
+  check(/3 pages/.test(gd.text) && /İLK SAYFA BAŞLIĞI/.test(gdt) && /UstaPDF Test Belgesi/.test(gdt) && /Sayfa 2 \/ 3/.test(gdt), 'docx → PDF: first-page header, default header, PAGE / NUMPAGES footer');
+  check(/Birinci dipnot/.test((await call('get_text', { pages: '1' })).text) && /Son not/.test((await call('get_text', { pages: '3' })).text), 'docx → PDF: footnote on its page, endnote at the end');
+  check(/Satışlar/.test(gdt) && /Nisan/.test(gdt) && /2026/.test(gdt), 'docx → PDF: chart drawn (title, categories, legend)');
+  const rg = await call('render_page', { page: 1, dpi: 60 });
+  if (rg.images?.[0]) await fs.writeFile(path.join(out, 'docx-chart.png'), rg.images[0].data);
+  await call('convert_to_pdf', { path: 'grafik.xlsx', engine: 'builtin' });
+  const gxt = (await call('get_text')).text;
+  check(/Gelir \/ Gider/.test(gxt) && /Gizli/.test(gxt) && /Sayfa 1 \/ 1/.test(gxt), 'xlsx → PDF: chart and &-coded header / footer');
+  await call('convert_to_pdf', { path: 'grafik.pptx', engine: 'builtin' });
+  check(/Pazar Payı 2026/.test((await call('get_text')).text) && /45%/.test((await call('get_text')).text), 'pptx → PDF: pie chart with percentages');
+
+  // ---------------------------------------------------------------- text replacement & visual compare
+  await call('text_to_pdf', { name: 'duzenle.pdf', text: `# Sözleşme\n\nTaraflar: Işık Yazılım A.Ş. ve Müşteri.\n\nBu metin düzenleme testi içindir.\n\n<<<pagebreak>>>\n# Bedel\n\nSözleşme bedeli 15.000 TL'dir.` });
+  await call('save_pdf', { path: 'duzenle-once.pdf' });
+  await call('open_pdf', { path: 'duzenle-once.pdf', name: 'once.pdf' });
+  await call('select_document', { doc: 'duzenle.pdf' });
+  const rep = await call('replace_text', { find: 'Işık Yazılım', replace: 'Usta Bilişim' });
+  check(/Replaced 1/.test(rep.text), 'replace_text replaced one occurrence');
+  const t1 = (await call('get_text', { pages: '1' })).text;
+  check(/Taraflar: Usta Bilişim A\.Ş\. ve Müşteri\./.test(t1) && !/Işık/.test(t1), 'replace_text removes the old glyphs and keeps the reading order');
+  check(/moved to follow/.test(rep.text), 'replace_text reflows the rest of the line');
+  await call('replace_text', { find: '15.000 TL', replace: '17.500 TL', secure: true });
+  const t2 = (await call('get_text', { pages: '2' })).text;
+  check(/17\.500 TL/.test(t2) && !/15\.000/.test(t2), 'secure replacement removed the old amount');
+  const rpl = await call('render_page', { page: 1, dpi: 80, region: { x: 40, y: 40, width: 400, height: 140 } });
+  if (rpl.images?.[0]) await fs.writeFile(path.join(out, 'replaced.png'), rpl.images[0].data);
+  await call('replace_text', { find: 'yokboyle-bir-metin', replace: 'x' }, true);
+  const cv = await call('compare_visual', { a: 'once.pdf', b: 'duzenle.pdf' });
+  check(/differ/.test(cv.text) && (cv.images?.length ?? 0) > 0, 'visual compare finds the changes');
+  if (cv.images?.[0]) await fs.writeFile(path.join(out, 'visual-diff.png'), cv.images[0].data);
+  const same = await call('compare_visual', { a: 'once.pdf', b: 'once.pdf' });
+  check(/identical/.test(same.text), 'identical files compare equal');
+
+  // ---------------------------------------------------------------- signatures
+  await call('create_certificate', { name: 'Ayşe Yılmaz', email: 'ayse@example.com', organization: 'Test A.Ş.', country: 'TR', password: 'imza1234', path: 'ayse.p12' });
+  await call('select_document', { doc: 'duzenle.pdf' });
+  await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'Onaylıyorum', location: 'İzmir', page: 1, x: 360, y: 720, width: 190, height: 60, imagePath: 'logo.png' });
+  const v1 = await call('verify_signatures');
+  check(/1 intact/.test(v1.text) && /Ayşe Yılmaz/.test(v1.text), 'signature verifies');
+  await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'İkinci onay' });
+  const v2 = await call('verify_signatures');
+  check(/2 signature\(s\): 2 intact/.test(v2.text), 'second (incremental) signature keeps the first valid');
+  await call('save_pdf', { path: 'imzali.pdf' });
+  await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'yanlis' }, true);
+  const rs = await call('render_page', { page: 1, dpi: 60 });
+  if (rs.images?.[0]) await fs.writeFile(path.join(out, 'signed.png'), rs.images[0].data);
+  // time-stamps and long-term validation against a local mock time-stamp authority (no network)
+  const tsa = mockTsa();
+  ctx.http = tsa.http;
+  await call('open_pdf', { path: 'duzenle-once.pdf', name: 'zaman.pdf' });
+  const st = await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'Zaman damgalı', timestamp: true, tsaUrl: 'http://tsa.invalid/' });
+  check(/Time-stamped/.test(st.text), 'signature time-stamp from the TSA');
+  const lt = await call('add_ltv', { timestamp: true, tsaUrl: 'http://tsa.invalid/' });
+  check(/Validation data/.test(lt.text) && /certificate/.test(lt.text), 'LTV data embedded (DSS)');
+  await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });
+  const vt = await call('verify_signatures');
+  check(/1 signature\(s\): 1 intact/.test(vt.text) && /2 document time-stamp\(s\), valid/.test(vt.text), 'signature + 2 document time-stamps all intact');
+  check(tsa.calls() === 3, 'only the TSA was contacted (3 requests)');
+  ctx.http = undefined;
+  await call('select_document', { doc: 'duzenle.pdf' });
+  await call('add_text', { text: 'sonradan eklendi', x: 50, y: 50 });
+  const v3 = await call('verify_signatures');
+  check(/not valid|broken|changed after/i.test(v3.text), 'editing after signing is detected');
+
+  // ---------------------------------------------------------------- PDF/A & accessibility
+  await call('create_pdf', { name: 'arsiv.pdf' });
+  await call('add_text', { text: 'Helvetica text', x: 72, y: 72 });
+  await call('add_text', { text: 'Times text', x: 72, y: 100, font: { family: 'Times', bold: true } });
+  await call('add_text', { text: 'Courier text', x: 72, y: 130, font: { family: 'Courier' } });
+  await call('add_note', { page: 1, x: 300, y: 72, text: 'not' });
+  const pre = await call('check_pdfa');
+  check(/problem|NOT compliant/.test(pre.text) && /embedded/i.test(pre.text), 'check_pdfa finds non-embedded fonts');
+  const conv = await call('convert_to_pdfa', { level: '2b' });
+  check(/no remaining problems|✓ COMPLIANT/.test(conv.text) && !/NOT compliant/.test(conv.text), 'converted file passes the PDF/A check');
+  const post = await call('check_pdfa');
+  check(/✓ (no problems|COMPLIANT)/.test(post.text) && /PDF\/A-2b/i.test(post.text), 'PDF/A-2b claimed and clean');
+  check(/Times text/.test((await call('get_text')).text), 'text still extractable after PDF/A');
+  const ra = await call('render_page', { page: 1, dpi: 60, region: { x: 50, y: 50, width: 300, height: 100 } });
+  if (ra.images?.[0]) await fs.writeFile(path.join(out, 'pdfa.png'), ra.images[0].data);
+  await call('save_pdf', { path: 'arsiv-pdfa.pdf' });
+  const acc = await call('check_accessibility');
+  check(/score/.test(acc.text) && /language/.test(acc.text), 'accessibility check reports missing language');
+  await call('improve_accessibility', { lang: 'tr-TR', title: 'Arşiv' });
+  const acc2 = await call('check_accessibility');
+  check(!/no document language/.test(acc2.text), 'language fixed');
+  await call('text_to_pdf', { name: 'etiketsiz.pdf', text: `# Erişilebilirlik\n\nBu belge etiketsiz olarak oluşturuldu.\n\n## Liste\n\n- Birinci madde\n- İkinci madde\n\n| Ad | Puan |\n|---|---|\n| Ayşe | 90 |\n| Mehmet | 85 |` });
+  await call('add_image', { path: 'logo.png', page: 1, x: 400, y: 100, width: 60, height: 60 });
+  const atg = await call('auto_tag', { lang: 'tr-TR', title: 'Erişilebilirlik testi' });
+  check(/Tagged 1 page/.test(atg.text) && /H1/.test(atg.text) && /Table/.test(atg.text) && /Figure/.test(atg.text), 'auto_tag builds headings, lists, tables and figures');
+  const lf = await call('set_alt_text');
+  check(/#0/.test(lf.text), 'figures listed');
+  const sa = await call('set_alt_text', { items: [{ index: 0, alt: 'Kırmızı-beyaz logo' }] });
+  check(/Set alternate text for 1/.test(sa.text), 'alternate text set');
+  const ua = await call('check_accessibility');
+  check(!/not tagged|no structure/i.test(ua.text), 'tagged document passes the structure check');
+
+  // ---------------------------------------------------------------- images & QR
+  await call('select_document', { doc: 'rapor-annotated.pdf' });
+  const ei = await call('extract_embedded_images', { outputDir: 'gomulu' });
+  check(/image\(s\) saved/.test(ei.text) && ((ei.data as any)?.files?.length ?? 0) >= 1, 'embedded images extracted');
+  await call('add_qr_code', { text: 'https://example.com/ustapdf', x: 300, y: 470, size: 90 });
+  const rq = await call('render_page', { page: 1, dpi: 72 });
+  if (rq.images?.[0]) await fs.writeFile(path.join(out, 'qr.png'), rq.images[0].data);
+
+  await call('add_text', { pages: '99', text: 'x' }, true);
+  await call('rotate_pages', { angle: 45 }, true);
+  await call('nonexistent_tool', {}, true);
+
+  if (process.env.USTAPDF_TEST_OCR) {
+    await call('open_pdf', { path: 'korumali.pdf', password: 'gizli123', name: 'ocr.pdf' });
+    await call('compress_as_images', { pages: '1', dpi: 150 });
+    const o = await call('ocr', { pages: '1' });
+    console.log(o.text);
+    const s2 = await call('search_text', { query: 'Rapor' });
+    check(((s2.data as any)?.count ?? 0) > 0, 'OCR text is searchable');
+    await terminateOcr();
+  }
+  await call('close_document', { doc: 'bos-sayfa.pdf' });
+
+  const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');
+  check(untested.length === 0, `all tools exercised${untested.length ? ` (missing: ${untested.join(', ')})` : ''}`);
+  console.log(`\n${failures ? `${failures} FAILURE(S)` : 'ALL PASSED'} — ${tools.length} tools — output in ${out}`);
+  process.exit(failures ? 1 : 0);
+}
+
+/** Local RFC 3161 time-stamp authority: answers time-stamp queries with a token signed by a throwaway key. */
+function mockTsa() {
+  const keys = forge.pki.rsa.generateKeyPair({ bits: 2048 });
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey; cert.serialNumber = '0a1b2c';
+  cert.validity.notBefore = new Date(Date.now() - 86400e3); cert.validity.notAfter = new Date(Date.now() + 365 * 86400e3);
+  const attrs = [{ name: 'commonName', value: 'Mock TSA' }];
+  cert.setSubject(attrs); cert.setIssuer(attrs);
+  cert.setExtensions([{ name: 'extKeyUsage', timeStamping: true, critical: true }]);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  let calls = 0;
+  const http = async (url: string, body: Uint8Array, type: string) => {
+    if (type !== 'application/timestamp-query') throw new Error(`mock: no network for ${url}`);
+    calls++;
+    const req = pades.fromDer(pades.latin1(body));
+    const k = req.value as forge.asn1.Asn1[];
+    const nonce = k.find((x, i) => i > 1 && x.type === forge.asn1.Type.INTEGER);
+    const tst = pades.seq(pades.int(1), pades.oid('1.2.3.4.1'), k[1], pades.int(calls), forge.asn1.create(0, forge.asn1.Type.GENERALIZEDTIME, false, forge.asn1.dateToGeneralizedTime(new Date())), ...(nonce ? [nonce] : []));
+    const tok = pades.buildSignedData({ key: keys.privateKey, cert, eContent: { type: pades.OID.tstInfo, der: pades.der(tst) } } as any);
+    return pades.fromLatin1(pades.der(pades.seq(pades.seq(pades.int(0)), pades.fromDer(tok.der))));
+  };
+  return { http, calls: () => calls };
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

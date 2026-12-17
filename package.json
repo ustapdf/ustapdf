@@ -1,0 +1,38 @@
+{
+  "name": "ustapdf",
+  "private": true,
+  "version": "0.1.0",
+  "description": "UstaPDF - AI-native, open-source PDF editor with an advanced MCP server",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "packages/mcp",
+    "apps/editor"
+  ],
+  "scripts": {
+    "build": "npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp && npm run build -w @ustapdf/editor",
+    "dev": "npm run dev -w @ustapdf/editor",
+    "mcp": "node packages/mcp/dist/cli.js",
+    "test": "npm run test -w @ustapdf/mcp",
+    "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "tsx": "^4.23.0",
+    "esbuild": "^0.28.0",
+    "@types/node": "^24.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ustapdf/ustapdf.git"
+  },
+  "author": "UstaPDF contributors",
+  "homepage": "https://github.com/ustapdf/ustapdf#readme",
+  "bugs": {
+    "url": "https://github.com/ustapdf/ustapdf/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

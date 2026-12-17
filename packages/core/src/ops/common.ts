@@ -1,0 +1,122 @@
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef } from '@cantoo/pdf-lib';
+import { PdfToolError } from '../util.js';
+
+export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
+  try {
+    return await PDFDocument.load(bytes, { updateMetadata: false, password } as any);
+  } catch (e: any) {
+    const msg = String(e?.message ?? e);
+    if (/encrypt/i.test(msg) || /password/i.test(msg)) {
+      throw new PdfToolError(password
+        ? 'Wrong password for this encrypted PDF'
+        : 'This PDF is encrypted: open it with its password');
+    }
+    throw new PdfToolError(`Could not parse PDF: ${msg}`);
+  }
+}
+
+export async function save(doc: PDFDocument): Promise<Uint8Array> {
+  doc.setModificationDate(new Date());
+  return doc.save({ useObjectStreams: true });
+}
+
+/** Open, mutate, save. */
+export async function edit(bytes: Uint8Array, fn: (doc: PDFDocument) => Promise<void> | void): Promise<Uint8Array> {
+  const doc = await load(bytes);
+  await fn(doc);
+  return save(doc);
+}
+
+const isWidget = (d: unknown): d is PDFDict => d instanceof PDFDict && d.get(PDFName.of('Subtype')) === PDFName.of('Widget');
+
+function widgetRefsOnPages(doc: PDFDocument): Set<string> {
+  const s = new Set<string>();
+  for (const p of doc.getPages()) {
+    const annots = p.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+    if (!annots) continue;
+    for (const r of annots.asArray()) if (r instanceof PDFRef && isWidget(doc.context.lookup(r))) s.add(r.toString());
+  }
+  return s;
+}
+
+/** Drop form fields whose widgets are no longer on any page (after deleting / replacing pages). */
+export function pruneOrphanFields(doc: PDFDocument) {
+  const acro = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
+  const fields = acro?.lookupMaybe(PDFName.of('Fields'), PDFArray);
+  if (!fields) return;
+  const live = widgetRefsOnPages(doc);
+  const walk = (arr: PDFArray, depth = 0) => {
+    if (depth > 32) return;
+    for (let i = arr.size() - 1; i >= 0; i--) {
+      const ref = arr.get(i);
+      const d = arr.lookup(i);
+      if (!(d instanceof PDFDict)) { arr.remove(i); continue; }
+      const kids = d.lookupMaybe(PDFName.of('Kids'), PDFArray);
+      if (kids) {
+        walk(kids, depth + 1);
+        if (kids.size() === 0) arr.remove(i);
+      } else if (isWidget(d) && !(ref instanceof PDFRef && live.has(ref.toString()))) arr.remove(i);
+    }
+  };
+  walk(fields);
+}
+
+/** Register fields of widgets that were copied onto pages (merge / extract / insert) in the AcroForm. */
+export function adoptCopiedFields(doc: PDFDocument) {
+  const roots = new Map<string, PDFRef>();
+  for (const p of doc.getPages()) {
+    const annots = p.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+    if (!annots) continue;
+    for (const r of annots.asArray()) {
+      if (!(r instanceof PDFRef)) continue;
+      let ref = r;
+      let d = doc.context.lookup(r);
+      if (!isWidget(d)) continue;
+      for (let guard = 0; guard < 32; guard++) {
+        const parent = (d as PDFDict).get(PDFName.of('Parent'));
+        if (!(parent instanceof PDFRef)) break;
+        ref = parent;
+        d = doc.context.lookup(parent);
+      }
+      roots.set(ref.toString(), ref);
+    }
+  }
+  if (!roots.size) return;
+  let acro = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
+  if (!acro) {
+    acro = doc.context.obj({ Fields: [] }) as PDFDict;
+    doc.catalog.set(PDFName.of('AcroForm'), doc.context.register(acro));
+  }
+  let fields = acro.lookupMaybe(PDFName.of('Fields'), PDFArray);
+  if (!fields) { fields = doc.context.obj([]) as PDFArray; acro.set(PDFName.of('Fields'), fields); }
+  const have = new Set(fields.asArray().map((x) => x.toString()));
+  for (const [k, ref] of roots) if (!have.has(k)) fields.push(ref);
+}
+
+/**
+ * Re-order (and drop) pages by rewriting the page tree in place, so that every page keeps its
+ * identity: form fields, bookmarks and links that point at pages stay valid.
+ * `order` holds zero-based indices and must not repeat.
+ */
+export function setPageOrder(doc: PDFDocument, order: number[]) {
+  const pages = doc.getPages();
+  const root = doc.catalog.Pages();
+  const rootRef = doc.catalog.get(PDFName.of('Pages')) as PDFRef;
+  for (const p of pages) {
+    const leaf: PDFPageLeaf = p.node;
+    for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) {
+      const k = PDFName.of(key);
+      if (!leaf.has(k)) {
+        const inherited = leaf.getInheritableAttribute(k);
+        if (inherited) leaf.set(k, inherited);
+      }
+    }
+  }
+  const kids = doc.context.obj(order.map((i) => pages[i].ref)) as PDFArray;
+  for (const i of order) pages[i].node.set(PDFName.of('Parent'), rootRef);
+  root.set(PDFName.of('Kids'), kids);
+  root.set(PDFName.of('Count'), doc.context.obj(order.length));
+  // let pdf-lib rebuild its page cache
+  (doc as any).pageCache?.invalidate?.();
+  pruneOrphanFields(doc);
+}

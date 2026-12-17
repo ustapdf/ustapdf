@@ -1,0 +1,317 @@
+/* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
+import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
+import { app, activeDoc } from './app';
+import { download, files } from './host';
+import { categoryTitles, lang, t, toolTitle } from './i18n';
+import { fileBytes, h, run } from './ui';
+import { mountAi } from './ai';
+import { pagesArg } from './thumbs';
+
+type Tab = 'ai' | 'tools' | 'doc' | 'form';
+let current: Tab = (localStorage.getItem('ustapdf.panel') as Tab) || 'ai';
+let body: HTMLElement;
+let tabsEl: HTMLElement;
+let aiEl: HTMLElement | undefined;
+let toolsEl: HTMLElement | undefined;
+let shownKey = '';
+
+export function mountPanels(el: HTMLElement) {
+  tabsEl = h('div', { class: 'ptabs' });
+  body = h('div', { class: 'pbody' });
+  el.replaceChildren(tabsEl, body);
+  app.refreshPanels = () => refresh();
+  renderTabs();
+  refresh(true);
+}
+
+function renderTabs() {
+  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['doc', t.props], ['form', t.forms]];
+  tabsEl.replaceChildren(...tabs.map(([k, label]) => h('button', {
+    class: k === current ? 'active' : '',
+    onclick: () => { current = k; localStorage.setItem('ustapdf.panel', k); renderTabs(); refresh(true); },
+  }, label)));
+}
+
+export function showPanel(tab: Tab) {
+  current = tab;
+  renderTabs();
+  refresh(true);
+}
+
+function refresh(force = false) {
+  const d = activeDoc();
+  const key = `${current}:${d?.id}:${d?.version}`;
+  if (!force && key === shownKey) return;
+  shownKey = key;
+  body.className = `pbody${current === 'ai' ? ' ai' : ''}`;
+  if (current === 'ai') {
+    aiEl ??= mountAi();
+    if (body.firstChild !== aiEl) body.replaceChildren(aiEl);
+  } else if (current === 'tools') {
+    toolsEl ??= toolForms();
+    if (body.firstChild !== toolsEl) body.replaceChildren(toolsEl);
+  } else if (current === 'doc') {
+    void docPanel();
+  } else {
+    void formPanel();
+  }
+}
+
+/* ------------------------------------------------------------------ Tools tab: a form for every tool */
+
+const HIDDEN = new Set(['doc', 'base64']);
+
+function toolForms(): HTMLElement {
+  const list = availableTools({ files: true, engine: true, ocr: true });
+  const filter = h('input', { class: 'filter', placeholder: lang === 'tr' ? 'Araç ara…' : 'Find a tool…', type: 'search' }) as HTMLInputElement;
+  const groups = new Map<string, ToolDef[]>();
+  for (const tl of list) groups.set(tl.category, [...(groups.get(tl.category) ?? []), tl]);
+  const wrap = h('div', {}, filter, h('div', { class: 'desc', style: { fontSize: '12px', color: 'var(--muted)', marginBottom: '8px' } }, t.filesHint));
+  const order = ['pages', 'content', 'annotate', 'forms', 'inspect', 'security', 'convert', 'document', 'model3d', 'automation'];
+  for (const cat of order) {
+    const items = groups.get(cat);
+    if (!items) continue;
+    const sec = h('div', { class: 'cat' }, h('h4', {}, categoryTitles[cat] ?? cat));
+    for (const tl of items) sec.append(toolForm(tl));
+    wrap.append(sec);
+  }
+  filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLocaleLowerCase(lang);
+    wrap.querySelectorAll<HTMLElement>('details.tool').forEach((d) => {
+      d.style.display = !q || d.dataset.search!.includes(q) ? '' : 'none';
+    });
+    wrap.querySelectorAll<HTMLElement>('.cat').forEach((c) => {
+      c.style.display = [...c.querySelectorAll<HTMLElement>('details.tool')].some((d) => d.style.display !== 'none') ? '' : 'none';
+    });
+  });
+  return wrap;
+}
+
+function toolForm(tl: ToolDef): HTMLElement {
+  const title = toolTitle(tl.name, tl.title);
+  const det = h('details', { class: 'tool', 'data-search': `${title} ${tl.title} ${tl.name} ${tl.description}`.toLocaleLowerCase(lang) }) as HTMLDetailsElement;
+  det.append(h('summary', {}, title));
+  det.addEventListener('toggle', () => {
+    if (!det.open || det.querySelector('.tform')) return;
+    det.append(buildForm(tl));
+  }, { once: false });
+  return det;
+}
+
+function buildForm(tl: ToolDef): HTMLElement {
+  const schema = toolJsonSchema(tl) as any;
+  const props: Record<string, any> = schema.properties ?? {};
+  const required = new Set<string>(schema.required ?? []);
+  const form = h('form', { class: 'tform' }) as HTMLFormElement;
+  form.append(h('div', { class: 'desc' }, tl.description));
+  const getters: Record<string, () => unknown> = {};
+  for (const [key, p] of Object.entries(props)) {
+    if (HIDDEN.has(key)) continue;
+    const label = `${key}${required.has(key) ? ' *' : ''}`;
+    const desc = p.description as string | undefined;
+    const type = p.type ?? (p.anyOf ? 'union' : undefined);
+    if (p.enum) {
+      const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, v))) as HTMLSelectElement;
+      getters[key] = () => sel.value || undefined;
+      form.append(h('label', { title: desc ?? '' }, label, sel));
+    } else if (type === 'boolean') {
+      const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      getters[key] = () => (cb.checked ? true : undefined);
+      form.append(h('label', { class: 'check', title: desc ?? '' }, cb, label));
+    } else if (type === 'number' || type === 'integer') {
+      const inp = h('input', { type: 'number', step: type === 'integer' ? '1' : 'any', placeholder: desc ?? '' }) as HTMLInputElement;
+      if (key === 'page') inp.value = String(app.page);
+      getters[key] = () => (inp.value === '' ? undefined : Number(inp.value));
+      form.append(h('label', { title: desc ?? '' }, label, inp));
+    } else if (type === 'string' && /path$/i.test(key) && !(key === 'path' && /^(save_pdf|extract_|export_|split_)/.test(tl.name))) {
+      // input files come from the user's computer
+      const fi = h('input', { type: 'file' }) as HTMLInputElement;
+      let name = '';
+      fi.addEventListener('change', async () => {
+        const f = fi.files?.[0];
+        if (!f) return;
+        files.add(f.name, await fileBytes(f));
+        name = f.name;
+      });
+      getters[key] = () => name || undefined;
+      form.append(h('label', { title: desc ?? '' }, label, fi));
+    } else if (type === 'array' && p.items?.type === 'string' && /path/i.test(key)) {
+      const fi = h('input', { type: 'file', multiple: true }) as HTMLInputElement;
+      let names: string[] = [];
+      fi.addEventListener('change', async () => {
+        names = [];
+        for (const f of fi.files ?? []) { files.add(f.name, await fileBytes(f)); names.push(f.name); }
+      });
+      getters[key] = () => (names.length ? names : undefined);
+      form.append(h('label', { title: desc ?? '' }, label, fi));
+    } else if (type === 'string') {
+      const long = /text|content|markdown|description/i.test(key);
+      const inp = (long ? h('textarea', { rows: 3, placeholder: desc ?? '' }) : h('input', { placeholder: desc ?? '' })) as HTMLInputElement;
+      if (key === 'pages' && tl.category === 'pages') inp.value = pagesArg();
+      getters[key] = () => (inp.value === '' ? undefined : inp.value);
+      form.append(h('label', { title: desc ?? '' }, label, inp));
+    } else {
+      // arrays, objects, unions: JSON (or plain text for string unions)
+      const ta = h('textarea', { rows: 2, placeholder: `JSON${desc ? ` — ${desc}` : ''}` }) as HTMLTextAreaElement;
+      getters[key] = () => {
+        const v = ta.value.trim();
+        if (!v) return undefined;
+        try { return JSON.parse(v); } catch { return v; }
+      };
+      form.append(h('label', { title: desc ?? '' }, label, ta));
+    }
+  }
+  const out = h('div', {});
+  const btn = h('button', { class: 'primary', type: 'submit' }, t.run);
+  form.append(btn, out);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const args: Record<string, unknown> = {};
+    for (const [k, g] of Object.entries(getters)) {
+      const v = g();
+      if (v !== undefined) args[k] = v;
+    }
+    btn.disabled = true;
+    btn.textContent = t.running;
+    try {
+      showResult(out, await run(tl.name, args, { quiet: true }));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t.run;
+    }
+  });
+  return form;
+}
+
+export function showResult(out: HTMLElement, r: ToolResult) {
+  const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, r.text);
+  for (const img of r.images ?? []) {
+    const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
+    box.append(h('img', { src: url }));
+  }
+  out.replaceChildren(box);
+}
+
+/* ------------------------------------------------------------------ Document tab */
+
+async function docPanel() {
+  const d = activeDoc();
+  if (!d) return body.replaceChildren(h('div', { class: 'desc' }, '—'));
+  const key = shownKey;
+  const [info, outline, atts, ann, models] = await Promise.all([
+    docOps.getInfo(d.bytes),
+    docOps.getOutline(d.bytes).catch(() => []),
+    docOps.listAttachments(d.bytes).catch(() => []),
+    annotations.listAnnotations(d.bytes).catch(() => []),
+    m3d.list3dModels(d.bytes).catch(() => []),
+  ]);
+  if (key !== shownKey) return;
+  const wrap = h('div', { style: { display: 'grid', gap: '14px' } });
+
+  // info
+  const sizes = [...new Set(info.pages.map((p) => p.sizeName ?? `${Math.round(p.width)}×${Math.round(p.height)} pt`))].join(', ');
+  wrap.append(h('section', {}, h('h4', {}, t.info), h('dl', { class: 'kv' },
+    h('dt', {}, lang === 'tr' ? 'Dosya' : 'File'), h('dd', {}, d.name),
+    h('dt', {}, t.pages), h('dd', {}, `${info.pageCount} (${sizes})`),
+    h('dt', {}, 'PDF'), h('dd', {}, `${info.pdfVersion ?? '?'} · ${Math.round(d.bytes.byteLength / 1024)} KB`),
+    h('dt', {}, t.forms), h('dd', {}, String(info.fieldCount)),
+    h('dt', {}, t.annotations), h('dd', {}, String(info.annotationCount)))));
+
+  // metadata
+  const meta: Record<string, HTMLInputElement> = {};
+  const metaForm = h('form', { class: 'tform', style: { padding: '0' } }) as HTMLFormElement;
+  for (const k of ['title', 'author', 'subject', 'keywords', 'language']) {
+    meta[k] = h('input', { value: info.metadata[k] ?? '' }) as HTMLInputElement;
+    metaForm.append(h('label', {}, k, meta[k]));
+  }
+  metaForm.append(h('button', { type: 'submit' }, t.run));
+  metaForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const a: Record<string, string> = {};
+    for (const [k, inp] of Object.entries(meta)) if (inp.value !== (info.metadata[k] ?? '')) a[k] = inp.value;
+    if (Object.keys(a).length) void run('set_metadata', a);
+  });
+  wrap.append(h('section', {}, h('h4', {}, t.metadata), metaForm));
+
+  // outline
+  const tree = (items: docOps.OutlineItem[]): HTMLElement => h('ul', { class: 'tree' }, ...items.map((i) => h('li', {},
+    h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); if (i.page) app.goto(i.page); } }, i.title),
+    i.children?.length ? tree(i.children) : null)));
+  wrap.append(h('section', {}, h('h4', {}, `${t.outline} (${info.outlineCount})`), outline.length ? tree(outline) : h('div', { class: 'desc' }, '—')));
+
+  // annotations
+  const visible = ann.filter((a) => a.type !== 'Widget' && a.type !== 'Popup');
+  wrap.append(h('section', {}, h('h4', {}, `${t.annotations} (${visible.length})`),
+    visible.length ? h('ul', { class: 'tree' }, ...visible.slice(0, 200).map((a) => h('li', {},
+      h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); app.goto(a.page, [a.rect]); } }, `p${a.page} ${a.type}${a.contents ? `: ${a.contents.slice(0, 60)}` : ''}${a.url ? ` → ${a.url}` : ''}`),
+      ' ', h('button', { class: 'link', title: t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')))) : h('div', { class: 'desc' }, '—')));
+
+  // attachments
+  wrap.append(h('section', {}, h('h4', {}, `${t.attachments} (${atts.length})`),
+    atts.length ? h('ul', { class: 'tree' }, ...atts.map((a) => h('li', {},
+      h('a', { href: '#', onclick: async (e: Event) => { e.preventDefault(); download(a.name, await docOps.getAttachment(d.bytes, a.name)); } }, `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`)))) : h('div', { class: 'desc' }, '—')));
+
+  // 3D models
+  wrap.append(h('section', {}, h('h4', {}, `${t.models3d} (${models.length})`),
+    models.length ? h('ul', { class: 'tree' }, ...models.map((m) => h('li', {},
+      h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); app.goto(m.page, [m.rect]); } }, `p${m.page} ${m.name} (${m.format.toUpperCase()}, ${m.kind})`),
+      ' ', h('button', { class: 'link', title: t.export, onclick: async () => { const x = await m3d.get3dModel(d.bytes, m.page, m.index); download(m.name, x.bytes); } }, '⬇')))) : h('div', { class: 'desc' }, '—')));
+
+  body.replaceChildren(wrap);
+}
+
+/* ------------------------------------------------------------------ Form tab */
+
+async function formPanel() {
+  const d = activeDoc();
+  if (!d) return body.replaceChildren(h('div', { class: 'desc' }, '—'));
+  const key = shownKey;
+  const fields = await forms.listFields(d.bytes).catch(() => []);
+  if (key !== shownKey) return;
+  const usable = fields.filter((f) => f.type !== 'button' && f.type !== 'unknown' && f.type !== 'signature');
+  if (!usable.length) return body.replaceChildren(h('div', { class: 'desc' }, t.noForm));
+  const getters: Record<string, () => unknown> = {};
+  const form = h('form', { class: 'tform', style: { padding: '0' } }) as HTMLFormElement;
+  for (const f of usable) {
+    const label = `${f.name}${f.required ? ' *' : ''}`;
+    const goto = () => f.widgets[0] && app.goto(f.widgets[0].page, [f.widgets[0]]);
+    let input: HTMLElement;
+    if (f.type === 'checkbox') {
+      const cb = h('input', { type: 'checkbox', checked: f.value === true, disabled: f.readOnly }) as HTMLInputElement;
+      getters[f.name] = () => cb.checked;
+      form.append(h('label', { class: 'check', onfocusin: goto }, cb, label));
+      continue;
+    } else if (f.type === 'radio' || f.type === 'dropdown') {
+      const sel = h('select', { disabled: f.readOnly }, h('option', { value: '' }, '—'), ...(f.options ?? []).map((o) => h('option', { value: o, selected: f.value === o }, o))) as HTMLSelectElement;
+      getters[f.name] = () => sel.value;
+      input = sel;
+    } else if (f.type === 'listbox') {
+      const cur = Array.isArray(f.value) ? f.value : [];
+      const sel = h('select', { multiple: true, disabled: f.readOnly }, ...(f.options ?? []).map((o) => h('option', { value: o, selected: cur.includes(o) }, o))) as HTMLSelectElement;
+      getters[f.name] = () => [...sel.selectedOptions].map((o) => o.value);
+      input = sel;
+    } else {
+      const inp = (f.multiline ? h('textarea', { rows: 3 }, String(f.value ?? '')) : h('input', { value: String(f.value ?? ''), maxLength: f.maxLength })) as HTMLInputElement;
+      inp.disabled = f.readOnly;
+      getters[f.name] = () => inp.value;
+      input = inp;
+    }
+    form.append(h('label', { onfocusin: goto }, label, input));
+  }
+  const flat = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  form.append(h('label', { class: 'check' }, flat, lang === 'tr' ? 'Düzleştir (artık düzenlenemez)' : 'Flatten (no longer editable)'));
+  form.append(h('button', { class: 'primary', type: 'submit' }, t.fillApply));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const values: Record<string, unknown> = {};
+    for (const f of usable) {
+      if (f.readOnly) continue;
+      const v = getters[f.name]();
+      const before = f.value ?? (f.type === 'checkbox' ? false : '');
+      if (JSON.stringify(v) !== JSON.stringify(before)) values[f.name] = v;
+    }
+    if (!Object.keys(values).length && !flat.checked) return;
+    void run('fill_form', { values, flatten: flat.checked || undefined });
+  });
+  body.replaceChildren(form);
+}

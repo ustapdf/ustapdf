@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ustapdf/ustapdf",
+  "title": "UstaPDF",
+  "description": "Local PDF editor for AI agents: edit, redact, OCR, forms, sign, PDF/A and PDF/UA, 3D, Office.",
+  "repository": {
+    "url": "https://github.com/ustapdf/ustapdf",
+    "source": "github",
+    "subfolder": "packages/mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@ustapdf/mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

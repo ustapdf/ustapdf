@@ -1,0 +1,23 @@
+/* Talk to the built server over real stdio like Claude Desktop would. */
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+const root = process.argv[2];
+const client = new Client({ name: 'test', version: '1' });
+await client.connect(new StdioClientTransport({ command: 'node', args: ['dist/cli.js', '--root', root, '--port', '7899'], stderr: 'inherit' }));
+const { tools } = await client.listTools();
+console.log('tools:', tools.length, tools.slice(0, 5).map((t) => t.name).join(','));
+const pr = await client.listPrompts();
+console.log('prompts:', pr.prompts.map((p) => p.name).join(','));
+let r: any = await client.callTool({ name: 'text_to_pdf', arguments: { text: '# Merhaba\n\nİlk paragraf.' } });
+console.log(r.content[0].text);
+r = await client.callTool({ name: 'render_page', arguments: { page: 1, dpi: 40 } });
+console.log(r.content.map((c: any) => c.type).join(','), r.structuredContent?.widthPx);
+const res = await client.listResources();
+console.log('resources:', res.resources.map((x) => x.uri).join(','));
+const rd: any = await client.readResource({ uri: 'ustapdf://doc/d1/text/all' });
+console.log('resource text:', JSON.stringify(rd.contents[0].text));
+r = await client.callTool({ name: 'editor_status', arguments: {} });
+console.log(r.content[0].text);
+r = await client.callTool({ name: 'rotate_pages', arguments: { angle: 45 } });
+console.log('error ok:', r.isError, r.content[0].text);
+await client.close();

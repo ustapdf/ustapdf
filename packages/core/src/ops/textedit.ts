@@ -1,0 +1,470 @@
+/*
+ * Visual text editing and visual comparison.
+ *
+ * replace_text: finds text, covers it with its own background colour and draws the new
+ * text in a matching font, size and colour at the same baseline. With secure=true the
+ * affected pages are first redacted (the old text is really removed); otherwise the old
+ * glyphs stay in the file under the cover (fine for appearance, not for secrets).
+ */
+import { degrees, rgb } from '@cantoo/pdf-lib';
+import type { Engine, PagePixels, PageText, Rect, TextItem } from '../engine.js';
+import { FontProvider, resolveFont } from '../fonts.js';
+import { pageFrame, parsePages, PdfToolError } from '../util.js';
+import { encodePng } from './binary.js';
+import { load, save } from './common.js';
+import { redact, searchText } from './engineOps.js';
+import { invert, pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type GlyphEdit } from './glyphs.js';
+import { mul, type Matrix } from './contentstream.js';
+
+function needPixels(engine?: Engine) {
+  if (!engine?.renderPixels) throw new PdfToolError('This operation needs the rendering engine, which is not available here');
+  return engine as Engine & Required<Pick<Engine, 'renderPixels'>>;
+}
+
+type RGB3 = [number, number, number];
+
+/** Background = most frequent colour on the border of the region; ink = the pixel farthest from it inside. */
+function sampleColours(px: PagePixels, inner: Rect): { bg: RGB3; ink: RGB3 } {
+  const { width, height, data, scale, region } = px;
+  const counts = new Map<number, number>();
+  const at = (x: number, y: number): RGB3 => { const i = (y * width + x) * 4; return [data[i], data[i + 1], data[i + 2]]; };
+  const key = (c: RGB3) => ((c[0] >> 3) << 10) | ((c[1] >> 3) << 5) | (c[2] >> 3);
+  const add = (x: number, y: number) => { const k = key(at(x, y)); counts.set(k, (counts.get(k) ?? 0) + 1); };
+  for (let x = 0; x < width; x++) { add(x, 0); add(x, height - 1); }
+  for (let y = 0; y < height; y++) { add(0, y); add(width - 1, y); }
+  let bestK = 0, best = -1;
+  for (const [k, n] of counts) if (n > best) { best = n; bestK = k; }
+  const bg: RGB3 = [((bestK >> 10) & 31) * 8 + 4, ((bestK >> 5) & 31) * 8 + 4, (bestK & 31) * 8 + 4];
+  // refine to the mean of matching border pixels
+  let sr = 0, sg = 0, sb = 0, n = 0;
+  const visit = (x: number, y: number) => { const c = at(x, y); if (key(c) === bestK) { sr += c[0]; sg += c[1]; sb += c[2]; n++; } };
+  for (let x = 0; x < width; x++) { visit(x, 0); visit(x, height - 1); }
+  if (n) { bg[0] = sr / n; bg[1] = sg / n; bg[2] = sb / n; }
+  const x0 = Math.max(0, Math.floor((inner.x - region.x) * scale)), x1 = Math.min(width, Math.ceil((inner.x + inner.width - region.x) * scale));
+  const y0 = Math.max(0, Math.floor((inner.y - region.y) * scale)), y1 = Math.min(height, Math.ceil((inner.y + inner.height - region.y) * scale));
+  let ink: RGB3 = [0, 0, 0], far = -1;
+  // average of the darkest-contrast pixels gives a less noisy ink colour than a single pixel
+  const cands: { d: number; c: RGB3 }[] = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const c = at(x, y);
+    const d = Math.abs(c[0] - bg[0]) + Math.abs(c[1] - bg[1]) + Math.abs(c[2] - bg[2]);
+    cands.push({ d, c });
+    if (d > far) { far = d; ink = c; }
+  }
+  if (cands.length > 10 && far > 60) {
+    cands.sort((a, b) => b.d - a.d);
+    const top = cands.slice(0, Math.max(3, Math.floor(cands.length * 0.05)));
+    ink = [0, 1, 2].map((i) => top.reduce((s, x) => s + x.c[i], 0) / top.length) as RGB3;
+  }
+  return { bg, ink };
+}
+
+/** Find the horizontal extent of the glyphs that make up `r` in the rendered pixels. */
+function snapToInk(px: PagePixels, r: Rect, bg: RGB3, size: number): Rect {
+  const { width, height, data, scale, region } = px;
+  const y0 = Math.max(0, Math.floor((r.y - region.y) * scale)), y1 = Math.min(height, Math.ceil((r.y + r.height - region.y) * scale));
+  const inkCol = new Uint8Array(width);
+  for (let x = 0; x < width; x++) {
+    for (let y = y0; y < y1; y++) {
+      const i = (y * width + x) * 4;
+      if (Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 90) { inkCol[x] = 1; break; }
+    }
+  }
+  // glyph clusters separated by word-sized gaps
+  const gap = Math.max(2, size * 0.2 * scale);
+  const blobs: [number, number][] = [];
+  for (let x = 0; x < width; x++) {
+    if (!inkCol[x]) continue;
+    const last = blobs[blobs.length - 1];
+    if (last && x - last[1] <= gap) last[1] = x + 1; else blobs.push([x, x + 1]);
+  }
+  const ex0 = (r.x - region.x) * scale, ex1 = (r.x + r.width - region.x) * scale;
+  const hit = blobs.filter(([a, b]) => Math.min(b, ex1) - Math.max(a, ex0) >= (b - a) * 0.5);
+  if (!hit.length) return r;
+  const x0 = region.x + Math.min(...hit.map((b) => b[0])) / scale, x1 = region.x + Math.max(...hit.map((b) => b[1])) / scale;
+  // trust the measurement only when it is close to the estimate
+  if (Math.abs(x0 - r.x) > size * 0.8 || Math.abs(x1 - (r.x + r.width)) > size * 0.8) return r;
+  return { x: x0 - 0.3, y: r.y, width: x1 - x0 + 0.6, height: r.height };
+}
+
+const hex = (c: RGB3) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`;
+
+/** Map a PDF font name to the closest family we can draw with. */
+export function matchFamily(item: Pick<TextItem, 'fontName' | 'fontFamily'>): { family: string; bold: boolean; italic: boolean } {
+  const n = (item.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
+  const fam = /times|serif(?!.*sans)|georgia|garamond|cambria|minion|book ?antiqua|palatino|roman/i.test(n) || (!n && item.fontFamily === 'serif') ? 'Times'
+    : /courier|mono|consol|menlo|lucida ?console/i.test(n) || (!n && item.fontFamily === 'monospace') ? 'Courier'
+    // Noto / Open Sans / Segoe / Calibri-like humanist sans: the bundled Noto Sans is the closest match
+    : /noto|open ?sans|segoe|calibri|verdana|tahoma|roboto|source ?sans|dejavu|liberation ?sans ?narrow/i.test(n) ? 'Noto Sans' : 'Helvetica';
+  return { family: fam, bold: /bold|black|heavy|semibold|demi|,b\b/i.test(n), italic: /italic|oblique|,i\b/i.test(n) };
+}
+
+function itemsUnder(pt: PageText, r: Rect): TextItem[] {
+  return pt.items.filter((it) => it.x < r.x + r.width && it.x + it.width > r.x && it.y < r.y + r.height && it.y + it.height > r.y);
+}
+
+export interface ReplaceOptions {
+  find: string;
+  replace: string;
+  pages?: string;
+  regex?: boolean;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  /** only the first N matches (default all, max 500) */
+  limit?: number;
+  /** override detected properties */
+  font?: string;
+  size?: number;
+  color?: string;
+  /**
+   * reflow (default): the rest of the line moves to follow the new text (shrinking slightly if the line would overflow its column);
+   * shrink: keep the original width when the new text is longer; overflow: keep the size, let it run over
+   */
+  fit?: 'reflow' | 'shrink' | 'overflow';
+  /** really remove the old text first (rasterises the affected pages) */
+  secure?: boolean;
+}
+
+export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; note: string }> {
+  const e = needPixels(engine);
+  const hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: Math.min(o.limit ?? 500, 500) });
+  if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`);
+  const re = o.regex ? new RegExp(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
+  // collect drawing jobs from the original rendering
+  type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string };
+  const jobs: Job[] = [];
+  const ptCache = new Map<number, PageText>();
+  for (const h of hits) {
+    if (!h.rects.length) continue;
+    let pt = ptCache.get(h.page);
+    if (!pt) { pt = await e.pageText(bytes, h.page, { fonts: true }); ptCache.set(h.page, pt); }
+    // one match may span several runs / lines: draw it on the first line, cover all
+    const rect = h.rects[0];
+    const its = itemsUnder(pt, rect);
+    const item = its[0];
+    if (item && item.baseline === undefined) continue; // rotated text: not supported
+    const size = o.size ?? item?.fontSize ?? rect.height;
+    const fm = o.font ? { family: o.font, bold: /bold/i.test(o.font), italic: /italic/i.test(o.font) } : matchFamily(item ?? {});
+    const all = h.rects;
+    const union = all.reduce((u, r) => ({ x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), x2: Math.max(u.x2, r.x + r.width), y2: Math.max(u.y2, r.y + r.height) }), { x: Infinity, y: Infinity, x2: -Infinity, y2: -Infinity });
+    const padX = Math.max(2, size * 0.8), padY = Math.max(2, size * 0.4);
+    const px = await e.renderPixels(bytes, h.page, { dpi: 144, region: { x: union.x - padX, y: union.y - padY, width: union.x2 - union.x + padX * 2, height: union.y2 - union.y + padY * 2 }, annotations: false });
+    const { bg, ink } = sampleColours(px, rect);
+    const newText = re ? h.text.replace(re, o.replace) : o.replace;
+    const baseline = item?.baseline ?? rect.y + rect.height * 0.8;
+    // text positions from pdf.js are estimates: snap the first rect to the real ink
+    const snapped = snapToInk(px, rect, bg, size);
+    const cover = (r: Rect): Rect => {
+      // reach below the baseline far enough for descenders and cedillas (ç ş ğ)
+      const bottom = Math.max(r.y + r.height, baseline + size * 0.3);
+      return { x: r.x, y: r.y, width: r.width, height: bottom - r.y };
+    };
+    for (const r of all) jobs.push({ page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline, width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
+  }
+  const fit = o.fit ?? 'reflow';
+  if (!jobs.length) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support');
+  let src = bytes;
+  if (o.secure) {
+    const byPage = new Map<number, Rect[]>();
+    for (const j of jobs) byPage.set(j.page, [...(byPage.get(j.page) ?? []), j.rect]);
+    src = (await redact(e, src, [...byPage].map(([page, rects]) => ({ page, rects })), 200)).bytes;
+  }
+  const doc = await load(src);
+  const report: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[] = [];
+  const toRgb = (ink: string | RGB3) => {
+    if (typeof ink !== 'string') return rgb(ink[0] / 255, ink[1] / 255, ink[2] / 255);
+    const c = /^#([0-9a-f]{6})$/i.exec(ink);
+    return c ? rgb(parseInt(c[1].slice(0, 2), 16) / 255, parseInt(c[1].slice(2, 4), 16) / 255, parseInt(c[1].slice(4, 6), 16) / 255) : rgb(0, 0, 0);
+  };
+  const drawNew = async (page: ReturnType<typeof doc.getPage>, j: Job, x: number, size: number) => {
+    const f = pageFrame(page);
+    const font = await resolveFont(doc, fonts, { family: j.family, bold: j.bold, italic: j.italic }, j.text);
+    const ink = o.color ?? hex(j.ink);
+    const p = f.toUser(x, j.baseline);
+    page.drawText(j.text, { x: p.x, y: p.y, size, font, color: toRgb(ink), rotate: degrees(f.rotation) });
+    report.push({ page: j.page, text: j.text, rect: j.rect, font: font.name, size: Math.round(size * 10) / 10, color: ink });
+  };
+  const handled = new Set<Job>();
+  let removedGlyphs = 0, reflowLines = 0, squeezed = 0;
+  const overflows: string[] = [];
+  if (!o.secure) {
+    // edit the page content itself: remove the old glyphs, move the rest of the line
+    const pagesWithJobs = [...new Set(jobs.map((j) => j.page))];
+    for (const pn of pagesWithJobs) {
+      const page = doc.getPage(pn - 1);
+      const pg = pageGlyphs(doc, page);
+      const edit: GlyphEdit = { remove: new Map(), shift: new Map() };
+      const pageJobs = jobs.filter((j) => j.page === pn);
+      // glyphs of each job (text-carrying and continuation rects alike)
+      const found = new Map<Job, Glyph[]>();
+      for (const j of pageJobs) {
+        let gs = pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - j.baseline) < Math.max(1.5, j.size * 0.4) && (g.x0 + g.x1) / 2 > j.rect.x - j.size * 0.3 && (g.x0 + g.x1) / 2 < j.rect.x + j.rect.width + j.size * 0.3).sort((a, b) => a.x0 - b.x0);
+        // positions from text extraction are estimates: find the matched characters themselves on the line
+        if (j.oldText) {
+          const line = pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - j.baseline) < Math.max(1.5, j.size * 0.4)).sort((a, b) => a.x0 - b.x0);
+          const norm = (t: string) => t.normalize('NFKC').replace(/\s+/g, ' ');
+          const chars = line.map((g) => norm(pg.shows.get(g.op)?.font.unicode?.(g.code) ?? '\uFFFD'));
+          const target = norm(j.oldText);
+          let best: Glyph[] | undefined, bestErr = Infinity;
+          for (let i = 0; i < line.length; i++) {
+            let t = '', k = i;
+            while (k < line.length && t.length < target.length) t += chars[k++];
+            if (t === target) {
+              const err = Math.abs(line[i].x0 - j.rect.x);
+              if (err < bestErr) { bestErr = err; best = line.slice(i, k); }
+            }
+          }
+          if (best && bestErr < Math.max(40, j.width * 3)) gs = best;
+          else if (j.oldLen && gs.length > j.oldLen) {
+            let b0 = 0, e0 = Infinity;
+            for (let i = 0; i + j.oldLen <= gs.length; i++) {
+              const err = Math.abs(gs[i].x0 - j.rect.x) + Math.abs(gs[i + j.oldLen - 1].x1 - (j.rect.x + j.rect.width));
+              if (err < e0) { e0 = err; b0 = i; }
+            }
+            gs = gs.slice(b0, b0 + j.oldLen);
+          }
+        }
+        const expected = Math.max(1, Math.round(j.width / Math.max(1, j.size * 0.5)) * 0.4);
+        if (gs.length >= expected) found.set(j, gs);
+      }
+      // lines: group the jobs that carry new text by baseline
+      const lineJobs = new Map<number, Job[]>();
+      for (const j of pageJobs) if (found.has(j)) { const key = Math.round(j.baseline * 2); lineJobs.set(key, [...(lineJobs.get(key) ?? []), j]); }
+      const draws: { job: Job; x: number; size: number }[] = [];
+      for (const group of lineJobs.values()) {
+        group.sort((a, b) => a.rect.x - b.rect.x);
+        const size0 = group[0].size, base = group[0].baseline;
+        const line = pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - base) < Math.max(1.5, size0 * 0.4)).sort((a, b) => a.x0 - b.x0);
+        // match spans and their new widths
+        const spans = await Promise.all(group.map(async (j) => {
+          const gs = found.get(j)!;
+          const x0 = Math.min(...gs.map((g) => g.x0)), x1 = Math.max(...gs.map((g) => g.x1));
+          let w = 0;
+          if (j.text) { const font = await resolveFont(doc, fonts, { family: j.family, bold: j.bold, italic: j.italic }, j.text); w = font.widthOfTextAtSize(j.text, j.size); }
+          return { j, gs: new Set(gs), x0, x1, newW: w };
+        }));
+        // the text segment the matches live in (a column / table cell): no big gaps
+        const firstX = spans[0].x0;
+        let segEnd = Math.max(...spans.map((sp) => sp.x1));
+        let prevX1 = segEnd;
+        for (const g of line) {
+          if (g.x0 < segEnd - 0.1) continue;
+          if (g.x0 - prevX1 > Math.max(6, size0 * 1.2)) break;
+          prevX1 = g.x1;
+          segEnd = Math.max(segEnd, g.x1);
+        }
+        let deltas = spans.map((sp) => sp.newW - (sp.x1 - sp.x0));
+        let scale = 1;
+        // word spaces after the first match that may be tightened (justified text keeps its edge)
+        const spaceCut = new Map<Glyph, number>();
+        if (fit === 'reflow') {
+          const near = pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - base) < size0 * 8 && g.x0 < segEnd && g.x1 > firstX);
+          let colRight = Math.max(segEnd, ...near.map((g) => g.x1));
+          // the segment ends the line: it may grow up to the page's right margin (mirroring the left one)
+          if (!line.some((g) => g.x0 > segEnd + 0.5)) {
+            const left = Math.min(...pg.glyphs.filter((g) => g.upright).map((g) => g.x0));
+            const pw = pageFrame(page).width;
+            if (Number.isFinite(left) && left < pw / 3) colRight = Math.max(colRight, pw - left);
+          }
+          const total = deltas.reduce((a, b) => a + b, 0);
+          const allowed = Math.max(0, colRight - segEnd);
+          let deficit = total - allowed;
+          if (deficit > 0.5) {
+            const matched = new Set(spans.flatMap((sp) => [...sp.gs]));
+            const spaces = line.filter((g) => g.x0 > firstX && g.x1 <= segEnd + 0.1 && !matched.has(g) && !!pg.shows.get(g.op)?.font.isSpace?.(g.code));
+            const room = spaces.reduce((a, g) => a + (g.x1 - g.x0) * 0.45, 0);
+            const take = Math.min(deficit, room);
+            if (take > 0) for (const g of spaces) spaceCut.set(g, ((g.x1 - g.x0) * 0.45 * take) / room);
+            deficit -= take;
+          }
+          if (deficit > 0.5) {
+            const allowed2 = allowed + [...spaceCut.values()].reduce((a, b) => a + b, 0);
+            const oldW = spans.reduce((a, sp) => a + (sp.x1 - sp.x0), 0), newW = spans.reduce((a, sp) => a + sp.newW, 0);
+            scale = Math.max(0.85, (oldW + allowed2) / Math.max(1, newW));
+            deltas = spans.map((sp) => sp.newW * scale - (sp.x1 - sp.x0));
+          }
+          if (scale < 0.999 || spaceCut.size) squeezed++;
+          const over = deltas.reduce((a, b) => a + b, 0) - [...spaceCut.values()].reduce((a, b) => a + b, 0) - allowed;
+          if (over > 1) overflows.push(`p${group[0].page} "${group.map((j) => j.text).join('", "')}" (${Math.round(over)} pt)`);
+        } else {
+          // no reflow: the new text keeps to the old width (shrink) or runs over (overflow)
+          deltas = spans.map(() => 0);
+        }
+        // remove matched glyphs
+        for (const sp of spans) for (const g of sp.gs) {
+          if (!edit.remove.has(g.op)) edit.remove.set(g.op, new Set());
+          edit.remove.get(g.op)!.add(g.idx);
+          removedGlyphs++;
+        }
+        // desired shift of every glyph on the line: the sum of the deltas of matches before it, inside the segment
+        const cutBefore = (x: number) => { let c = 0; for (const [g, v] of spaceCut) if (g.x1 <= x + 0.1) c += v; return c; };
+        if (fit === 'reflow' && (deltas.some((d) => Math.abs(d) > 0.01) || spaceCut.size)) {
+          reflowLines++;
+          const want = new Map<Glyph, number>();
+          for (const g of line) {
+            if (g.x0 < firstX - 0.1 || g.x0 > segEnd + 0.1) continue;
+            let d = 0;
+            spans.forEach((sp, i) => { if (g.x0 >= sp.x1 - 0.1) d += deltas[i]; });
+            d -= cutBefore(g.x0);
+            if (d) want.set(g, d);
+          }
+          // insert shifts op by op; a shift carries over to the next op only when no positioning operator intervenes
+          let carry = 0;
+          let lastShowOp = -1;
+          const opsOrder = [...new Set(line.map((g) => g.op))].sort((a, b) => a - b);
+          for (const k of opsOrder) {
+            if (lastShowOp >= 0 && pg.ops.slice(lastShowOp + 1, k).some((x) => /^(Td|TD|Tm|T\*|BT|ET|'|")$/.test(x.op))) carry = 0;
+            const info = pg.shows.get(k)!;
+            for (const g of info.glyphs) {
+              const onLine = line.includes(g);
+              const d = onLine ? want.get(g) ?? 0 : carry;
+              if (Math.abs(d - carry) > 0.01) {
+                if (!edit.shift.has(k)) edit.shift.set(k, new Map());
+                edit.shift.get(k)!.set(g.idx, d - carry);
+                carry = d;
+              }
+            }
+            lastShowOp = k;
+          }
+        }
+        let acc = 0;
+        spans.forEach((sp, i) => {
+          if (sp.j.text) {
+            let size = sp.j.size * scale;
+            if (fit === 'shrink' && sp.newW > (sp.x1 - sp.x0) * 1.08 && sp.newW > 0) size = Math.max(sp.j.size * 0.6, sp.j.size * (((sp.x1 - sp.x0) * 1.08) / sp.newW));
+            draws.push({ job: sp.j, x: sp.x0 + acc - cutBefore(sp.x0), size });
+          }
+          acc += deltas[i];
+          handled.add(sp.j);
+        });
+      }
+      if (edit.remove.size) {
+        // the new text goes inside the text run it replaces, so text extraction keeps the reading order
+        edit.insert = new Map();
+        const f = pageFrame(page);
+        for (const d of draws) {
+          const gs = [...(found.get(d.job) ?? [])].sort((p, q) => p.op - q.op || p.idx - q.idx);
+          const at = gs[0];
+          const info = at ? pg.shows.get(at.op) : undefined;
+          const font = await resolveFont(doc, fonts, { family: d.job.family, bold: d.job.bold, italic: d.job.italic }, d.job.text);
+          const key = page.node.newFontDictionary('UstaR', font.ref);
+          const ink = o.color ?? hex(d.job.ink);
+          const c = toRgb(ink);
+          const n = (v: number) => (Math.round(v * 10000) / 10000).toString();
+          const p = f.toUser(d.x, d.job.baseline);
+          const rad = (f.rotation * Math.PI) / 180;
+          const userTm: Matrix = [Math.cos(rad), Math.sin(rad), -Math.sin(rad), Math.cos(rad), p.x, p.y];
+          if (at && info && Number.isFinite(at.lineX)) {
+            const tm = mul(userTm, invert(info.ctm));
+            const ops = `/${key.decodeText()} ${n(d.size)} Tf ${n(c.red)} ${n(c.green)} ${n(c.blue)} rg 0 Tc 0 Tw 100 Tz 0 Ts ${tm.map(n).join(' ')} Tm ${font.encodeText(d.job.text).toString()} Tj`;
+            if (!edit.insert.has(at.op)) edit.insert.set(at.op, new Map());
+            edit.insert.get(at.op)!.set(at.idx, ops);
+          } else {
+            await drawNew(page, d.job, d.x, d.size);
+            report.pop();
+          }
+          report.push({ page: d.job.page, text: d.job.text, rect: d.job.rect, font: font.name, size: Math.round(d.size * 10) / 10, color: ink });
+        }
+        setPageContent(doc, page, rewriteGlyphs(pg, edit));
+      }
+    }
+  }
+  // fallback (text in form XObjects, Type3 fonts, secure mode…): cover and draw
+  for (const j of jobs) {
+    if (handled.has(j)) continue;
+    const page = doc.getPage(j.page - 1);
+    const f = pageFrame(page);
+    // cover: a little larger than the glyph box so anti-aliased edges vanish
+    const cover = { x: j.rect.x - 0.3, y: j.rect.y - 0.6, width: j.rect.width + 0.6, height: j.rect.height + 0.8 };
+    const [ux1, uy1, ux2, uy2] = f.rectToUser(cover.x, cover.y, cover.width, cover.height);
+    page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(j.bg[0] / 255, j.bg[1] / 255, j.bg[2] / 255) });
+    if (!j.text) continue;
+    const font = await resolveFont(doc, fonts, { family: j.family, bold: j.bold, italic: j.italic }, j.text);
+    let size = j.size;
+    const w = font.widthOfTextAtSize(j.text, size);
+    if (fit !== 'overflow' && w > j.width * 1.08 && j.width > 0) size = Math.max(j.size * 0.6, size * ((j.width * 1.08) / w));
+    await drawNew(page, j, j.rect.x + 0.3, size);
+  }
+  const covered = jobs.filter((j) => !handled.has(j) && j.text).length;
+  return {
+    bytes: await save(doc), replaced: report.length, matches: report,
+    note: [
+      o.secure ? 'The original text was removed (affected pages were redacted to an image, with the new text drawn on top).' : '',
+      removedGlyphs ? `The old text was removed from the page content (${removedGlyphs} glyphs).` : '',
+      reflowLines ? `The rest of ${reflowLines} line(s) moved to follow the new text${squeezed ? ` (${squeezed} condensed slightly to stay inside the column)` : ''}.` : '',
+      overflows.length ? `Too long for its line, runs past the column edge: ${overflows.join('; ')} — use a shorter replacement or edit the paragraph with redact + add_text.` : '',
+      covered && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (form XObjects / Type3 fonts): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
+    ].filter(Boolean).join(' '),
+  };
+}
+
+/* ------------------------------------------------------------------ visual compare */
+
+export interface VisualDiffPage { page: number; changedPercent: number; regions: Rect[]; sizeDiffers?: boolean; onlyIn?: 'a' | 'b' }
+
+export async function compareVisual(engine: Engine | undefined, a: Uint8Array, b: Uint8Array, o: { pages?: string; dpi?: number; threshold?: number; overlay?: boolean } = {}): Promise<{ identical: boolean; pages: VisualDiffPage[]; overlays: { page: number; png: Uint8Array }[] }> {
+  const e = needPixels(engine);
+  const na = await e.pageCount(a), nb = await e.pageCount(b);
+  const dpi = o.dpi ?? 72;
+  const thr = (o.threshold ?? 0.1) * 255 * 3;
+  const pages: VisualDiffPage[] = [];
+  const overlays: { page: number; png: Uint8Array }[] = [];
+  for (const i of parsePages(o.pages, Math.max(na, nb))) {
+    const p = i + 1;
+    if (p > na || p > nb) { pages.push({ page: p, changedPercent: 100, regions: [], onlyIn: p > na ? 'b' : 'a' }); continue; }
+    const pa = await e.renderPixels(a, p, { dpi, maxPixels: 3000 });
+    const pb = await e.renderPixels(b, p, { dpi, maxPixels: 3000 });
+    const W = Math.min(pa.width, pb.width), H = Math.min(pa.height, pb.height);
+    const sizeDiffers = Math.abs(pa.pageWidth - pb.pageWidth) > 0.5 || Math.abs(pa.pageHeight - pb.pageHeight) > 0.5;
+    // diff mask on a coarse grid of cells, then merge neighbouring cells into regions
+    const cell = Math.max(4, Math.round(dpi / 9));
+    const gw = Math.ceil(W / cell), gh = Math.ceil(H / cell);
+    const grid = new Uint8Array(gw * gh);
+    let changed = 0;
+    const out = o.overlay ? new Uint8Array(W * H * 4) : undefined;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const ia = (y * pa.width + x) * 4, ib = (y * pb.width + x) * 4;
+      const d = Math.abs(pa.data[ia] - pb.data[ib]) + Math.abs(pa.data[ia + 1] - pb.data[ib + 1]) + Math.abs(pa.data[ia + 2] - pb.data[ib + 2]);
+      const o4 = (y * W + x) * 4;
+      if (d > thr) {
+        changed++;
+        grid[Math.floor(y / cell) * gw + Math.floor(x / cell)] = 1;
+        if (out) {
+          // red = removed/changed in B (dark in A), green = added in B
+          const darkA = pa.data[ia] + pa.data[ia + 1] + pa.data[ia + 2] < pb.data[ib] + pb.data[ib + 1] + pb.data[ib + 2];
+          out[o4] = darkA ? 220 : 0; out[o4 + 1] = darkA ? 30 : 160; out[o4 + 2] = darkA ? 30 : 60; out[o4 + 3] = 255;
+        }
+      } else if (out) {
+        // faded B as context
+        const g = 255 - (255 - (pb.data[ib] + pb.data[ib + 1] + pb.data[ib + 2]) / 3) * 0.25;
+        out[o4] = out[o4 + 1] = out[o4 + 2] = g; out[o4 + 3] = 255;
+      }
+    }
+    const regions: Rect[] = [];
+    const seen = new Uint8Array(gw * gh);
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      const k = gy * gw + gx;
+      if (!grid[k] || seen[k]) continue;
+      let x0 = gx, x1 = gx, y0 = gy, y1 = gy;
+      const stack = [k];
+      seen[k] = 1;
+      while (stack.length) {
+        const c = stack.pop()!;
+        const cx = c % gw, cy = Math.floor(c / gw);
+        x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy);
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+          const nk = ny * gw + nx;
+          if (grid[nk] && !seen[nk]) { seen[nk] = 1; stack.push(nk); }
+        }
+      }
+      const s = pa.scale;
+      regions.push({ x: Math.round((x0 * cell) / s), y: Math.round((y0 * cell) / s), width: Math.round(((x1 - x0 + 1) * cell) / s), height: Math.round(((y1 - y0 + 1) * cell) / s) });
+    }
+    const pct = Math.round((changed / (W * H)) * 10000) / 100;
+    pages.push({ page: p, changedPercent: pct, regions: regions.slice(0, 50), ...(sizeDiffers ? { sizeDiffers } : {}) });
+    if (out && (changed || sizeDiffers)) overlays.push({ page: p, png: encodePng(W, H, out, 4) });
+  }
+  return { identical: pages.every((p) => p.changedPercent === 0 && !p.sizeDiffers && !p.onlyIn), pages, overlays };
+}

@@ -1,0 +1,122 @@
+name: Release
+
+# Push a tag such as v0.2.0 to publish. The versions in packages/*/package.json,
+# apps/editor/package.json and server.json must already match the tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Versions match the tag
+        run: |
+          node -e '
+            const v = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const fs = require("fs");
+            const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
+            const core = read("packages/core/package.json"), mcp = read("packages/mcp/package.json");
+            const editor = read("apps/editor/package.json"), server = read("server.json");
+            const found = { core: core.version, mcp: mcp.version, "mcp -> core": mcp.dependencies["@ustapdf/core"],
+              editor: editor.version, "server.json": server.version, "server.json npm": server.packages[0].version };
+            const bad = Object.entries(found).filter(([, x]) => x !== v);
+            if (bad.length) { console.error("Version mismatch with tag " + v + ":", bad); process.exit(1); }
+          '
+
+  npm:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build
+      - run: npm test
+      - run: npm publish -w @ustapdf/core --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm publish -w @ustapdf/mcp --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  mcp-registry:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # registry login via GitHub OIDC
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.34
+    steps:
+      - uses: actions/checkout@v5
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Wait until npm serves the new version
+        timeout-minutes: 10
+        run: |
+          v="$(node -p 'require("./server.json").packages[0].version')"
+          until npm view "@ustapdf/mcp@$v" version >/dev/null 2>&1; do sleep 15; done
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish
+
+  installers:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: win
+          - os: macos-latest
+            target: mac
+          - os: ubuntu-latest
+            target: linux
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # upload to the draft release
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build installer
+        run: npm run dist:${{ matrix.target }} -w @ustapdf/editor -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false" # unsigned until signing certificates are configured
+      - name: Upload to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          shopt -s nullglob
+          files=(apps/editor/release/*.exe apps/editor/release/*.dmg apps/editor/release/*.AppImage apps/editor/release/*.deb)
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber

@@ -1,0 +1,258 @@
+import { PDFDocument, PDFName, PDFPage, degrees } from '@cantoo/pdf-lib';
+
+/** pdf-lib cannot embed a page that has no content stream (e.g. a fresh blank page). */
+function ensureContents(doc: PDFDocument, pages: PDFPage[]) {
+  for (const p of pages) {
+    if (!p.node.get(PDFName.of('Contents'))) p.node.set(PDFName.of('Contents'), doc.context.register(doc.context.flateStream('')));
+  }
+}
+import { parsePages, uniqueSorted, PdfToolError, resolvePageSize, pageFrame } from '../util.js';
+import { adoptCopiedFields, edit, load, pruneOrphanFields, save, setPageOrder } from './common.js';
+
+/** Merge several PDFs in order. `pages` optionally selects pages per input ("all" by default). */
+export async function merge(inputs: { bytes: Uint8Array; pages?: string }[]): Promise<Uint8Array> {
+  if (!inputs.length) throw new PdfToolError('Nothing to merge');
+  const out = await PDFDocument.create();
+  for (const input of inputs) {
+    const src = await load(input.bytes);
+    const idx = parsePages(input.pages, src.getPageCount());
+    const copied = await out.copyPages(src, idx);
+    copied.forEach((p) => out.addPage(p));
+  }
+  adoptCopiedFields(out);
+  return save(out);
+}
+
+/** New document containing only the selected pages (in the given order; duplicates allowed). */
+export async function extractPages(bytes: Uint8Array, pages: string): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const idx = parsePages(pages, src.getPageCount());
+  if (!idx.length) throw new PdfToolError('No pages selected');
+  const out = await PDFDocument.create();
+  const copied = await out.copyPages(src, idx);
+  copied.forEach((p) => out.addPage(p));
+  adoptCopiedFields(out);
+  let t: string | undefined;
+  try { t = src.getTitle(); } catch { /* malformed */ }
+  if (t) out.setTitle(t);
+  return save(out);
+}
+
+export type SplitMode =
+  | { mode: 'ranges'; ranges: string[] }
+  | { mode: 'every'; n: number }
+  | { mode: 'single' };
+
+/** Split into several documents. */
+export async function split(bytes: Uint8Array, opts: SplitMode): Promise<{ pages: string; bytes: Uint8Array }[]> {
+  const src = await load(bytes);
+  const count = src.getPageCount();
+  let groups: string[];
+  if (opts.mode === 'ranges') groups = opts.ranges;
+  else {
+    const n = opts.mode === 'single' ? 1 : Math.max(1, Math.floor(opts.n));
+    groups = [];
+    for (let i = 1; i <= count; i += n) groups.push(n === 1 ? `${i}` : `${i}-${Math.min(count, i + n - 1)}`);
+  }
+  const results: { pages: string; bytes: Uint8Array }[] = [];
+  for (const g of groups) results.push({ pages: g, bytes: await extractPages(bytes, g) });
+  return results;
+}
+
+export async function deletePages(bytes: Uint8Array, pages: string): Promise<Uint8Array> {
+  return edit(bytes, (doc) => {
+    const idx = uniqueSorted(parsePages(pages, doc.getPageCount()));
+    if (idx.length >= doc.getPageCount()) throw new PdfToolError('Cannot delete every page of a document');
+    for (const i of idx.reverse()) doc.removePage(i);
+    pruneOrphanFields(doc);
+  });
+}
+
+/** Rotate pages. `angle` must be a multiple of 90. Relative by default (adds to current rotation). */
+export async function rotatePages(bytes: Uint8Array, pages: string, angle: number, absolute = false): Promise<Uint8Array> {
+  if (angle % 90 !== 0) throw new PdfToolError('Rotation must be a multiple of 90 degrees');
+  return edit(bytes, (doc) => {
+    for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
+      const p = doc.getPage(i);
+      const base = absolute ? 0 : p.getRotation().angle;
+      p.setRotation(degrees((((base + angle) % 360) + 360) % 360));
+    }
+  });
+}
+
+/**
+ * Rebuild the page sequence. `order` lists 1-based source pages, e.g. [3,1,2] or "3,1-2".
+ * Pages may repeat (duplication) or be omitted (removal).
+ */
+export async function reorderPages(bytes: Uint8Array, order: string | number[]): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const idx = parsePages(order as any, src.getPageCount());
+  if (!idx.length) throw new PdfToolError('Order is empty');
+  const seen = new Set<number>();
+  const hasDup = idx.some((i) => (seen.has(i) ? true : (seen.add(i), false)));
+  if (!hasDup) {
+    setPageOrder(src, idx);
+    return save(src);
+  }
+  // duplicates need real copies of the page objects
+  const n = src.getPageCount();
+  const copies = await src.copyPages(src, idx);
+  copies.forEach((p) => src.addPage(p));
+  for (let i = n - 1; i >= 0; i--) src.removePage(i);
+  adoptCopiedFields(src);
+  pruneOrphanFields(src);
+  return save(src);
+}
+
+/** Move the selected pages so that they start at 1-based position `to` of the resulting document. */
+export async function movePages(bytes: Uint8Array, pages: string, to: number): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const count = src.getPageCount();
+  const sel = parsePages(pages, count);
+  const selSet = new Set(sel);
+  const rest = Array.from({ length: count }, (_, i) => i).filter((i) => !selSet.has(i));
+  const pos = Math.max(0, Math.min(rest.length, to - 1));
+  const order = [...rest.slice(0, pos), ...sel, ...rest.slice(pos)].map((i) => i + 1);
+  return reorderPages(bytes, order);
+}
+
+export async function duplicatePages(bytes: Uint8Array, pages: string, copies = 1): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const count = src.getPageCount();
+  const sel = new Set(parsePages(pages, count));
+  const order: number[] = [];
+  for (let i = 0; i < count; i++) {
+    order.push(i + 1);
+    if (sel.has(i)) for (let c = 0; c < copies; c++) order.push(i + 1);
+  }
+  return reorderPages(bytes, order);
+}
+
+/** Insert blank page(s). `after` is 1-based (0 = at the beginning). Size defaults to neighbour page size. */
+export async function insertBlankPages(bytes: Uint8Array, after: number, count = 1, size?: string | [number, number]): Promise<Uint8Array> {
+  return edit(bytes, (doc) => {
+    const n = doc.getPageCount();
+    if (after < 0 || after > n) throw new PdfToolError(`"after" must be between 0 and ${n}`);
+    let dims: [number, number];
+    if (size) dims = resolvePageSize(size);
+    else if (n) {
+      const f = pageFrame(doc.getPage(Math.max(0, Math.min(n - 1, after - 1))));
+      dims = [f.width, f.height];
+    } else dims = resolvePageSize('A4');
+    for (let i = 0; i < count; i++) doc.insertPage(after + i, dims);
+  });
+}
+
+/** Insert pages of another PDF at 1-based position `after` (0 = beginning). */
+export async function insertPdf(bytes: Uint8Array, other: Uint8Array, after: number, pages?: string): Promise<Uint8Array> {
+  const doc = await load(bytes);
+  const src = await load(other);
+  const n = doc.getPageCount();
+  if (after < 0 || after > n) throw new PdfToolError(`"after" must be between 0 and ${n}`);
+  const copied = await doc.copyPages(src, parsePages(pages, src.getPageCount()));
+  copied.forEach((p, i) => doc.insertPage(after + i, p));
+  adoptCopiedFields(doc);
+  return save(doc);
+}
+
+/**
+ * Crop pages. Margins are in points measured on the visible page (top/right/bottom/left),
+ * or give an explicit visual rect {x, y, width, height} (top-left origin).
+ */
+export async function cropPages(
+  bytes: Uint8Array,
+  pages: string,
+  crop: { top?: number; right?: number; bottom?: number; left?: number } | { x: number; y: number; width: number; height: number },
+): Promise<Uint8Array> {
+  return edit(bytes, (doc) => {
+    for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
+      const page = doc.getPage(i);
+      const f = pageFrame(page);
+      let r: { x: number; y: number; width: number; height: number };
+      if ('width' in crop) r = crop;
+      else {
+        const { top = 0, right = 0, bottom = 0, left = 0 } = crop;
+        r = { x: left, y: top, width: f.width - left - right, height: f.height - top - bottom };
+      }
+      if (r.width <= 1 || r.height <= 1) throw new PdfToolError('Crop leaves no visible area');
+      const [x1, y1, x2, y2] = f.rectToUser(r.x, r.y, r.width, r.height);
+      page.setCropBox(x1, y1, x2 - x1, y2 - y1);
+    }
+  });
+}
+
+/**
+ * Change page size. mode "fit" scales content proportionally and centres it,
+ * "stretch" fills the new size, "canvas" keeps content at 100% and only changes the paper.
+ * Note: pages are re-drawn, so annotations/links on resized pages are not kept.
+ */
+export async function resizePages(bytes: Uint8Array, pages: string, size: string | [number, number], mode: 'fit' | 'stretch' | 'canvas' = 'fit'): Promise<Uint8Array> {
+  const doc = await load(bytes);
+  const [W, H] = resolvePageSize(size);
+  const idx = uniqueSorted(parsePages(pages, doc.getPageCount()));
+  for (const i of idx) {
+    const old = doc.getPage(i);
+    const f = pageFrame(old);
+    ensureContents(doc, [old]);
+    const cb = old.getCropBox();
+    const embedded = await doc.embedPage(old, { left: cb.x, bottom: cb.y, right: cb.x + cb.width, top: cb.y + cb.height });
+    const page = doc.insertPage(i, [W, H]);
+    doc.removePage(i + 1);
+    let sx = W / f.width;
+    let sy = H / f.height;
+    if (mode === 'fit') sx = sy = Math.min(sx, sy);
+    if (mode === 'canvas') sx = sy = 1;
+    const w = f.width * sx;
+    const h = f.height * sy;
+    const x = (W - w) / 2;
+    const y = (H - h) / 2;
+    // embedPage captures the unrotated crop box; rotate it into the visual orientation
+    const r = f.rotation;
+    const ew = embedded.width * (r % 180 ? sy : sx);
+    const eh = embedded.height * (r % 180 ? sx : sy);
+    const origin =
+      r === 90 ? { x: x, y: y + h } : r === 180 ? { x: x + w, y: y + h } : r === 270 ? { x: x + w, y } : { x, y };
+    page.drawPage(embedded, { x: origin.x, y: origin.y, width: ew, height: eh, rotate: degrees(-r) });
+  }
+  pruneOrphanFields(doc);
+  return save(doc);
+}
+
+/** Put several source pages on each sheet (2-up, 4-up, ...). */
+export async function nUp(bytes: Uint8Array, perSheet: 2 | 4 | 6 | 8 | 9 | 16, size: string | [number, number] = 'A4-landscape', margin = 18): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const out = await PDFDocument.create();
+  const [W, H] = resolvePageSize(size);
+  const grid: Record<number, [number, number]> = { 2: [2, 1], 4: [2, 2], 6: [3, 2], 8: [4, 2], 9: [3, 3], 16: [4, 4] };
+  let [cols, rows] = grid[perSheet] ?? [2, 1];
+  if (H > W && cols > rows) [cols, rows] = [rows, cols];
+  const cw = (W - margin * (cols + 1)) / cols;
+  const ch = (H - margin * (rows + 1)) / rows;
+  ensureContents(src, src.getPages());
+  const all = await out.embedPages(src.getPages());
+  for (let i = 0; i < all.length; i += perSheet) {
+    const sheet = out.addPage([W, H]);
+    for (let k = 0; k < perSheet && i + k < all.length; k++) {
+      const e = all[i + k];
+      const c = k % cols;
+      const r = Math.floor(k / cols);
+      const s = Math.min(cw / e.width, ch / e.height);
+      const w = e.width * s;
+      const h = e.height * s;
+      sheet.drawPage(e, {
+        x: margin + c * (cw + margin) + (cw - w) / 2,
+        y: H - margin - (r + 1) * ch - r * margin + (ch - h) / 2,
+        width: w,
+        height: h,
+      });
+    }
+  }
+  return save(out);
+}
+
+/** Reverse page order. */
+export async function reversePages(bytes: Uint8Array): Promise<Uint8Array> {
+  const src = await load(bytes);
+  const n = src.getPageCount();
+  return reorderPages(bytes, Array.from({ length: n }, (_, i) => n - i));
+}

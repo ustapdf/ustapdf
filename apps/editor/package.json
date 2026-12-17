@@ -1,0 +1,79 @@
+{
+  "name": "@ustapdf/editor",
+  "version": "0.1.0",
+  "description": "UstaPDF editor (web + desktop)",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "assets": "node scripts/copy-assets.mjs",
+    "dev": "npm run assets && vite",
+    "build": "npm run assets && tsc -p . --noEmit && vite build",
+    "preview": "vite preview",
+    "desktop": "npm run build && electron .",
+    "dist:win": "npm run build && node scripts/vendor-verapdf.mjs --platform win32 && electron-builder --win",
+    "dist:mac": "npm run build && node scripts/vendor-verapdf.mjs --platform darwin && electron-builder --mac",
+    "dist:linux": "npm run build && node scripts/vendor-verapdf.mjs --platform linux && electron-builder --linux",
+    "vendor": "node scripts/vendor-verapdf.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "@ustapdf/core": "0.1.0",
+    "pdfjs-dist": "^6.5.0",
+    "tesseract.js": "^7.0.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^8.4.0"
+  },
+  "build": {
+    "appId": "org.ustapdf.editor",
+    "productName": "UstaPDF",
+    "files": [
+      "dist/**",
+      "electron/**"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office"
+    },
+    "directories": {
+      "output": "release"
+    },
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": "vendor",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
+  }
+}

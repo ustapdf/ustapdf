@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+import http from 'node:http';
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { createNodeContext, editorDistDir, terminateOcr } from './host.js';
+import { createMcpServer } from './server.js';
+import { EditorBridge } from './bridge.js';
+import { veraPdfValidator, VERAPDF_VERSION } from './verapdf.js';
+
+/** Open a local http URL in the default browser (only ever our own editor address). */
+function openUrl(url: string) {
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) return;
+  const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  spawn(cmd, args as string[], { detached: true, stdio: 'ignore' }).unref();
+}
+
+const HELP = `UstaPDF MCP server
+
+Usage: ustapdf-mcp [options]
+
+  --stdio            Speak MCP over stdin/stdout (default; for Claude Desktop, Claude Code, Cursor...)
+  --http             Speak MCP over Streamable HTTP at http://127.0.0.1:<port>/mcp
+  --port <n>         Port for HTTP, the live editor bridge and the web editor (default 7801)
+  --no-bridge        Do not start the live editor bridge / web editor
+  --root <dir>       Working folder for relative paths (default: current folder)
+  --sandbox          Refuse file paths outside --root
+  --tools <list>     "all" or categories: document,inspect,pages,content,annotate,forms,security,convert,automation
+  --setup            Install veraPDF (PDF/A + PDF/UA validator) and, if missing, Java now, then exit.
+                     Otherwise this happens automatically the first time a validation is needed.
+
+Environment: USTAPDF_ROOT, USTAPDF_PORT, USTAPDF_SANDBOX=1, USTAPDF_TOOLS,
+             USTAPDF_SOFFICE (LibreOffice), USTAPDF_VERAPDF + USTAPDF_JAVA (own veraPDF),
+             USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download)
+`;
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+const has = (name: string) => process.argv.includes(name);
+const log = (m: string) => process.stderr.write(`[ustapdf] ${m}\n`);
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm',
+  '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.icc': 'application/octet-stream', '.webmanifest': 'application/manifest+json',
+};
+
+async function serveStatic(dir: string, req: http.IncomingMessage, res: http.ServerResponse) {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  let p = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+  if (!p || p.endsWith(path.sep)) p = path.join(p, 'index.html');
+  const full = path.join(dir, p);
+  if (!full.startsWith(dir)) { res.writeHead(403).end(); return; }
+  try {
+    const body = await fsp.readFile(full);
+    res.writeHead(200, { 'content-type': MIME[path.extname(full)] ?? 'application/octet-stream', 'cache-control': 'no-cache' }).end(body);
+  } catch {
+    try {
+      const body = await fsp.readFile(path.join(dir, 'index.html'));
+      res.writeHead(200, { 'content-type': MIME['.html'] }).end(body);
+    } catch { res.writeHead(404).end('not found'); }
+  }
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const s = Buffer.concat(chunks).toString('utf8');
+  return s ? JSON.parse(s) : undefined;
+}
+
+async function main() {
+  if (has('--help') || has('-h')) { process.stdout.write(HELP); return; }
+  if (has('--setup')) {
+    // install veraPDF (and Java if missing) now, instead of on first use
+    const v = veraPdfValidator({ autoInstall: true, log: (m) => process.stdout.write(`${m}\n`) });
+    const rt = await v.ensure();
+    process.stdout.write(`veraPDF ${VERAPDF_VERSION}: ${rt.jar}\nJava: ${rt.java}\n`);
+    return;
+  }
+  const useHttp = has('--http');
+  const port = Number(arg('--port') ?? process.env.USTAPDF_PORT ?? 7801);
+  const root = arg('--root') ?? process.env.USTAPDF_ROOT ?? process.cwd();
+  const toolset = arg('--tools') ?? process.env.USTAPDF_TOOLS;
+  const ctx = await createNodeContext({ root, sandbox: has('--sandbox') || process.env.USTAPDF_SANDBOX === '1' });
+  const editorDir = editorDistDir();
+
+  // One HTTP server hosts: the web editor, the live bridge (/bridge) and, in --http mode, MCP (/mcp).
+  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const httpServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname === '/mcp' && useHttp) {
+      // DNS-rebinding protection: only local hosts
+      const host = (req.headers.host ?? '').split(':')[0];
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) { res.writeHead(403).end('forbidden host'); return; }
+      try {
+        const sid = req.headers['mcp-session-id'] as string | undefined;
+        const body = req.method === 'POST' ? await readBody(req) : undefined;
+        let transport = sid ? sessions.get(sid) : undefined;
+        if (!transport && req.method === 'POST' && isInitializeRequest(body)) {
+          transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: () => randomUUID(),
+            onsessioninitialized: (id) => { sessions.set(id, transport!); },
+          });
+          transport.onclose = () => { if (transport!.sessionId) sessions.delete(transport!.sessionId); };
+          await createMcpServer(ctx, { bridge, toolset, editorUrl: editorDir ? `http://127.0.0.1:${port}/` : undefined, openUrl }).connect(transport);
+        }
+        if (!transport) { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'No valid session' }, id: null })); return; }
+        await transport.handleRequest(req, res, body);
+      } catch (e: any) {
+        log(`http error: ${e?.message ?? e}`);
+        if (!res.headersSent) res.writeHead(500).end();
+      }
+      return;
+    }
+    if (url.pathname === '/health') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, docs: ctx.ws.list().length, editors: bridge?.connected ?? 0 })); return; }
+    if (editorDir) return serveStatic(editorDir, req, res);
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('UstaPDF MCP server is running. Build apps/editor to serve the web editor here.');
+  });
+
+  let bridge: EditorBridge | undefined;
+  if (!has('--no-bridge') || useHttp) {
+    if (!has('--no-bridge')) bridge = new EditorBridge(ctx, httpServer, log);
+    const listening = await new Promise<boolean>((resolve) => {
+      httpServer.once('error', (e: any) => { log(`port ${port} unavailable (${e.code}); live editor bridge disabled`); resolve(false); });
+      httpServer.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (listening) log(`editor: http://127.0.0.1:${port}/${editorDir ? '' : ' (editor not built)'}${useHttp ? ` · MCP: http://127.0.0.1:${port}/mcp` : ''}`);
+    else if (useHttp) process.exit(1);
+    if (!listening) bridge = undefined;
+  }
+
+  if (!useHttp) {
+    const server = createMcpServer(ctx, { bridge, toolset, editorUrl: bridge && editorDir ? `http://127.0.0.1:${port}/` : undefined, openUrl });
+    await server.connect(new StdioServerTransport());
+    log(`ready on stdio · root ${root}`);
+  }
+
+  const shutdown = async () => {
+    bridge?.close();
+    httpServer.close();
+    await terminateOcr().catch(() => {});
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.stdin.on('close', () => { if (!useHttp) shutdown(); });
+}
+
+main().catch((e) => { log(`fatal: ${e?.stack ?? e}`); process.exit(1); });

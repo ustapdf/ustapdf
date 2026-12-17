@@ -1,0 +1,305 @@
+# UstaPDF
+
+**Yapay zekâ uyumlu, açık kaynak PDF editörü ve gelişmiş bir MCP sunucusu.**
+*AI-native, open-source PDF editor with an advanced MCP server. (English summary below.)*
+
+UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
+
+| Parça | Ne işe yarar |
+|---|---|
+| `packages/core` | PDF motoru: 89 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
+| `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
+
+Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İnternete yalnızca şu durumlarda çıkılır:
+
+- **Yapay zekâ asistanı:** editördeki asistanı kullandığınızda, istediğiniz bilgiler Anthropic API'sine gönderilir.
+- **Zaman damgası ve LTV:** belgenin yalnızca özeti (hash) zaman damgası sunucusuna gider. Sertifika iptal bilgisi (OCSP/CRL) sertifikada yazan adreslerden indirilir.
+- **veraPDF kurulumu:** ilk kullanımda bir kez indirilir (aşağıya bakın).
+
+## Özellikler
+
+- **Sayfalar:** birleştirme, bölme, ayıklama, silme, döndürme, sıralama (sürükle-bırak), çoğaltma, boş sayfa ekleme, başka PDF ekleme, kırpma, sayfa boyutu değiştirme, N-up
+- **İçerik:**
+  - Metin ekleme (Türkçe dahil tüm Unicode karakterler; gerekli fontlar gömülür)
+  - Resim ve imza ekleme; imza ekranda çizilebilir
+  - Şekiller ve serbest çizim
+  - Filigran, üst/alt bilgi, Bates numarası, sayfa numarası, damga
+  - Beyazlatma
+  - **Metni yerinde değiştirme:** eski karakterler sayfa içeriğinden gerçekten çıkarılır. Yeni metin aynı yere benzer font, boyut ve renkte yazılır; satırın geri kalanı yeni metnin uzunluğuna göre kayar. Satır sütuna sığmazsa önce kelime aralıkları biraz daraltılır, gerekirse yeni metin hafifçe küçültülür. Metin çıkarıldığında okuma sırası korunur. Form nesnesi (XObject) ya da Type3 font içindeki metin düzenlenemez; bunlar arka plan rengiyle örtülür. `secure` seçeneği sayfayı resme çevirerek eski metni kesin olarak yok eder.
+  - Vektör QR kod
+- **Açıklamalar:** vurgulama, altını çizme, üstünü çizme, yapışkan not, düzenlenebilir metin kutusu, bağlantı; açıklamaları listeleme, silme ve düzleştirme
+- **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
+- **Güvenlik:**
+  - **Gerçek karartma:** altındaki metin ve görüntü yok edilir.
+  - Kişisel veri bulma: e-posta, telefon, TCKN (sağlama kontrollü), IBAN (mod-97), kredi kartı (Luhn), IP adresi, tarih
+  - AES-256 şifreleme ve şifre kaldırma
+  - **Dijital imza (PAdES):** .p12/.pfx sertifikasıyla imzalar (ETSI.CAdES.detached, SHA-256, signing-certificate-v2); eski okuyucular için adbe.pkcs7.detached seçeneği de vardır. İmzalar Acrobat'ta okunur.
+    - Görünür imza kutusu eklenebilir: ad, tarih, gerekçe, el yazısı imza resmi.
+    - İkinci imza artımlı güncelleme olarak eklenir; ilk imza geçerli kalır.
+  - **Zaman damgası (RFC 3161):** imzaya güvenilir zaman damgası eklenir (PAdES B-T). `timestamp_pdf` ile sertifikasız belge zaman damgası da eklenebilir. Varsayılan sunucu DigiCert'tir; `tsaUrl` ile başka bir sunucu seçilebilir.
+  - **Uzun süreli doğrulama (LTV, PAdES B-LT/B-LTA):** `add_ltv` sertifika zincirini ve iptal bilgisini (OCSP/CRL) belgenin DSS bölümüne gömer (VRI dahil). İsteğe bağlı olarak arkasından belge zaman damgası ekler.
+  - **İmza doğrulama:**
+    - İmzalayan, sertifika ve imza zamanı
+    - Zaman damgasının geçerliliği ve hangi sunucudan geldiği
+    - LTV verisinin bulunup bulunmadığı
+    - Sonraki revizyonlar: yalnızca doğrulama verisi mi eklenmiş, yoksa içerik mi değişmiş?
+  - Test ve kurum içi kullanım için kendinden imzalı sertifika oluşturma
+  - Temizleme: meta veri, JavaScript ve gömülü dosyalar
+- **Dönüştürme:**
+  - Metin veya Markdown'dan PDF (başlık, liste, alıntı ve tablo), resimlerden PDF
+  - Sayfaları resim olarak ya da metin olarak dışa aktarma
+  - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
+  - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
+  - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
+    - metin, stiller, listeler, tablolar ve resimler
+    - **grafikler:** sütun, çubuk (yığılmış, %100), çizgi, alan, pasta, halka, dağılım
+    - **üst ve alt bilgi:** Word'de ilk sayfa ve çift sayfalar için ayrı üst bilgi, `PAGE`/`NUMPAGES` alanları; Excel'de `&P`, `&N`, `&A`, `&D` kodları
+    - **dipnotlar:** her dipnot kendi sayfasının altına yazılır; son notlar belgenin sonuna eklenir
+  - **PDF'ten Office:** Word (.docx; başlıklar, paragraflar, listeler, tablolar), Excel (.xlsx; her tablo ayrı sayfa), Markdown, HTML
+  - Tablo çıkarma (JSON, CSV, XLSX, Markdown)
+  - Gömülü resimleri özgün çözünürlükte çıkarma (JPEG olduğu gibi, diğerleri saydamlıkla PNG)
+  - **PDF/A (arşiv):** 2b, 2u, 3b, 3u. Gömülü olmayan fontların yerine serbestçe dağıtılabilen eşdeğerleri gömülür; JavaScript ve yasak eylemler kaldırılır; sRGB çıktı profili, XMP meta verisi ve dosya kimliği eklenir.
+- **Belge:** meta veri, yer imleri (okuma ve yazma), gömülü dosyalar
+- **Denetim:**
+  - İki belgeyi metin olarak ve **görsel olarak** (piksel farkı, değişen bölgeler, fark görüntüsü) karşılaştırma
+  - **PDF/A ve PDF/UA doğrulaması veraPDF ile yapılır.** veraPDF, PDF Association'ın referans doğrulayıcısıdır ve varsayılan olarak UstaPDF'e dahildir. Masaüstü uygulamasının içinde gelir; MCP sunucusu ise ilk kullanımda indirir.
+  - Erişilebilirlik denetimi: etiketler, dil, başlık, alternatif metin, form açıklamaları, sekme sırası, taranmış sayfalar. Otomatik düzeltilebilen sorunlar düzeltilir.
+  - **Otomatik etiketleme (`auto_tag`):** etiketsiz PDF'lere yapı ağacı kurulur. Başlıklar, paragraflar, listeler, tablolar (başlık satırı TH olarak), resimler, bağlantılar ve form alanları etiketlenir. Sayfa numaraları ve süslemeler yapay öğe (artifact) olarak işaretlenir. Dil, başlık ve sekme sırası ayarlanır, eksik fontlar gömülür ve PDF/UA-1 bildirilir. Sayfaların görünümü hiç değişmez. Resimlerin alternatif metni `set_alt_text` ile yazılır.
+- **3B:** STL, OBJ, glTF/GLB, PLY ve U3D modelleri sayfaya **PDF'in kendi 3B biçimiyle (U3D)** gömülür.
+  - UstaPDF editöründe döndürülebilir bir 3B görünüm olarak açılır.
+  - Adobe Acrobat/Reader'da da etkileşimli 3B olarak açılır.
+  - Belgedeki modeller listelenebilir ve dışa aktarılabilir.
+  - Ayrıntılar için aşağıdaki [3B ve Acrobat](#3b-ve-acrobat) bölümüne bakın.
+- **Otomasyon:** `run_pipeline` birden çok adımı tek seferde uygular. Bir adım başarısız olursa hiçbir değişiklik kalmaz; başarılı olursa tamamı tek adımda geri alınabilir.
+
+## Kurulum
+
+Node.js 20 veya üstü gerekir.
+
+### MCP sunucusu (npm ile, derleme gerekmez)
+
+**Claude Desktop:** `%APPDATA%\Claude\claude_desktop_config.json` dosyasına (macOS'ta `~/Library/Application Support/Claude/claude_desktop_config.json`) şunu ekleyin, sonra Claude Desktop'ı yeniden başlatın:
+
+```json
+{
+  "mcpServers": {
+    "ustapdf": {
+      "command": "npx",
+      "args": ["-y", "@ustapdf/mcp"]
+    }
+  }
+}
+```
+
+**Claude Code:**
+
+```powershell
+claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp
+```
+
+Cursor, VS Code, Windsurf gibi diğer MCP istemcilerinde de komut aynıdır: `npx -y @ustapdf/mcp`. Windows'ta bazı istemciler `npx`'i doğrudan başlatamaz; o zaman komutu `cmd`, argümanları `["/c", "npx", "-y", "@ustapdf/mcp"]` yapın.
+
+Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışır; Claude'un yaptığı değişiklikleri orada canlı görürsünüz.
+
+### Masaüstü editör
+
+[Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından işletim sisteminize uygun kurulum dosyasını indirin.
+
+### Kaynaktan derleme
+
+```powershell
+git clone https://github.com/ustapdf/ustapdf.git
+cd ustapdf
+npm install
+npm run build
+```
+
+> npm, paketlerin kurulum betiklerini onaysız çalıştırmayabilir. Masaüstü uygulaması için Electron'un kendi dosyasını indirmesi gerekir: `npm approve-scripts electron` komutunu çalıştırın (veya npm'in gösterdiği onay adımını izleyin), sonra `npm install`'ı tekrarlayın.
+
+Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y @ustapdf/mcp` yerine `node <klasör>/packages/mcp/dist/cli.js` yazın.
+
+### Yeni sürüm yayımlama (geliştiriciler için)
+
+1. `packages/core`, `packages/mcp` ve `apps/editor` içindeki `version` alanlarını ve `server.json` dosyasını aynı sürüme getirin (`@ustapdf/mcp`'nin `@ustapdf/core` bağımlılığı da).
+2. `git tag v0.2.0 && git push --tags` komutlarını çalıştırın.
+3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
+
+Bunun için depo ayarlarında `NPM_TOKEN` gizli değişkeni (npm'de oluşturulan "Automation" türü erişim anahtarı) tanımlı olmalıdır.
+
+## MCP sunucusu
+
+### HTTP olarak çalıştırma (Streamable HTTP)
+
+```powershell
+npm run mcp -- --http --port 7801
+```
+
+MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` olur.
+
+### Seçenekler
+
+| Seçenek | Ortam değişkeni | Açıklama |
+|---|---|---|
+| `--root <klasör>` | `USTAPDF_ROOT` | Göreli yolların çözüldüğü çalışma klasörü |
+| `--sandbox` | `USTAPDF_SANDBOX=1` | Dosya erişimini yalnızca `--root` ile sınırlar |
+| `--port <n>` | `USTAPDF_PORT` | Editör ve köprü portu (varsayılan 7801) |
+| `--no-bridge` | | Canlı editör köprüsünü kapatır |
+| `--tools <kategoriler>` | `USTAPDF_TOOLS` | Yalnızca bazı araç gruplarını yükler, örn. `pages,content,annotate` |
+| | `USTAPDF_SOFFICE` | LibreOffice'in `soffice` yolu (standart konumlarda kendiliğinden bulunur) |
+| `--setup` | | veraPDF'i ve gerekirse Java'yı hemen kurar, sonra çıkar |
+| | `USTAPDF_VERAPDF`, `USTAPDF_JAVA` | Kendi veraPDF `cli.jar` dosyanız ve `java` yolu |
+| | `USTAPDF_CACHE` | Otomatik kurulum klasörü (varsayılan `~/.ustapdf`) |
+| | `USTAPDF_OFFLINE=1` | Hiçbir şey indirmez; veraPDF yoksa yerleşik denetim kullanılır |
+
+### veraPDF
+
+PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java programıdır, bu yüzden yanında Java çalışma ortamı da gerekir. UstaPDF ikisini de kendisi hazırlar:
+
+- **Masaüstü uygulaması:** veraPDF ve bir Java çalışma ortamı kurulum paketinin içinde gelir. `dist:*` komutları bunları `scripts/vendor-verapdf.mjs` ile pakete koyar.
+- **MCP sunucusu:** veraPDF ilk kullanımda `~/.ustapdf` klasörüne indirilir. Sürüm sabittir ve SHA-256 ile doğrulanır; kaynak Maven Central'dır. Bilgisayarda Java 17 veya üstü yoksa Eclipse Temurin JRE de Adoptium'dan indirilir. Kurulumu önceden yapmak için `node packages/mcp/dist/cli.js --setup` komutunu çalıştırın.
+- **veraPDF kullanılamazsa** (çevrimdışıysanız ya da kurulum başarısız olduysa) yerleşik PDF/A denetimi devreye girer. Yerleşik denetim yalnızca en sık karşılaşılan kuralları kontrol eder.
+
+### Neler sunar
+
+- **92 araç** (89 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **Kaynaklar:**
+  - `ustapdf://documents`: açık belgelerin listesi
+  - `ustapdf://doc/{id}/info`: belge bilgisi
+  - `…/text/{page}`: sayfa metni
+  - `…/page/{page}.png`: sayfa görüntüsü
+  - `…/file.pdf`: PDF dosyasının kendisi
+- **Hazır komutlar (prompts):**
+  - `summarize`: belgeyi özetler
+  - `fill_form`: formu doldurur
+  - `redact_personal_data`: kişisel verileri karartır
+  - `prepare_for_sharing`: belgeyi paylaşıma hazırlar
+  - `make_searchable`: taranmış sayfaları aranabilir yapar
+  - `review_contract`: sözleşmeyi inceler
+  - `build_bookmarks`: yer imi oluşturur
+- **Canlı editör köprüsü.** Editör açıkken Claude'un yaptığı her değişiklik editörde anında görünür. Sizin editörde yaptıklarınız da Claude'a yansır. `editor_status` aracı, ekranda hangi sayfanın açık olduğunu ve hangi metnin seçili olduğunu bildirir; bu sayede "bu sayfa" ve "seçili metin" gibi ifadeler anlaşılır. `show_in_editor` aracı sizi ilgili yere götürür, `open_editor` aracı editörü açar. Köprü yalnızca 127.0.0.1 üzerinde dinler ve başka web sitelerinden gelen bağlantıları reddeder.
+
+## Editör
+
+```powershell
+npm run dev                          # geliştirme sunucusu
+npm run desktop -w @ustapdf/editor   # masaüstü uygulaması
+npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşınabilir sürüm
+```
+
+`dist:mac` ve `dist:linux` komutları macOS (dmg) ve Linux (AppImage, deb) paketlerini üretir.
+
+- **Arayüz:** sol tarafta sayfa küçük resimleri (çoklu seçim, sürükle-bırak ile sıralama, döndürme, silme, çoğaltma); ortada sayfa görünümü (seçilebilir metin katmanıyla); araç çubuğunda 19 araç; sağda dört sekme: AI Asistan, Araçlar (her işlem için otomatik oluşturulan form), Belge, Form.
+- **Kısayollar:**
+
+  | Kısayol | İşlev |
+  |---|---|
+  | Ctrl+O | Aç |
+  | Ctrl+S / Ctrl+Shift+S | Kaydet / Farklı kaydet |
+  | Ctrl+Z / Ctrl+Y | Geri al / Yinele |
+  | Ctrl+F | Ara |
+  | Ctrl+tekerlek | Yakınlaştır |
+  | Delete | Seçili sayfaları sil |
+  | Esc | Seçim aracına dön |
+
+- **Kaydetme:** masaüstü uygulamasında dosya kendi yerine yazılır. Tarayıcıda MCP köprüsü bağlıysa dosya sunucu üzerinden asıl yerine kaydedilir; bağlı değilse indirilir.
+
+### Yapay zekâ asistanı
+
+Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü olarak da inceleyebilir. Kendi Anthropic API anahtarınızla çalışır. Anahtar yalnızca bu tarayıcıda (localStorage) saklanır ve istekler doğrudan `api.anthropic.com` adresine gider.
+
+- **Modeller:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
+- **Yedek model (fallback) açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.
+
+## 3B ve Acrobat
+
+`add_3d_model` bir modeli varsayılan olarak **PDF'in standart 3B açıklaması** olarak gömer (ISO 32000 `/3D`, ECMA-363 U3D):
+
+1. **Model U3D'ye çevrilir.** UstaPDF'in kendi U3D yazıcısı kullanılır. Parçalar, renkler, normaller ve dönüşümler korunur.
+   - Bu yazıcı, Intel'in referans kodlayıcısıyla bayt bayt aynı temel ağ bloklarını üretir.
+2. **Görünüm hazırlanır:**
+   - Başlangıç kamerası (`/3DV`) ve ışık düzeni ayarlanır.
+   - Sayfa açıldığında etkinleştirme (`/3DA`) ayarlanır.
+   - Bir **kapak resmi** konur. Kapak, UstaPDF'in yazılım çizicisiyle hazırlanır; 3B görünümdeki 📷 düğmesiyle istediğiniz açıdan yenilenebilir.
+3. **Özgün dosya da saklanır.** Özgün model (STL, OBJ, glTF…) açıklamanın içinde ve belgenin ekler listesinde durur, böylece kayıpsız geri alınabilir.
+
+Sonuç:
+
+- **UstaPDF editörü** modeli döndürülebilir, yakınlaştırılabilir ve tel kafes olarak gösterilebilir bir 3B görünüm olarak açar.
+- **Adobe Acrobat/Reader** modeli etkileşimli 3B olarak açar. Acrobat'ın güncel sürümlerinde 3B oynatma varsayılan olarak kapalıdır; *Tercihler → 3B ve Multimedya* bölümünden açılması gerekir. 3B desteklemeyen okuyucular kapak resmini gösterir.
+- **`mode: "attachment"`** ile eski davranış seçilebilir: model ek olarak gömülür ve kapak resmiyle gösterilir.
+- **Başka araçlarla oluşturulmuş PDF 3B içeriği** de okunur:
+  - U3D içerik listelenir, editörde gösterilir, U3D olarak ya da özgün haliyle dışa aktarılır.
+  - PRC içerik bulunur ve dışa aktarılır, ancak görüntülenemez (aşağıya bakın).
+
+## Sınırlar
+
+Bunlar bilinçli olarak yapılmadı ya da henüz yapılmadı:
+
+- **İmza güveni:** sertifika zinciri, güvenilir kök listelerine (AATL, AB güvenilir listeleri) karşı denetlenmez. Doğrulama yalnızca imzanın bütünlüğünü, zaman damgasını ve LTV verisinin varlığını raporlar. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
+- **PDF/A dönüştürme:** gömülemeyen CID fontları kullanan sayfalar resme çevrilir.
+- **Otomatik etiketleme** sezgisel çalışır. Okuma sırası ve tablo yapısı sayfa düzeninden çıkarılır. Karmaşık sayfa düzenlerinde sonucu bir insanın gözden geçirmesi önerilir. Resimlere yer tutucu alternatif metin konur ve gerçek açıklamanın `set_alt_text` ile yazılması gerekir. Belgenin kendi fontlarından kaynaklanan PDF/UA hataları düzeltilmez; örneğin sembolik TrueType fontta `/Encoding` bulunması.
+- **Metni değiştirme** satır içinde çalışır; paragrafı yeniden sarmaz. Dolu bir satıra çok daha uzun bir metin yazılırsa sonuç notunda uyarı verilir. Bu durumda `redact` ve `add_text` ile paragraf yeniden yazılabilir.
+- **Yerleşik Office dönüştürücü** SmartArt, metin kutuları, çok sütunlu bölümler ve bölüm bazında farklı üst bilgiler çizmez. Birebir düzen için LibreOffice kullanılır.
+- **3B:**
+  - U3D'nin aşamalı (progressive) ağ blokları okunmaz; yalnızca temel ağ okunur. Acrobat'ın ürettiği dosyaların çoğu yalnızca temel ağ içerir.
+  - PRC biçimi ne okunur ne yazılır; PRC içerik yalnızca bulunur ve olduğu gibi dışa aktarılır.
+  - Animasyonlar ve JavaScript ile yönetilen 3B sahneler desteklenmez.
+
+## Testler
+
+```powershell
+npm run build
+npm test
+```
+
+Testler her aracı uçtan uca çalıştırır ve sonuçları doğrular. Çıktılar geçici klasörde `ustapdf-test` altına yazılır (`USTAPDF_TEST_OUT` ile değiştirilebilir). OCR testini de çalıştırmak için `USTAPDF_TEST_OCR=1` ortam değişkenini ayarlayın.
+
+## Lisans
+
+UstaPDF **MIT** lisansı ile dağıtılır: ücretsiz kullanabilir, değiştirebilir ve dağıtabilirsiniz (ticari kullanım dahil). Kullanılan kütüphanelerin hepsi bu kullanıma izin verir:
+
+| Kütüphane | Lisans |
+|---|---|
+| @cantoo/pdf-lib, @cantoo/fontkit | MIT |
+| pdf.js (pdfjs-dist) | Apache-2.0 |
+| three.js | MIT |
+| tesseract.js | Apache-2.0 |
+| Noto Sans fontları | SIL Open Font License 1.1 |
+| @napi-rs/canvas | MIT |
+| @modelcontextprotocol/sdk | MIT |
+| @anthropic-ai/sdk | MIT |
+| zod, ws | MIT |
+| fflate, fast-xml-parser, qrcode | MIT |
+| node-forge | BSD-3-Clause (BSD-3-Clause OR GPL-2.0 çift lisansından BSD seçilir) |
+| veraPDF (ayrı program olarak çalışır) | MPL-2.0 (MPL-2.0 OR GPL-3.0+ çift lisansından MPL seçilir) |
+| Eclipse Temurin JRE (yalnızca Java yoksa) | GPL-2.0 + Classpath Exception |
+| Liberation Sans fontları (pdf.js içinde) | GPL-2.0 + font istisnası: belgelere gömülmesi belgeyi GPL kapsamına sokmaz |
+| Foxit fontları (pdf.js içinde) | BSD-3-Clause (PDFium) |
+| Electron | MIT |
+
+Uygulamayı dağıtırken bu kütüphanelerin lisans metinlerini de eklemeniz gerekir. Node kütüphanelerinin lisanslarını electron-builder paketin içine kendisi koyar. veraPDF ve Temurin `vendor/` klasöründe gelir. Lisans bilgileri `vendor/LICENSES.txt` dosyasında, Temurin'in yasal metinleri ise `vendor/jre/legal/` klasöründedir. Bu ikisi değiştirilmeden, ayrı programlar olarak dağıtılır; bu yüzden UstaPDF'in MIT lisansını etkilemezler.
+
+---
+
+## English summary
+
+UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server. Claude, or any other MCP client, can use it to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag and compare PDFs, and to embed 3D models, using 92 tools.
+
+- **Live bridge:** while the editor is open, the AI's edits appear in it immediately, and the editor reports what the user is looking at and what they have selected.
+- **Built-in assistant:** the editor includes its own Claude assistant. It uses the user's own API key, defaults to Claude Opus 5.5, and has server-side refusal fallback enabled.
+- **Setup:** add `npx -y @ustapdf/mcp` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
+- **Beyond editing:**
+  - Office ↔ PDF conversion: LibreOffice when installed, otherwise a built-in converter that draws charts, headers/footers with page fields, and footnotes.
+  - Table extraction and visual diff.
+  - In-place text replacement: the old glyphs are removed and the rest of the line reflows.
+  - PAdES signatures with RFC 3161 time-stamps and long-term validation (DSS, OCSP/CRL, document time-stamps).
+  - PDF/A conversion, with PDF/A and PDF/UA validation by the bundled veraPDF.
+  - Automatic tagging of untagged PDFs, plus accessibility checks.
+  - Embedded image extraction and QR codes.
+- **3D:** models (STL, OBJ, glTF/GLB, PLY, U3D) are written as native PDF 3D annotations (U3D) with a view, lighting and poster. They are interactive in UstaPDF and in Adobe Acrobat/Reader.
+- **Limits:**
+  - Signer certificates are not checked against trust lists.
+  - Text replacement does not re-wrap paragraphs.
+  - PRC is detected but neither rendered nor written.
+  - U3D progressive mesh updates are not decoded.

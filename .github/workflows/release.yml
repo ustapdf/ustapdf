@@ -4,7 +4,7 @@ name: Release
 # apps/editor/package.json and server.json must already match the tag.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "!v*-*"] # v1.2.3 only; test tags such as v1.2.3-beta.1 are published by hand
 
 permissions:
   contents: read

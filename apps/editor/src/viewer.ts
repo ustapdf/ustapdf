@@ -220,6 +220,11 @@ function readSelection() {
   app.selection = { page, text: sel.toString().slice(0, 4000), rects };
   app.viewChanged();
   if (['highlight', 'underline', 'strike'].includes(app.tool) && rects.length) void markSelection();
+  if (app.tool === 'edittext' && rects.length && !pageEl.querySelector('.edit-text')) {
+    const v = views[page - 1];
+    const lines = textLines(range, pageEl);
+    if (v && lines.length) { sel.removeAllRanges(); editLines(v, lines); }
+  }
 }
 
 /** Client rects of a range in page points, merged per line. */
@@ -274,6 +279,7 @@ export function updateOverlays() {
 function attachOverlay(v: PageView) {
   const ov = h('div', { class: 'overlay' }) as HTMLDivElement;
   v.el.append(ov);
+  v.el.addEventListener('click', (e) => onEditClick(e, v));
   ov.addEventListener('pointerdown', (e) => onPointerDown(e, v, ov));
   // apply passive/active state
   queueMicrotask(updateOverlays);
@@ -446,6 +452,177 @@ function inlineText(v: PageView, x: number, y: number) {
     e.stopPropagation();
   });
   ta.addEventListener('blur', () => void commit());
+}
+
+/* ------------------------------------------------------------------ edit existing text (edit mode only) */
+
+interface TextLine { text: string; rect: Rect }
+
+/** The selected text of a page's text layer, one entry per visual line (page points). */
+function textLines(range: Range, pageEl: HTMLElement): TextLine[] {
+  const layer = pageEl.querySelector('.textLayer');
+  if (!layer) return [];
+  const box = pageEl.getBoundingClientRect();
+  const pieces: { text: string; x: number; y: number; w: number; h: number }[] = [];
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    if (!range.intersectsNode(n)) continue;
+    const s = n === range.startContainer ? range.startOffset : 0;
+    const e = n === range.endContainer ? range.endOffset : n.length;
+    if (e <= s) continue;
+    const sub = document.createRange();
+    sub.setStart(n, s);
+    sub.setEnd(n, e);
+    const r = sub.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) continue;
+    pieces.push({ text: n.data.slice(s, e), x: (r.left - box.left) / app.zoom, y: (r.top - box.top) / app.zoom, w: r.width / app.zoom, h: r.height / app.zoom });
+  }
+  pieces.sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2));
+  const rows: (typeof pieces)[] = [];
+  for (const p of pieces) {
+    const row = rows.find((r) => Math.abs(r[0].y + r[0].h / 2 - (p.y + p.h / 2)) < Math.min(r[0].h, p.h) * 0.5);
+    if (row) row.push(p); else rows.push([p]);
+  }
+  return rows.map((row) => {
+    row.sort((a, b) => a.x - b.x);
+    let text = '', end = -Infinity;
+    for (const p of row) {
+      if (text && p.x - end > p.h * 0.2 && !/\s$/.test(text) && !/^\s/.test(p.text)) text += ' ';
+      text += p.text;
+      end = Math.max(end, p.x + p.w);
+    }
+    const x = Math.min(...row.map((p) => p.x)), y = Math.min(...row.map((p) => p.y));
+    const rect = { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...row.map((p) => p.y + p.h)) - y) };
+    return { text: text.replace(/\s+/g, ' ').trim(), rect };
+  }).filter((l) => l.text).sort((a, b) => a.rect.y - b.rect.y);
+}
+
+/** Edit mode, plain click: edit the line (one column of it) under the pointer. */
+function onEditClick(e: MouseEvent, v: PageView) {
+  if (app.tool !== 'edittext' || e.button !== 0 || (e.target as HTMLElement).closest('.edit-text')) return;
+  const sel = document.getSelection();
+  if (sel && !sel.isCollapsed) return; // a drag selection: handled by readSelection
+  const layer = v.el.querySelector('.textLayer');
+  if (!layer) return;
+  const all = document.createRange();
+  all.selectNodeContents(layer);
+  const [x, y] = pt(e, v);
+  // every piece of text on the page as its own "line" of words, then the row under the pointer
+  const words = textLines(all, v.el); // rows of the whole page
+  const row = words.find((l) => y >= l.rect.y - 1 && y <= l.rect.y + l.rect.height + 1);
+  if (!row) return;
+  // a row may cross columns: keep only the segment under the pointer (split at wide gaps)
+  const segs = rowSegments(layer, v, row.rect);
+  const seg = segs.find((s) => x >= s.rect.x - 2 && x <= s.rect.x + s.rect.width + 2);
+  if (seg?.text) editLines(v, [seg]);
+}
+
+/** Split one visual row of the text layer into segments separated by column-sized gaps. */
+function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
+  const box = v.el.getBoundingClientRect();
+  const pieces: { text: string; x: number; y: number; w: number; h: number }[] = [];
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    const sub = document.createRange();
+    sub.selectNodeContents(n);
+    const r = sub.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) continue;
+    const p = { text: n.data, x: (r.left - box.left) / app.zoom, y: (r.top - box.top) / app.zoom, w: r.width / app.zoom, h: r.height / app.zoom };
+    const cy = p.y + p.h / 2;
+    if (cy >= row.y && cy <= row.y + row.height) pieces.push(p);
+  }
+  pieces.sort((a, b) => a.x - b.x);
+  const segs: TextLine[] = [];
+  let cur: typeof pieces = [];
+  const flush = () => {
+    if (!cur.length) return;
+    let text = '', end = -Infinity;
+    for (const p of cur) {
+      if (text && p.x - end > p.h * 0.2 && !/\s$/.test(text) && !/^\s/.test(p.text)) text += ' ';
+      text += p.text;
+      end = Math.max(end, p.x + p.w);
+    }
+    const x = cur[0].x, y = Math.min(...cur.map((p) => p.y));
+    segs.push({ text: text.replace(/\s+/g, ' ').trim(), rect: { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...cur.map((p) => p.y + p.h)) - y) } });
+    cur = [];
+  };
+  let end = -Infinity;
+  for (const p of pieces) {
+    if (cur.length && p.x - end > Math.max(p.h, 6) * 1.5) flush();
+    cur.push(p);
+    end = Math.max(end, p.x + p.w);
+  }
+  flush();
+  return segs;
+}
+
+/** An in-place editor over the given lines; Enter applies the changed lines with replace_text, Esc cancels. */
+function editLines(v: PageView, lines: TextLine[]) {
+  v.el.querySelector('.edit-text')?.remove();
+  const x = Math.min(...lines.map((l) => l.rect.x)), y = Math.min(...lines.map((l) => l.rect.y));
+  const x2 = Math.max(...lines.map((l) => l.rect.x + l.rect.width)), y2 = Math.max(...lines.map((l) => l.rect.y + l.rect.height));
+  const lh = (y2 - y) / lines.length;
+  const fs = Math.max(6, Math.min(...lines.map((l) => l.rect.height)) * 0.82);
+  const ta = h('textarea', {
+    class: 'inline-text edit-text', spellcheck: false,
+    style: { left: `${(x - 2) * app.zoom}px`, top: `${(y - 2) * app.zoom}px`, width: `${(x2 - x + 24) * app.zoom}px`, height: `${(y2 - y + 4) * app.zoom}px`, fontSize: `${fs * app.zoom}px`, lineHeight: `${lh * app.zoom}px` },
+  }) as HTMLTextAreaElement;
+  ta.value = lines.map((l) => l.text).join('\n');
+  v.el.append(ta);
+  setTimeout(() => { ta.focus(); ta.select(); });
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight, (y2 - y + 4) * app.zoom)}px`; ta.style.width = `${Math.max(ta.scrollWidth + 4, (x2 - x + 24) * app.zoom)}px`; };
+  ta.addEventListener('input', grow);
+  let done = false;
+  const close = () => { done = true; ta.remove(); };
+  const commit = async () => {
+    if (done) return;
+    const next = ta.value.split('\n').map((s) => s.replace(/\s+/g, ' ').trim());
+    close();
+    // as many new lines as old ones: extra lines join the last one, missing ones empty theirs
+    if (next.length > lines.length) next.splice(lines.length - 1, next.length, next.slice(lines.length - 1).filter(Boolean).join(' '));
+    const steps = lines.flatMap((l, i) => {
+      const nw = next[i] ?? '';
+      if (nw === l.text) return [];
+      const { find, replace } = changedPart(l.text, nw);
+      const pad = Math.max(2, l.rect.height * 0.3);
+      return [{ tool: 'replace_text', args: { find, replace, pages: String(v.n), limit: 1, area: { x: l.rect.x - pad, y: l.rect.y - pad, width: l.rect.width + pad * 2, height: l.rect.height + pad * 2 } } }];
+    });
+    if (!steps.length) return;
+    if (steps.length === 1) await run(steps[0].tool, steps[0].args, { quiet: true });
+    else await run('run_pipeline', { steps }, { quiet: true });
+  };
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void commit(); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    e.stopPropagation();
+  });
+  ta.addEventListener('blur', () => void commit());
+}
+
+/** The smallest whole-word part of a line that changed, so the rest of the line is left untouched. */
+function changedPart(old: string, nw: string): { find: string; replace: string } {
+  const whole = { find: old, replace: nw };
+  let p = 0;
+  while (p < old.length && p < nw.length && old[p] === nw[p]) p++;
+  let s = 0;
+  while (s < old.length - p && s < nw.length - p && old[old.length - 1 - s] === nw[nw.length - 1 - s]) s++;
+  let a = p;
+  while (a > 0 && !/\s/.test(old[a - 1])) a--;
+  let b = old.length - s;
+  while (b < old.length && !/\s/.test(old[b])) b++;
+  // keep the cut on whole words in the new text too
+  let nb = nw.length - (old.length - b);
+  if (nb < a) return whole;
+  let find = old.slice(a, b), replace = nw.slice(a, nb);
+  const lead = /^\s*/.exec(find)![0], trail = /\s*$/.exec(find)![0];
+  if (!replace.startsWith(lead) || !replace.endsWith(trail)) return whole;
+  find = find.trim();
+  replace = replace.slice(lead.length, replace.length - trail.length);
+  if (!find) return whole;
+  // a short part that repeats on the line could hit the wrong copy
+  const fold = (t: string) => t.toLocaleLowerCase('tr');
+  if (fold(old).split(fold(find)).length > 2) return whole;
+  return { find, replace };
 }
 
 /** Drop points closer than 0.8 pt to keep ink paths small. */

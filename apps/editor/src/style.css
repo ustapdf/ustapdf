@@ -69,6 +69,9 @@ textarea { resize: vertical; }
 .page .hl.flash { animation: flash 1.6s ease-out 2; }
 @keyframes flash { 0% { background: rgba(30, 99, 214, .45); } 100% { background: rgba(30, 99, 214, 0); } }
 .page .rubber { position: absolute; border: 1.5px dashed var(--accent); background: rgba(30, 99, 214, .08); pointer-events: none; }
+body.mode-edittext .page .textLayer { cursor: text; }
+body.mode-edittext .page .textLayer span:hover { outline: 1px dashed var(--accent); outline-offset: 1px; }
+.page .inline-text.edit-text { resize: none; min-width: 60px; white-space: pre; overflow: hidden; box-shadow: 0 0 0 3px rgba(30, 99, 214, .15); }
 .page .inline-text { position: absolute; z-index: 5; min-width: 120px; background: rgba(255, 255, 255, .9); border: 1px dashed var(--accent); outline: none; padding: 0; line-height: 1.2; resize: both; overflow: hidden; font-family: "Noto Sans", sans-serif; }
 .page .model3d { position: absolute; z-index: 4; border: 1px solid var(--accent); background: #f4f6fa; }
 .page .model3d .bar { position: absolute; top: 4px; right: 4px; display: flex; gap: 4px; z-index: 2; }

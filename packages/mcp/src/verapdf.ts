@@ -211,7 +211,7 @@ export interface VeraPdfOptions {
 
 export function veraPdfValidator(o: VeraPdfOptions = {}): PdfValidator & { locate(): Promise<Runtime | undefined>; ensure(): Promise<Runtime> } {
   const log = o.log ?? ((m: string) => process.stderr.write(`[ustapdf] ${m}\n`));
-  const autoInstall = o.autoInstall ?? process.env.USTAPDF_OFFLINE !== '1';
+  const autoInstall = o.autoInstall ?? !/^(1|true)$/i.test(process.env.USTAPDF_OFFLINE ?? '');
   let found: Runtime | undefined;
   let installing: Promise<Runtime> | undefined;
 

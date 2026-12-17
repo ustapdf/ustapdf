@@ -123,11 +123,21 @@ export interface ReplaceOptions {
   fit?: 'reflow' | 'shrink' | 'overflow';
   /** really remove the old text first (rasterises the affected pages) */
   secure?: boolean;
+  /** only matches whose first line overlaps this area (page points, top-left origin); the closest to its left edge first */
+  area?: Rect;
 }
 
 export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; note: string }> {
   const e = needPixels(engine);
-  const hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: Math.min(o.limit ?? 500, 500) });
+  let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? 500 : Math.min(o.limit ?? 500, 500) });
+  if (o.area) {
+    const a = o.area;
+    const overlap = (r: Rect) => r.x < a.x + a.width && r.x + r.width > a.x && r.y < a.y + a.height && r.y + r.height > a.y;
+    hits = hits.filter((h) => h.rects.length && overlap(h.rects[0]))
+      .sort((p, q) => Math.abs(p.rects[0].y - a.y) - Math.abs(q.rects[0].y - a.y) || Math.abs(p.rects[0].x - a.x) - Math.abs(q.rects[0].x - a.x))
+      .slice(0, Math.min(o.limit ?? 500, 500));
+    if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`);
+  }
   if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`);
   const re = o.regex ? new RegExp(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
   // collect drawing jobs from the original rendering

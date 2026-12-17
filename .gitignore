@@ -16,3 +16,4 @@ packages/mcp/editor/
 *.p12
 *.pfx
 .claude/settings.local.json
+packaging/mcpb/out/

@@ -15,13 +15,15 @@
     "dev": "npm run dev -w @ustapdf/editor",
     "mcp": "node packages/mcp/dist/cli.js",
     "test": "npm run test -w @ustapdf/mcp",
-    "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor"
+    "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor",
+    "mcpb": "node packaging/mcpb/build.mjs"
   },
   "devDependencies": {
-    "typescript": "^5.9.0",
-    "tsx": "^4.23.0",
+    "@anthropic-ai/mcpb": "^2.1.2",
+    "@types/node": "^24.0.0",
     "esbuild": "^0.28.0",
-    "@types/node": "^24.0.0"
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.0"
   },
   "repository": {
     "type": "git",

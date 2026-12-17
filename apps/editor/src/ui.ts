@@ -87,6 +87,7 @@ export async function fileBytes(f: File): Promise<Uint8Array> {
 export const ICONS: Record<string, string> = {
   select: '<path d="M5 3l14 8-6 2-3 6z"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
+  edittext: '<path d="M4 5h13M4 9h9M4 13h5"/><path d="M11 20l.8-3.2 6.4-6.4 2.4 2.4-6.4 6.4z"/>',
   highlight: '<path d="M4 20h16"/><path d="M7 16l9-9 3 3-9 9H7z"/>',
   underline: '<path d="M7 4v7a5 5 0 0010 0V4M5 20h14"/>',
   strike: '<path d="M4 12h16M16 6a4 3 0 00-8 0c0 4 8 2 8 6a4 3 0 01-8 0"/>',

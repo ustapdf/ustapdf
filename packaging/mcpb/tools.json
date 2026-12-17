@@ -1,0 +1,370 @@
+[
+  {
+    "name": "open_pdf",
+    "description": "Open a PDF so other tools can work on it."
+  },
+  {
+    "name": "create_pdf",
+    "description": "Create a new document with blank pages."
+  },
+  {
+    "name": "text_to_pdf",
+    "description": "Typeset text or light Markdown (# headings, - lists, 1. lists, > quotes, | tables |, --- rules, \"<<<pagebreak>>>\") into a new, nicely formatted PDF. Full Uni..."
+  },
+  {
+    "name": "images_to_pdf",
+    "description": "Build a PDF from PNG/JPEG images, one per page (e.g. scans or photos)."
+  },
+  {
+    "name": "list_documents",
+    "description": "List documents open in this session, with ids, page counts, unsaved state and undo availability."
+  },
+  {
+    "name": "select_document",
+    "description": "Make another open document the active one (the default target of other tools)."
+  },
+  {
+    "name": "save_pdf",
+    "description": "Write a document to disk."
+  },
+  {
+    "name": "close_document",
+    "description": "Close an open document (unsaved changes are discarded)."
+  },
+  {
+    "name": "rename_document",
+    "description": "Change the display name of an open document (used as default file name when saving/exporting)."
+  },
+  {
+    "name": "undo",
+    "description": "Undo the last change(s) to a document."
+  },
+  {
+    "name": "redo",
+    "description": "Redo change(s) previously undone."
+  },
+  {
+    "name": "get_history",
+    "description": "Show the list of changes that can be undone / redone."
+  },
+  {
+    "name": "get_info",
+    "description": "Page count, page sizes and rotation, metadata, form/annotation/bookmark/attachment counts."
+  },
+  {
+    "name": "get_text",
+    "description": "Extract the text of pages (reading order)."
+  },
+  {
+    "name": "get_text_layout",
+    "description": "Text runs of one page with their bounding boxes."
+  },
+  {
+    "name": "search_text",
+    "description": "Find text (plain or regex, case-insensitive by default, Turkish-i tolerant)."
+  },
+  {
+    "name": "render_page",
+    "description": "Render a page to an image so you can SEE it (layout, scans, signatures, charts, where to place things). grid=true overlays a coordinate grid labelled in poin..."
+  },
+  {
+    "name": "find_sensitive_data",
+    "description": "Detect personal/sensitive data (validated): e-mail, phone, T.C. Kimlik No (checksum), IBAN (mod-97), payment cards (Luhn), IP addresses, dates."
+  },
+  {
+    "name": "compare_documents",
+    "description": "Text diff between two PDFs (open documents or file paths): added / removed lines with page numbers."
+  },
+  {
+    "name": "merge_documents",
+    "description": "Combine documents (open docs or file paths), optionally choosing pages from each, into a NEW document which becomes active."
+  },
+  {
+    "name": "extract_pages",
+    "description": "Copy selected pages (in the given order) into a NEW document; the original is unchanged."
+  },
+  {
+    "name": "split_document",
+    "description": "Split into several NEW documents: by ranges [\"1-3\",\"4-10\"], every N pages, or one per page."
+  },
+  {
+    "name": "delete_pages",
+    "description": "Remove pages from the document."
+  },
+  {
+    "name": "rotate_pages",
+    "description": "Rotate pages by a multiple of 90° clockwise (negative = counter-clockwise). absolute=true sets the rotation instead of adding."
+  },
+  {
+    "name": "reorder_pages",
+    "description": "Rebuild the page order from a list of current page numbers, e.g. \"3,1,2,4-10\". Pages left out are removed, repeated pages are duplicated."
+  },
+  {
+    "name": "move_pages",
+    "description": "Move selected pages so they start at position `to` (1-based) in the result."
+  },
+  {
+    "name": "duplicate_pages",
+    "description": "Insert copies of pages right after each original."
+  },
+  {
+    "name": "reverse_pages",
+    "description": "Reverse the order of all pages."
+  },
+  {
+    "name": "insert_blank_pages",
+    "description": "Insert blank pages after page `after` (0 = at the start)."
+  },
+  {
+    "name": "insert_pdf",
+    "description": "Insert pages of another document (open doc or path) after page `after` (0 = at the start)."
+  },
+  {
+    "name": "crop_pages",
+    "description": "Crop pages with margins (points from each visible edge) or to an exact rect."
+  },
+  {
+    "name": "resize_pages",
+    "description": "Change paper size. fit = scale content proportionally (default), stretch = fill, canvas = keep 100% scale and only change paper."
+  },
+  {
+    "name": "n_up",
+    "description": "Create a NEW document with several pages per sheet (2, 4, 6, 8, 9, 16) — handouts, booklets proofs."
+  },
+  {
+    "name": "add_text",
+    "description": "Draw text on pages (permanent page content)."
+  },
+  {
+    "name": "add_image",
+    "description": "Place a PNG/JPEG (logo, photo, scanned signature) on pages."
+  },
+  {
+    "name": "add_shapes",
+    "description": "Draw rectangles, ellipses, lines, arrows, polylines or freehand ink strokes."
+  },
+  {
+    "name": "whiteout",
+    "description": "Cover areas with an opaque colour (cosmetic: the text underneath is still in the file — use redact to really remove it)."
+  },
+  {
+    "name": "add_watermark",
+    "description": "Add a text or image watermark (diagonal by default), centred or tiled, semi-transparent."
+  },
+  {
+    "name": "add_header_footer",
+    "description": "Add headers/footers with left/center/right slots."
+  },
+  {
+    "name": "add_page_numbers",
+    "description": "Number pages. format placeholders {page} {total}, e.g. \"{page}\", \"Page {page} of {total}\", \"Sayfa {page}/{total}\"."
+  },
+  {
+    "name": "add_stamp",
+    "description": "Rubber-stamp style label."
+  },
+  {
+    "name": "highlight_text",
+    "description": "Add real highlight/underline/strike-out/squiggly annotations, either on every match of `query` or on explicit rects of one page."
+  },
+  {
+    "name": "add_note",
+    "description": "Add a sticky-note comment at a point."
+  },
+  {
+    "name": "add_text_box_annotation",
+    "description": "Add an editable FreeText annotation (typewriter box readers can edit later)."
+  },
+  {
+    "name": "add_link",
+    "description": "Make an area clickable: open a URL or jump to a page."
+  },
+  {
+    "name": "list_annotations",
+    "description": "List comments, highlights, links etc. with page, index, type, rect, text and author."
+  },
+  {
+    "name": "remove_annotations",
+    "description": "Delete annotations by page, type (e.g. [\"Highlight\",\"Text\",\"Link\"]) and/or index from list_annotations."
+  },
+  {
+    "name": "flatten",
+    "description": "Burn annotations (and with includeForms, form fields) into the page so they can no longer be edited."
+  },
+  {
+    "name": "list_form_fields",
+    "description": "List fillable form fields: name, type, current value, options, required, position."
+  },
+  {
+    "name": "fill_form",
+    "description": "Fill form fields by name: {\"Ad Soyad\": \"Ayşe Yılmaz\", \"Onay\": true, \"Şehir\": \"İzmir\"}. Use list_form_fields first. flatten=true makes the result non-editable."
+  },
+  {
+    "name": "create_form_field",
+    "description": "Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field."
+  },
+  {
+    "name": "set_metadata",
+    "description": "Set title, author, subject, keywords, creator, producer, language (e.g. \"tr-TR\")."
+  },
+  {
+    "name": "get_outline",
+    "description": "Read the bookmark (outline / table of contents) tree."
+  },
+  {
+    "name": "set_outline",
+    "description": "Replace the bookmark tree, e.g. [{\"title\":\"Giriş\",\"page\":1},{\"title\":\"Bölüm 1\",\"page\":3,\"children\":[{\"title\":\"1.1\",\"page\":4}]}]. Tip: build it from get_text ..."
+  },
+  {
+    "name": "list_attachments",
+    "description": "List files embedded in the PDF."
+  },
+  {
+    "name": "add_attachment",
+    "description": "Embed any file (spreadsheet, XML e-invoice, image...) inside the PDF."
+  },
+  {
+    "name": "extract_attachment",
+    "description": "Save an embedded file to disk."
+  },
+  {
+    "name": "remove_attachments",
+    "description": "Remove embedded files (all, or by name)."
+  },
+  {
+    "name": "redact",
+    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images)."
+  },
+  {
+    "name": "encrypt_pdf",
+    "description": "Encrypt the open document with AES-256. userPassword is needed to open; ownerPassword controls permissions (printing, copying, editing...)."
+  },
+  {
+    "name": "decrypt_pdf",
+    "description": "Remove encryption from a PDF file on disk (or base64) using its password, and open the unlocked copy."
+  },
+  {
+    "name": "sanitize",
+    "description": "Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links."
+  },
+  {
+    "name": "optimize",
+    "description": "Shrink the file without quality loss: compressed object streams and removal of unused objects."
+  },
+  {
+    "name": "compress_as_images",
+    "description": "Strong compression for scanned/image-heavy PDFs: re-encode pages as JPEG at the given dpi."
+  },
+  {
+    "name": "ocr",
+    "description": "Recognise text on scanned/image pages and add an invisible, selectable & searchable text layer. lang: tesseract codes joined by \"+\", default \"tur+eng\". Pages..."
+  },
+  {
+    "name": "export_images",
+    "description": "Save pages as PNG or JPEG files (thumbnails, slides, social posts)."
+  },
+  {
+    "name": "export_text",
+    "description": "Write the document text to a .txt or .md file."
+  },
+  {
+    "name": "add_3d_model",
+    "description": "Embed a 3D model (STL, OBJ, glTF, GLB, PLY or U3D) in an area of a page as a real PDF 3D annotation: the model is converted to U3D so Adobe Acrobat/Reader sh..."
+  },
+  {
+    "name": "list_3d_models",
+    "description": "List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle co..."
+  },
+  {
+    "name": "extract_3d_model",
+    "description": "Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for UstaPDF models, the U3D/PRC stream for PDF 3D made elsewhere. stream=true sav..."
+  },
+  {
+    "name": "extract_tables",
+    "description": "Detect tables in the text of pages (aligned columns) and return them as rows of cells."
+  },
+  {
+    "name": "export_document",
+    "description": "Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdow..."
+  },
+  {
+    "name": "convert_to_pdf",
+    "description": "Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout..."
+  },
+  {
+    "name": "replace_text",
+    "description": "Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matchi..."
+  },
+  {
+    "name": "compare_visual",
+    "description": "Pixel comparison of two PDFs (open documents or paths), page by page: percentage changed and the changed regions (points). overlay=true returns diff images (..."
+  },
+  {
+    "name": "create_certificate",
+    "description": "Create a self-signed RSA-2048 signing certificate and save it as a password-protected .p12 file, for sign_pdf."
+  },
+  {
+    "name": "sign_pdf",
+    "description": "Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time..."
+  },
+  {
+    "name": "verify_signatures",
+    "description": "Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, wheth..."
+  },
+  {
+    "name": "add_ltv",
+    "description": "Make the existing signatures verifiable long-term (PAdES B-LT): download each signer's and time-stamp authority's certificate chain and revocation data (OCSP..."
+  },
+  {
+    "name": "timestamp_pdf",
+    "description": "Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificat..."
+  },
+  {
+    "name": "convert_to_pdfa",
+    "description": "Make the document PDF/A for long-term archiving (e-Devlet / KEP / e-Arşiv style requirements): embeds substitutes for non-embedded fonts, removes JavaScript ..."
+  },
+  {
+    "name": "check_pdfa",
+    "description": "Validate the document against PDF/A (1a…4e) with veraPDF, the reference validator of the PDF Association: reports every failed rule with its ISO clause."
+  },
+  {
+    "name": "check_accessibility",
+    "description": "Check accessibility (PDF/UA / WCAG machine-checkable items): tags, language, title, alt text of figures, form field descriptions, tab order, bookmarks, embed..."
+  },
+  {
+    "name": "auto_tag",
+    "description": "Tag an untagged PDF automatically so screen readers can follow it (PDF/UA groundwork): detects headings, paragraphs, lists, tables (header row as TH), figure..."
+  },
+  {
+    "name": "set_alt_text",
+    "description": "List the figures of a tagged PDF with their alternate text (no items), or set the alternate text read by screen readers for figures by index."
+  },
+  {
+    "name": "improve_accessibility",
+    "description": "Fix the automatically fixable accessibility items: document language, title shown in the window, structure tab order, form field descriptions (from field nam..."
+  },
+  {
+    "name": "extract_embedded_images",
+    "description": "Save the original images embedded in the PDF (photos, logos, scans) at their native resolution: JPEGs as .jpg unchanged, others as .png (with transparency)."
+  },
+  {
+    "name": "add_qr_code",
+    "description": "Draw a vector QR code (URL, text, contact, payment info…) on pages."
+  },
+  {
+    "name": "run_pipeline",
+    "description": "Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back."
+  },
+  {
+    "name": "editor_status",
+    "description": "Is the UstaPDF editor open and connected? Which document and page is the user looking at, and what text have they selected? Use this to understand \"this page..."
+  },
+  {
+    "name": "open_editor",
+    "description": "Open the UstaPDF editor in the user's web browser so they can watch and take part in the edits live."
+  },
+  {
+    "name": "show_in_editor",
+    "description": "Scroll the user's editor to a page and optionally flash areas (rects in points, top-left origin), with a short message."
+  }
+]

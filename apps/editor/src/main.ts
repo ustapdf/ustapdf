@@ -62,7 +62,7 @@ mountPanels(right);
 
 /* ------------------------------------------------------------------ toolbox */
 
-const TOOLS: ToolName[] = ['select', 'text', 'highlight', 'underline', 'strike', 'note', 'pen', 'rect', 'ellipse', 'arrow', 'line', 'image', 'signature', 'whiteout', 'redact', 'link', 'stamp', 'model3d', 'eraser'];
+const TOOLS: ToolName[] = ['select', 'text', 'edittext', 'highlight', 'underline', 'strike', 'note', 'pen', 'rect', 'ellipse', 'arrow', 'line', 'image', 'signature', 'whiteout', 'redact', 'link', 'stamp', 'model3d', 'eraser'];
 const colorInput = h('input', { type: 'color', value: app.color, title: t.color }) as HTMLInputElement;
 colorInput.addEventListener('input', () => { app.color = colorInput.value; });
 const widthInput = h('input', { type: 'number', min: 0.5, max: 20, step: 0.5, value: app.strokeWidth, title: t.width, style: { width: '36px', padding: '2px' } }) as HTMLInputElement;
@@ -85,7 +85,9 @@ app.setTool = (tl) => {
   renderToolbox();
   updateOverlays();
   app.viewChanged();
+  document.body.classList.toggle('mode-edittext', tl === 'edittext');
   if (['highlight', 'underline', 'strike'].includes(tl)) toast(lang === 'tr' ? 'İşaretlemek için metni seçin.' : 'Select text to mark it.');
+  if (tl === 'edittext') toast(t.editTextHint);
 };
 renderToolbox();
 

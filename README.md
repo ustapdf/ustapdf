@@ -77,6 +77,10 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
 
 Node.js 20 veya üstü gerekir.
 
+### Claude Desktop eklentisi (tek tıkla)
+
+[Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından işletim sisteminize uygun `.mcpb` dosyasını indirin (`win32-x64`, `darwin-arm64` gibi) ve çift tıklayın. Claude Desktop eklentiyi kurar; çalışma klasörünü ve diğer ayarları kurulum ekranından seçersiniz. Node.js kurmanız gerekmez.
+
 ### MCP sunucusu (npm ile, derleme gerekmez)
 
 **Claude Desktop:** `%APPDATA%\Claude\claude_desktop_config.json` dosyasına (macOS'ta `~/Library/Application Support/Claude/claude_desktop_config.json`) şunu ekleyin, sonra Claude Desktop'ı yeniden başlatın:
@@ -104,7 +108,9 @@ Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışı
 
 ### Masaüstü editör
 
-[Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından işletim sisteminize uygun kurulum dosyasını indirin.
+- **Windows:** Microsoft Store'dan (yayımlandığında) ya da [Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından `UstaPDF Setup <sürüm>.exe` (kurulum) veya `UstaPDF <sürüm>.exe` (taşınabilir).
+- **macOS:** `.dmg`. Uygulama henüz Apple tarafından imzalanmadığı için ilk açılışta Sistem Ayarları → Gizlilik ve Güvenlik → "Yine de Aç" gerekir.
+- **Linux:** `.AppImage` veya `.deb`.
 
 ### Kaynaktan derleme
 
@@ -124,6 +130,13 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 1. `packages/core`, `packages/mcp` ve `apps/editor` içindeki `version` alanlarını ve `server.json` dosyasını aynı sürüme getirin (`@ustapdf/mcp`'nin `@ustapdf/core` bağımlılığı da).
 2. `git tag v0.2.0 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
+
+Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).
+
+**Kod imzalama ve mağazalar** (bir kez yapılacak ayarlar):
+
+- **Windows imzası (SignPath Foundation, ücretsiz):** [signpath.org](https://signpath.org/) üzerinden açık kaynak başvurusu yapılır. Kabul edilince SignPath projesinde iki "artifact configuration" tanımlanır: `app` (zip içindeki tüm `.exe` ve `.dll` dosyaları) ve `installers` (zip içindeki `.exe` dosyaları); imzalama politikasının adı `release-signing` olur. GitHub deposunda **Settings → Secrets and variables → Actions** altında `SIGNPATH_API_TOKEN` gizli değişkeni ile `SIGNPATH_ORGANIZATION_ID` ve `SIGNPATH_PROJECT_SLUG` değişkenleri tanımlanır. Bunlar tanımlı olmadıkça kurulumlar imzasız üretilir. İmzalama kuralları: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+- **Microsoft Store (ücretsiz):** [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview)'da bireysel geliştirici hesabı açılır ve "UstaPDF" adı ayrılır. **Product management → Product identity** sayfasındaki değerler depo değişkeni olarak girilir: `USTAPDF_STORE_IDENTITY` (Package/Identity/Name), `USTAPDF_STORE_PUBLISHER` (Package/Identity/Publisher), `USTAPDF_STORE_PUBLISHER_NAME` (Package/Properties/PublisherDisplayName). Her sürümde taslağa eklenen `*-store-x64.appx` dosyası Partner Center'a yüklenir; paketi Microsoft imzalar.
 
 npm yayını için anahtar gerekmez: npmjs.com'da her iki paketin Settings → Trusted Publisher bölümüne GitHub Actions olarak `ustapdf/ustapdf` deposu ve `release.yml` iş akışı eklenir. İstenirse bunun yerine depoya `NPM_TOKEN` gizli değişkeni (npm erişim anahtarı) tanımlanabilir.
 

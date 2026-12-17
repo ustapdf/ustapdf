@@ -88,7 +88,7 @@ async function main() {
   const port = Number(arg('--port') ?? process.env.USTAPDF_PORT ?? 7801);
   const root = arg('--root') ?? process.env.USTAPDF_ROOT ?? process.cwd();
   const toolset = arg('--tools') ?? process.env.USTAPDF_TOOLS;
-  const ctx = await createNodeContext({ root, sandbox: has('--sandbox') || process.env.USTAPDF_SANDBOX === '1' });
+  const ctx = await createNodeContext({ root, sandbox: has('--sandbox') || /^(1|true)$/i.test(process.env.USTAPDF_SANDBOX ?? '') });
   const editorDir = editorDistDir();
 
   // One HTTP server hosts: the web editor, the live bridge (/bridge) and, in --http mode, MCP (/mcp).

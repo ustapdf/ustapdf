@@ -93,14 +93,13 @@ jobs:
       - run: ./mcp-publisher login github-oidc
       - run: ./mcp-publisher publish
 
+  # macOS and Linux installers (unsigned until an Apple Developer ID is configured).
   installers:
     needs: check
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: win
           - os: macos-latest
             target: mac
           - os: ubuntu-latest
@@ -118,7 +117,7 @@ jobs:
       - name: Build installer
         run: npm run dist:${{ matrix.target }} -w @ustapdf/editor -- --publish never
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false" # unsigned until signing certificates are configured
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - name: Upload to draft release
         shell: bash
         env:
@@ -126,5 +125,145 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
           shopt -s nullglob
-          files=(apps/editor/release/*.exe apps/editor/release/*.dmg apps/editor/release/*.AppImage apps/editor/release/*.deb)
+          files=(apps/editor/release/*.dmg apps/editor/release/*.AppImage apps/editor/release/*.deb)
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+
+  # Windows installers, signed by SignPath when the repository variables
+  # SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG and the secret SIGNPATH_API_TOKEN are set.
+  # Flow: build the unpacked app → SignPath signs every .exe/.dll inside → build the NSIS and
+  # portable installers from the signed files → SignPath signs the installers.
+  windows:
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write # upload to the draft release
+      actions: read # SignPath reads the uploaded artifacts
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the unpacked app
+        run: npm run dist:win -w @ustapdf/editor -- --dir --publish never
+
+      - name: Upload the unpacked app for signing
+        if: env.SIGN == 'true'
+        id: unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: apps/editor/release/win-unpacked/
+      - name: Sign the app (SignPath)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: apps/editor/release/win-signed
+      - name: Use the signed app
+        if: env.SIGN == 'true'
+        shell: bash
+        run: rm -rf apps/editor/release/win-unpacked && mv apps/editor/release/win-signed apps/editor/release/win-unpacked
+
+      - name: Build the installers
+        working-directory: apps/editor
+        run: npx electron-builder --win nsis portable --x64 --prepackaged release/win-unpacked --publish never
+
+      - name: Collect the installers
+        shell: bash
+        run: mkdir -p out && cp apps/editor/release/*.exe out/
+      - name: Upload the installers for signing
+        if: env.SIGN == 'true'
+        id: unsigned-installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installers
+          path: out/
+      - name: Sign the installers (SignPath)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.unsigned-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: out-signed
+      - name: Upload to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir=out; [ "$SIGN" = "true" ] && dir=out-signed
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release upload "$GITHUB_REF_NAME" "$dir"/*.exe --clobber
+
+  # Microsoft Store package. Partner Center signs it after certification; upload the .appx
+  # from the draft release to Partner Center. Identity values are repository variables.
+  store:
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the Store package
+        run: npm run dist:store -w @ustapdf/editor
+        env:
+          USTAPDF_STORE_IDENTITY: ${{ vars.USTAPDF_STORE_IDENTITY }}
+          USTAPDF_STORE_PUBLISHER: ${{ vars.USTAPDF_STORE_PUBLISHER }}
+          USTAPDF_STORE_PUBLISHER_NAME: ${{ vars.USTAPDF_STORE_PUBLISHER_NAME }}
+      - name: Upload to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          for f in apps/editor/release/*.appx; do cp "$f" "UstaPDF-${GITHUB_REF_NAME#v}-store-x64.appx"; done
+          gh release upload "$GITHUB_REF_NAME" UstaPDF-*-store-x64.appx --clobber
+
+  # Claude Desktop extensions (.mcpb), one per platform.
+  mcpb:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build
+      - name: Build the bundles
+        run: |
+          for t in "win32 x64" "win32 arm64" "darwin arm64" "darwin x64" "linux x64" "linux arm64"; do
+            set -- $t
+            node packaging/mcpb/build.mjs --platform "$1" --arch "$2"
+          done
+      - name: Upload to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release upload "$GITHUB_REF_NAME" packaging/mcpb/out/*.mcpb --clobber

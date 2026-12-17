@@ -1,0 +1,72 @@
+{
+  "manifest_version": "0.3",
+  "name": "ustapdf",
+  "display_name": "UstaPDF",
+  "version": "0.0.0",
+  "description": "Local PDF editor for Claude: edit, redact, OCR, fill forms, sign, convert, validate PDF/A and PDF/UA.",
+  "long_description": "UstaPDF gives Claude a complete, local PDF toolkit: open, inspect and render pages; merge, split and reorder; add text, images, watermarks and page numbers; replace text in place; highlight and annotate; fill and create forms; truly redact and find personal data; encrypt; sign with PAdES, RFC 3161 time-stamps and LTV; OCR scanned pages; convert Office, images and Markdown to PDF; convert to PDF/A and validate PDF/A and PDF/UA with veraPDF; auto-tag for accessibility; embed interactive 3D models. Files never leave your computer. While it runs, a live editor at http://127.0.0.1:7801/ shows Claude's changes as they happen.",
+  "author": {
+    "name": "UstaPDF contributors",
+    "url": "https://github.com/ustapdf"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ustapdf/ustapdf.git"
+  },
+  "homepage": "https://github.com/ustapdf/ustapdf",
+  "documentation": "https://github.com/ustapdf/ustapdf#readme",
+  "support": "https://github.com/ustapdf/ustapdf/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "",
+    "mcp_config": {
+      "command": "node",
+      "args": ["", "--stdio", "--root", "${user_config.root}", "--port", "${user_config.port}"],
+      "env": {
+        "USTAPDF_SANDBOX": "${user_config.sandbox}",
+        "USTAPDF_OFFLINE": "${user_config.offline}"
+      }
+    }
+  },
+  "tools_generated": false,
+  "prompts_generated": true,
+  "keywords": ["pdf", "pdf editor", "redaction", "ocr", "forms", "signature", "pdf/a", "accessibility", "office", "3d"],
+  "license": "MIT",
+  "privacy_policies": ["https://www.digicert.com/legal-repository"],
+  "compatibility": {
+    "platforms": ["win32", "darwin", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "user_config": {
+    "root": {
+      "type": "directory",
+      "title": "Working folder",
+      "description": "Relative file paths are resolved here. Absolute paths work anywhere unless the restriction below is on.",
+      "default": "${DOCUMENTS}",
+      "required": true
+    },
+    "sandbox": {
+      "type": "boolean",
+      "title": "Only allow files in the working folder",
+      "description": "Refuse to read or write files outside the working folder.",
+      "default": false
+    },
+    "port": {
+      "type": "number",
+      "title": "Live editor port",
+      "description": "The live editor runs at http://127.0.0.1:<port>/.",
+      "default": 7801,
+      "min": 1024,
+      "max": 65535
+    },
+    "offline": {
+      "type": "boolean",
+      "title": "Never download anything",
+      "description": "Do not download veraPDF/Java for PDF/A and PDF/UA validation; a built-in check is used instead. Time-stamping still needs the network when you ask for it.",
+      "default": false
+    }
+  }
+}

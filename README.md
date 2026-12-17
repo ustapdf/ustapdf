@@ -125,7 +125,7 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 2. `git tag v0.2.0 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
 
-Bunun için depo ayarlarında `NPM_TOKEN` gizli değişkeni (npm'de oluşturulan "Automation" türü erişim anahtarı) tanımlı olmalıdır.
+npm yayını için anahtar gerekmez: npmjs.com'da her iki paketin Settings → Trusted Publisher bölümüne GitHub Actions olarak `ustapdf/ustapdf` deposu ve `release.yml` iş akışı eklenir. İstenirse bunun yerine depoya `NPM_TOKEN` gizli değişkeni (npm erişim anahtarı) tanımlanabilir.
 
 ## MCP sunucusu
 

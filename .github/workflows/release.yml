@@ -46,12 +46,20 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - run: npm run build
       - run: npm test
-      - run: npm publish -w @ustapdf/core --provenance --access public
+      # npm trusted publishing (OIDC) needs npm 11.5.1 or newer. A NPM_TOKEN secret is used if set.
+      - run: npm install -g npm@latest
+      - name: Publish to npm (skips versions already on npm)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: npm publish -w @ustapdf/mcp --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for pkg in core mcp; do
+            v="$(node -p "require('./packages/$pkg/package.json').version")"
+            if npm view "@ustapdf/$pkg@$v" version >/dev/null 2>&1; then
+              echo "@ustapdf/$pkg@$v is already on npm, skipping"
+            else
+              npm publish -w "@ustapdf/$pkg" --provenance --access public
+            fi
+          done
 
   mcp-registry:
     needs: npm

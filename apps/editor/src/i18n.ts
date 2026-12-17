@@ -22,6 +22,8 @@ const tr = {
   noForm: 'Bu belgede form alanı yok.', fillApply: 'Formu uygula', page: 'Sayfa', of: '/',
   password: 'Bu PDF parola korumalı. Parolayı girin:', filesHint: 'Dosya gerektiren araçlar için dosyayı pencereye sürükleyin.',
   view3d: '3B görüntüle', export: 'Dışa aktar', reset: 'Sıfırla', wireframe: 'Tel kafes',
+  r_edit: 'Düzenle', r_comment: 'Yorum', r_protect: 'Koruma', r_convert: 'Dönüştür', fillForm: 'Formu doldur',
+  allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın',
 };
 
 type Dict = typeof tr;
@@ -50,6 +52,8 @@ const en: Dict = {
   noForm: 'This document has no form fields.', fillApply: 'Apply form', page: 'Page', of: '/',
   password: 'This PDF is password protected. Enter the password:', filesHint: 'For tools that need a file, drag the file into the window.',
   view3d: 'View in 3D', export: 'Export', reset: 'Reset', wireframe: 'Wireframe',
+  r_edit: 'Edit', r_comment: 'Comment', r_protect: 'Protect', r_convert: 'Convert', fillForm: 'Fill form',
+  allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab',
 };
 
 export const lang: 'tr' | 'en' = (localStorage.getItem('ustapdf.lang') as any) ?? (navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en');

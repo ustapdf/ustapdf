@@ -98,7 +98,7 @@ function toolForm(tl: ToolDef): HTMLElement {
   return det;
 }
 
-function buildForm(tl: ToolDef): HTMLElement {
+export function buildForm(tl: ToolDef): HTMLElement {
   const schema = toolJsonSchema(tl) as any;
   const props: Record<string, any> = schema.properties ?? {};
   const required = new Set<string>(schema.required ?? []);

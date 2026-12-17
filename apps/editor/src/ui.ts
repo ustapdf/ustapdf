@@ -105,6 +105,14 @@ export const ICONS: Record<string, string> = {
   stamp: '<path d="M9 4h6l-1 7h4v4H6v-4h4zM5 20h14"/>',
   model3d: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
   eraser: '<path d="M16 3l5 5-11 11H5l-2-2z"/><path d="M9 8l7 7"/>',
+  rotl: '<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1112 20"/>',
+  rotr: '<path d="M20 4v5h-5"/><path d="M19.5 9A8 8 0 1012 20"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/>',
+  plus: '<path d="M6 3h9l4 4v14H6z"/><path d="M12.5 10v7M9 13.5h7"/>',
+  insert: '<path d="M6 3h9l4 4v14H6z"/><path d="M12.5 9v8M9.5 14l3 3 3-3"/>',
+  extract: '<path d="M6 3h9l4 4v14H6z"/><path d="M12.5 17V9M9.5 12l3-3 3 3"/>',
+  form: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>',
 };
 
 export function icon(name: string) {

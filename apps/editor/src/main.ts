@@ -4,10 +4,11 @@ import { callTool, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, t } from './i18n';
-import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
+import { ask, fileBytes, h, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
+import { mountRibbon, renderRibbon } from './ribbon';
 import { bridge, startBridge } from './bridge';
 import { editorValidator } from './validator';
 
@@ -25,10 +26,10 @@ const searchInput = h('input', { class: 'search', type: 'search', placeholder: t
 const bridgePill = h('span', { class: 'pill', title: t.bridgeTip }, h('span', { class: 'dot' }), t.bridgeOff);
 const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
-const toolbox = h('div', { class: 'toolbox' });
+const ribbon = h('div', { class: 'ribbon' });
 const viewer = h('div', { class: 'viewer' });
 const right = h('div', { class: 'rightpanel' });
-const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}` }, thumbs, toolbox, viewer, right);
+const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}` }, thumbs, viewer, right);
 
 const topbar = h('div', { class: 'topbar' },
   h('div', { class: 'brand', html: `<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>UstaPDF` }),
@@ -38,12 +39,6 @@ const topbar = h('div', { class: 'topbar' },
   h('button', { title: t.saveAs, onclick: () => app.save(true) }, '⋯'),
   h('span', { class: 'sep' }),
   undoBtn, redoBtn,
-  h('span', { class: 'sep' }),
-  h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
-  zoomInd,
-  h('button', { title: t.zoomIn, onclick: () => setZoom(app.zoom * 1.2) }, '+'),
-  h('span', { class: 'sep' }),
-  pageInd,
   h('span', { class: 'spacer' }),
   searchInput,
   bridgePill,
@@ -55,41 +50,29 @@ const topbar = h('div', { class: 'topbar' },
     },
   }, '☰'));
 
-root.replaceChildren(topbar, tabs, main);
+root.replaceChildren(topbar, ribbon, tabs, main);
 mountViewer(viewer);
 mountThumbs(thumbs);
 mountPanels(right);
+mountRibbon(ribbon, [
+  pageInd,
+  h('span', { class: 'sep' }),
+  h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
+  zoomInd,
+  h('button', { title: t.zoomIn, onclick: () => setZoom(app.zoom * 1.2) }, '+'),
+], () => { main.classList.remove('noside'); localStorage.setItem('ustapdf.side', '1'); });
 
-/* ------------------------------------------------------------------ toolbox */
+/* ------------------------------------------------------------------ tools */
 
-const TOOLS: ToolName[] = ['select', 'text', 'edittext', 'highlight', 'underline', 'strike', 'note', 'pen', 'rect', 'ellipse', 'arrow', 'line', 'image', 'signature', 'whiteout', 'redact', 'link', 'stamp', 'model3d', 'eraser'];
-const colorInput = h('input', { type: 'color', value: app.color, title: t.color }) as HTMLInputElement;
-colorInput.addEventListener('input', () => { app.color = colorInput.value; });
-const widthInput = h('input', { type: 'number', min: 0.5, max: 20, step: 0.5, value: app.strokeWidth, title: t.width, style: { width: '36px', padding: '2px' } }) as HTMLInputElement;
-widthInput.addEventListener('change', () => { app.strokeWidth = Number(widthInput.value) || 2; });
-const sizeInput = h('input', { type: 'number', min: 4, max: 200, value: app.fontSize, title: t.size, style: { width: '36px', padding: '2px' } }) as HTMLInputElement;
-sizeInput.addEventListener('change', () => { app.fontSize = Number(sizeInput.value) || 14; });
-
-function renderToolbox() {
-  toolbox.replaceChildren(
-    ...TOOLS.map((tl) => {
-      const b = h('button', { class: app.tool === tl ? 'active' : '', title: (t as any)[`t_${tl}`] ?? tl, onclick: () => app.setTool(tl) });
-      b.append(icon(tl));
-      return b;
-    }),
-    h('span', { class: 'sep', style: { width: '24px', height: '1px', margin: '4px 0' } }),
-    colorInput, h('span', { class: 'small' }, 'pt'), widthInput, h('span', { class: 'small' }, 'Aa'), sizeInput);
-}
 app.setTool = (tl) => {
   app.tool = tl;
-  renderToolbox();
+  renderRibbon();
   updateOverlays();
   app.viewChanged();
   document.body.classList.toggle('mode-edittext', tl === 'edittext');
   if (['highlight', 'underline', 'strike'].includes(tl)) toast(lang === 'tr' ? 'İşaretlemek için metni seçin.' : 'Select text to mark it.');
   if (tl === 'edittext') toast(t.editTextHint);
 };
-renderToolbox();
 
 /* ------------------------------------------------------------------ document tabs & status */
 

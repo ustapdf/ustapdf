@@ -18,7 +18,7 @@ button.icon { padding: 4px 7px; min-width: 32px; display: inline-flex; align-ite
 input, select, textarea { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 8px; }
 textarea { resize: vertical; }
 
-#app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; }
+#app { display: grid; grid-template-rows: auto auto auto 1fr; height: 100vh; }
 .topbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; display: flex; align-items: center; gap: 6px; margin-right: 8px; }
 .brand svg { width: 22px; height: 22px; }
@@ -36,9 +36,9 @@ textarea { resize: vertical; }
 .tab .x { opacity: .5; border: none; background: none; padding: 0 2px; }
 .tab .dirty { color: var(--accent); }
 
-.main { display: grid; grid-template-columns: 170px 44px 1fr 360px; min-height: 0; background: var(--panel); border-top: 1px solid var(--line); }
+.main { display: grid; grid-template-columns: 170px 1fr 360px; min-height: 0; background: var(--panel); border-top: 1px solid var(--line); }
 .main.noside .rightpanel { display: none; }
-.main.noside { grid-template-columns: 170px 44px 1fr; }
+.main.noside { grid-template-columns: 170px 1fr; }
 
 .thumbs { overflow-y: auto; border-right: 1px solid var(--line); padding: 8px; background: var(--bg); }
 .thumbbar { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 8px; position: sticky; top: -8px; background: var(--bg); padding: 4px 0; z-index: 2; }
@@ -51,12 +51,31 @@ textarea { resize: vertical; }
 .thumb .num { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .thumb.dragover { box-shadow: 0 -3px 0 var(--accent); }
 
-.toolbox { display: flex; flex-direction: column; gap: 2px; padding: 6px 4px; border-right: 1px solid var(--line); overflow-y: auto; align-items: center; }
-.toolbox button { width: 36px; height: 34px; padding: 0; border-color: transparent; background: transparent; }
-.toolbox button.active { background: var(--accent-soft); border-color: var(--accent); }
-.toolbox svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.toolbox input[type=color] { width: 30px; height: 26px; padding: 0; border: none; background: none; }
-.toolbox .small { font-size: 10px; color: var(--muted); }
+.ribbon { background: var(--panel); border-bottom: 1px solid var(--line); }
+.rtop { display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.rtop > button { padding: 2px 8px; }
+.rcats { display: flex; gap: 2px; }
+.rcat { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 12px; color: var(--muted); }
+.rcat:hover:not(:disabled) { color: var(--ink); border-bottom-color: var(--line); }
+.rcat.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.rcat.collapse { padding: 6px 8px; }
+.ribbon.collapsed .rrow { display: none; }
+.ribbon.collapsed .rtop { border-bottom: none; }
+.ribbon.collapsed .rcat.active { border-bottom-color: transparent; }
+.rrow { display: flex; align-items: center; gap: 8px; padding: 4px 10px; min-height: 42px; }
+.rtools { display: flex; align-items: center; gap: 2px; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: thin; }
+.rtools .sep { flex: none; }
+.rbtn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; border-color: transparent; background: transparent; padding: 5px 8px; flex: none; }
+.rbtn:hover:not(:disabled) { background: var(--bg); border-color: var(--line); }
+.rbtn.active { background: var(--accent-soft); border-color: var(--accent); }
+.rbtn.cmd { color: var(--ink); }
+.rbtn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.rbtn span:has(> svg) { display: inline-flex; }
+.ropts { display: flex; align-items: center; gap: 10px; padding-left: 10px; border-left: 1px solid var(--line); flex: none; }
+.ropt { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.ropt input[type=color] { width: 30px; height: 26px; padding: 0; border: none; background: none; }
+.ropt input[type=number] { width: 52px; padding: 3px 5px; }
+.tform.dialog { padding: 0; width: min(520px, 86vw); max-height: 70vh; overflow-y: auto; }
 
 .viewer { overflow: auto; position: relative; background: var(--bg); }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; min-height: 100%; }

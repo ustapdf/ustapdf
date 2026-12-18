@@ -86,6 +86,8 @@ Node.js 20 veya üstü gerekir.
 
 ### MCP sunucusu (npm ile, derleme gerekmez)
 
+Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) içinde (şemalardan otomatik üretilir: `npm run docs`). Tipik iş akışları ve Cursor, VS Code, Windsurf, Claude Code kurulumları: [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
+
 **Claude Desktop:** `%APPDATA%\Claude\claude_desktop_config.json` dosyasına (macOS'ta `~/Library/Application Support/Claude/claude_desktop_config.json`) şunu ekleyin, sonra Claude Desktop'ı yeniden başlatın:
 
 ```json

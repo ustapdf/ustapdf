@@ -16,7 +16,8 @@
     "mcp": "node packages/mcp/dist/cli.js",
     "test": "npm run test -w @ustapdf/mcp && npm run test -w @ustapdf/editor",
     "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor",
-    "mcpb": "node packaging/mcpb/build.mjs"
+    "mcpb": "node packaging/mcpb/build.mjs",
+    "docs": "node scripts/tools-doc.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",

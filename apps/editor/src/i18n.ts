@@ -73,7 +73,7 @@ export const toolTitlesTr: Record<string, string> = {
   fill_form: 'Formu doldur', create_form_field: 'Form alanı oluştur', set_metadata: 'Meta veri', get_outline: 'Yer imleri', set_outline: 'Yer imlerini ayarla',
   list_attachments: 'Ekler', add_attachment: 'Dosya ekle', extract_attachment: 'Eki çıkar', remove_attachments: 'Ekleri sil', redact: 'Karart (kalıcı)',
   encrypt_pdf: 'Parola koru', decrypt_pdf: 'Parolayı kaldır', sanitize: 'Gizli verileri temizle', optimize: 'Optimize et (kayıpsız)',
-  compress_as_images: 'Sıkıştır (resme çevir)', ocr: 'OCR (aranabilir yap)', export_images: 'Resim olarak dışa aktar', export_text: 'Metin dosyası',
+  compress_as_images: 'Sıkıştır (resme çevir)', ocr: 'OCR (metin tanıma)', export_images: 'Resim olarak dışa aktar', export_text: 'Metin dosyası',
   run_pipeline: 'Toplu işlem', add_3d_model: '3B model ekle', list_3d_models: '3B modeller', extract_3d_model: '3B modeli çıkar',
   extract_tables: 'Tabloları çıkar', export_document: "PDF'yi Word / Excel / Markdown / HTML'e dönüştür", convert_to_pdf: "Office / HTML'den PDF",
   replace_text: 'Metni değiştir (yerinde)', compare_visual: 'Görsel karşılaştırma', create_certificate: 'İmza sertifikası oluştur', sign_pdf: 'Dijital imza (sertifika)',

@@ -1,5 +1,5 @@
-import { PDFName, degrees } from '@cantoo/pdf-lib';
-import type { Engine, PageText, Rect, RenderOptions } from '../engine.js';
+import { PDFName, degrees, rgb } from '@cantoo/pdf-lib';
+import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
 import { load, save } from './common.js';
@@ -201,13 +201,56 @@ export async function rasterize(engine: Engine | undefined, bytes: Uint8Array, p
 
 /* ------------------------------------------------------------------ OCR */
 
-/** Adds an invisible, selectable/searchable text layer recognised by OCR (tesseract.js). */
-export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string }[] }> {
+/** Background, ink colour and stroke weight of one word box in a rendered page. */
+function wordColours(px: PagePixels, r: Rect): { bg: [number, number, number]; ink: [number, number, number]; density: number; stroke: number } {
+  const { width, height, data, scale } = px;
+  const X = (v: number) => Math.min(width - 1, Math.max(0, Math.round(v * scale))), Y = (v: number) => Math.min(height - 1, Math.max(0, Math.round(v * scale)));
+  const x0 = X(r.x), x1 = X(r.x + r.width), y0 = Y(r.y), y1 = Y(r.y + r.height);
+  const pad = Math.max(2, Math.round(scale * 1.2));
+  // background: the median of a ring just outside the box
+  const ring: number[][] = [[], [], []];
+  const take = (x: number, y: number) => { if (x < 0 || y < 0 || x >= width || y >= height) return; const i = (y * width + x) * 4; for (let c = 0; c < 3; c++) ring[c].push(data[i + c]); };
+  for (let x = x0 - pad; x <= x1 + pad; x++) { take(x, y0 - pad); take(x, y1 + pad); }
+  for (let y = y0 - pad; y <= y1 + pad; y++) { take(x0 - pad, y); take(x1 + pad, y); }
+  const med = (a: number[]) => { if (!a.length) return 255; a.sort((p, q) => p - q); return a[a.length >> 1]; };
+  const bg: [number, number, number] = [med(ring[0]), med(ring[1]), med(ring[2])];
+  let n = 0, total = 0;
+  const sum = [0, 0, 0];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = (y * width + x) * 4;
+    total++;
+    if (Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 120) { n++; sum[0] += data[i]; sum[1] += data[i + 1]; sum[2] += data[i + 2]; }
+  }
+  const ink: [number, number, number] = n ? [sum[0] / n, sum[1] / n, sum[2] / n] : [0, 0, 0];
+  // stroke weight: the typical horizontal run of ink, in points
+  const runs: number[] = [];
+  for (let y = y0; y <= y1; y++) {
+    let run = 0;
+    for (let x = x0; x <= x1 + 1; x++) {
+      const i = (y * width + x) * 4;
+      const on = x <= x1 && Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 120;
+      if (on) run++; else if (run) { runs.push(run); run = 0; }
+    }
+  }
+  runs.sort((p, q) => p - q);
+  const stroke = runs.length ? runs[runs.length >> 1] / scale : 0;
+  return { bg, ink, density: total ? n / total : 0, stroke };
+}
+
+/**
+ * Recognises text on scanned/image pages (tesseract.js).
+ * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
+ * mode "editable" covers each recognised word in the image and draws it as real, visible text.
+ */
+export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string }[] }> {
   const e = needEngine(engine);
   if (!e.ocr) throw new PdfToolError('OCR is not available in this environment');
   const count = await e.pageCount(bytes);
   const doc = await load(bytes);
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
+  const editable = o.mode === 'editable';
+  const boldFont = editable ? await resolveFont(doc, fonts, { family: 'Noto Sans', bold: true }, 'ğ') : font;
+  if (editable && !e.renderPixels) throw new PdfToolError('Editable OCR needs pixel rendering, which this environment does not have');
   const report: { page: number; words: number; skipped?: string }[] = [];
   for (const i of uniqueSorted(parsePages(o.pages, count))) {
     if (!o.force) {
@@ -218,10 +261,71 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
     const words = await e.ocr(r.data, o.lang ?? 'tur+eng');
     const page = doc.getPage(i);
     const f = pageFrame(page);
+    const px = editable ? await e.renderPixels!(bytes, i + 1, { dpi: 300, annotations: false, maxPixels: 5000 }) : undefined;
     let n = 0;
-    for (const w of words) {
+    const kept = words.filter((w) => w.text.trim() && w.confidence >= 30);
+    if (px) {
+      // editable: only words that are clearly text; signatures, stamps and drawings stay as they are in the image
+      const hs = kept.map((w) => (w.bbox.y1 - w.bbox.y0) / r.scale).sort((a, b) => a - b);
+      const typical = hs.length ? hs[hs.length >> 1] : 0;
+      const sure = kept.filter((w) => {
+        const t = w.text.trim();
+        const letters = [...t].filter((ch) => /[\p{L}\p{N}]/u.test(ch)).length;
+        const h = (w.bbox.y1 - w.bbox.y0) / r.scale;
+        return w.confidence >= 70 && letters >= Math.max(1, [...t].length * 0.6) && h <= typical * 2.2;
+      });
+      const m = 0.5;
+      // measure every word first: colours, stroke weight and the size its width asks for
+      const ms = sure.map((w) => {
+        const t = w.text.trim();
+        const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
+        const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
+        return { t, x, y0, y1, wPts, hPts, c: wordColours(px, { x, y: y0, width: wPts, height: hPts }), size: 0, bold: false };
+      });
+      for (const q of ms) {
+        // bold: strokes thick for the letter height (scans blur thin strokes to ~2 pixels, so small text counts as regular)
+        q.bold = q.c.stroke >= 1 && q.c.stroke / (q.hPts / 0.72) > 0.11;
+        const unit = (q.bold ? boldFont : font).widthOfTextAtSize(q.t, 1) || 1;
+        q.size = Math.max(1, Math.min(q.wPts / unit, q.hPts * 2.2));
+      }
+      // one size per line of text: words on the same baseline band share the median, never wider than they were
+      const sorted = [...ms].sort((a, b) => a.y1 - b.y1 || a.x - b.x);
+      for (let k = 0; k < sorted.length;) {
+        let e2 = k + 1;
+        while (e2 < sorted.length && Math.abs(sorted[e2].y1 - sorted[k].y1) < Math.max(1.5, typical * 0.35)) e2++;
+        const line = sorted.slice(k, e2);
+        const sz = line.map((q) => q.size).sort((a, b) => a - b)[line.length >> 1];
+        for (const q of line) q.size = Math.min(q.size * 1.12, Math.max(sz, q.size * 0.9));
+        k = e2;
+      }
+      const draws: { t: string; x: number; base: number; size: number; font: typeof font; ink: [number, number, number] }[] = [];
+      // all covers first, then all text: a later cover must never hide an earlier word
+      for (const q of ms) {
+        const desc = /[gjpqyşçğŞÇ,;]/.test(q.t) ? q.size * 0.21 : 0;
+        const [ux1, uy1, ux2, uy2] = f.rectToUser(q.x - m, q.y0 - m, q.wPts + m * 2, q.hPts + m * 2);
+        page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(q.c.bg[0] / 255, q.c.bg[1] / 255, q.c.bg[2] / 255) });
+        draws.push({ t: q.t, x: q.x, base: q.y1 - desc, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
+      }
+      for (const d of draws) {
+        const p = f.toUser(d.x, d.base);
+        page.drawText(d.t, { x: p.x, y: p.y, size: d.size, font: d.font, color: rgb(d.ink[0] / 255, d.ink[1] / 255, d.ink[2] / 255), rotate: degrees(f.rotation) });
+        n++;
+      }
+      // the rest stays as image, but still searchable through an invisible layer
+      for (const w of kept) {
+        if (sure.includes(w)) continue;
+        const t = w.text.trim();
+        const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
+        const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
+        const unit = font.widthOfTextAtSize(t, 1) || 1;
+        const base = f.toUser(x, y1 - hPts * 0.15);
+        page.drawText(t, { x: base.x, y: base.y, size: Math.max(1, Math.min(wPts / unit, hPts * 1.3)), font, opacity: 0, rotate: degrees(f.rotation) });
+      }
+      report.push({ page: i + 1, words: n });
+      continue;
+    }
+    for (const w of kept) {
       const t = w.text.trim();
-      if (!t || w.confidence < 30) continue;
       const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
       const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
       const unit = font.widthOfTextAtSize(t, 1) || 1;

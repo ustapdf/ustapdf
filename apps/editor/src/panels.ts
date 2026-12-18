@@ -98,6 +98,16 @@ function toolForm(tl: ToolDef): HTMLElement {
   return det;
 }
 
+const ENUM_TR: Record<string, string> = {
+  searchable: 'Aranabilir görüntü (sayfa aynen kalır)',
+  editable: 'Düzenlenebilir metin (yazılar gerçek metne çevrilir)',
+};
+const ENUM_EN: Record<string, string> = {
+  searchable: 'Searchable image (page unchanged)',
+  editable: 'Editable text (words become real text)',
+};
+const enumLabel = (v: string) => (lang === 'tr' ? ENUM_TR : ENUM_EN)[v] ?? v;
+
 export function buildForm(tl: ToolDef): HTMLElement {
   const schema = toolJsonSchema(tl) as any;
   const props: Record<string, any> = schema.properties ?? {};
@@ -111,7 +121,7 @@ export function buildForm(tl: ToolDef): HTMLElement {
     const desc = p.description as string | undefined;
     const type = p.type ?? (p.anyOf ? 'union' : undefined);
     if (p.enum) {
-      const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, v))) as HTMLSelectElement;
+      const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;
       form.append(h('label', { title: desc ?? '' }, label, sel));
     } else if (type === 'boolean') {

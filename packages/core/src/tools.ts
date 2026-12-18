@@ -866,13 +866,13 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'ocr', title: 'OCR (make searchable)', category: 'convert', needsEngine: true,
-    description: 'Recognise text on scanned/image pages and add an invisible, selectable & searchable text layer. lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
-    input: z.object({ doc, pages: pagesSel(), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
+    name: 'ocr', title: 'OCR (text recognition)', category: 'convert', needsEngine: true,
+    description: 'Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: a standard font replaces the scanned letters, and recognition mistakes become visible — check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
+    input: z.object({ doc, pages: pagesSel(), mode: z.enum(['searchable', 'editable']).optional().describe('searchable (default): invisible text layer, page unchanged · editable: words become real visible text'), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
     annotations: { openWorld: true },
     async run(a, ctx) {
       let report: { page: number; words: number; skipped?: string }[] = [];
-      const r = await change(ctx, a.doc, `OCR (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
+      const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
       r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words`}`).join('\n');
       return r;
     },

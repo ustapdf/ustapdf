@@ -1,4 +1,5 @@
 import { callTool, ToolResult } from '@ustapdf/core';
+import { recorded } from './recorder';
 import { ctx } from './host';
 import { t } from './i18n';
 
@@ -38,7 +39,7 @@ export function busy(on: boolean) {
 export async function run(name: string, args: Record<string, unknown>, o: { quiet?: boolean } = {}): Promise<ToolResult> {
   busy(true);
   try {
-    const r = await callTool(name, args, ctx);
+    const r = await recorded(name, args, () => callTool(name, args, ctx));
     if (r.isError) toast(r.text, true);
     else if (!o.quiet) toast(r.text.split('\n')[0].replace(/^✓\s*/, '✓ '));
     return r;

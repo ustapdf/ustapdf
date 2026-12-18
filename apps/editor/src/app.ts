@@ -71,5 +71,8 @@ export interface DesktopApi {
   validate?(data: Uint8Array, profile: string): Promise<string>;
   /** network access for signature time-stamps and revocation data (desktop app) */
   pkiHttp?(url: string, body?: Uint8Array, contentType?: string): Promise<Uint8Array>;
+  /** saved workflows file, shared with the MCP server */
+  readWorkflows?(): Promise<string | null>;
+  writeWorkflows?(text: string): Promise<void>;
 }
 export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;

@@ -79,6 +79,7 @@ export const toolTitlesTr: Record<string, string> = {
   replace_text: 'Metni değiştir (yerinde)', compare_visual: 'Görsel karşılaştırma', create_certificate: 'İmza sertifikası oluştur', sign_pdf: 'Dijital imza (sertifika)',
   verify_signatures: 'İmzaları doğrula', add_ltv: 'Uzun süreli doğrulama (LTV)', timestamp_pdf: 'Belge zaman damgası', convert_to_pdfa: "PDF/A'ya dönüştür (arşiv)", check_pdfa: 'PDF/A denetimi', check_accessibility: 'Erişilebilirlik denetimi',
   improve_accessibility: 'Erişilebilirliği iyileştir', auto_tag: 'Otomatik etiketle (erişilebilirlik)', set_alt_text: 'Resim alternatif metni', extract_embedded_images: 'Gömülü resimleri çıkar', add_qr_code: 'QR kod ekle',
+  save_workflow: 'İş akışını kaydet', list_workflows: 'Kayıtlı iş akışları', run_workflow: 'İş akışını çalıştır', delete_workflow: 'İş akışını sil',
 };
 
 export const categoryTitles: Record<string, string> = lang === 'tr'

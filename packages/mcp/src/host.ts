@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { veraPdfValidator } from './verapdf.js';
 import {
-  createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, ToolContext, UnicodeFontKey, Workspace,
+  createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore,
 } from '@ustapdf/core';
 
 const require = createRequire(import.meta.url);
@@ -209,7 +209,30 @@ export function libreOfficeConverter(): OfficeConverter {
   };
 }
 
-export interface NodeContextOptions extends Partial<FileHostOptions> { origin?: string }
+/** Saved workflows file, shared with the UstaPDF desktop app (Electron's appData/UstaPDF). */
+export function workflowsPath(): string {
+  if (process.env.USTAPDF_WORKFLOWS) return path.resolve(process.env.USTAPDF_WORKFLOWS);
+  const base = process.platform === 'win32' ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
+    : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(base, 'UstaPDF', 'workflows.json');
+}
+
+export function nodeWorkflows(file = workflowsPath()): WorkflowStore {
+  return textWorkflowStore({
+    async read() {
+      try { return await fsp.readFile(file, 'utf8'); } catch (e: any) { if (e?.code === 'ENOENT') return null; throw e; }
+    },
+    async write(text) {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fsp.writeFile(tmp, text, 'utf8');
+      await fsp.rename(tmp, file);
+    },
+  });
+}
+
+export interface NodeContextOptions extends Partial<FileHostOptions> { origin?: string; workflows?: WorkflowStore }
 
 export async function createNodeContext(o: NodeContextOptions = {}): Promise<ToolContext> {
   const files = nodeFiles({ root: o.root ?? process.cwd(), sandbox: o.sandbox });
@@ -220,6 +243,7 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     files,
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
+    workflows: o.workflows ?? nodeWorkflows(),
     origin: o.origin ?? 'mcp',
   };
 }

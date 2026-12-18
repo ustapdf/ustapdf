@@ -13,5 +13,13 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   pickFolder: (title) => ipcRenderer.invoke('ustapdf:pick-folder', title),
   writeInFolder: (folder, name, data, overwrite) => ipcRenderer.invoke('ustapdf:write-in-folder', folder, name, data, overwrite),
   showFolder: (folder) => ipcRenderer.invoke('ustapdf:show-folder', folder),
+  watchReady: () => ipcRenderer.invoke('ustapdf:watch-ready'),
+  watchList: () => ipcRenderer.invoke('ustapdf:watch-list'),
+  watchAdd: (cfg) => ipcRenderer.invoke('ustapdf:watch-add', cfg),
+  watchRemove: (id) => ipcRenderer.invoke('ustapdf:watch-remove', id),
+  watchEnable: (id, on) => ipcRenderer.invoke('ustapdf:watch-enable', id, on),
+  watchJobDone: (jobId, res) => ipcRenderer.invoke('ustapdf:watch-job-done', jobId, res),
+  onWatchJob: (fn) => ipcRenderer.on('ustapdf:watch-job', (_e, job) => fn(job)),
+  onWatchEvent: (fn) => ipcRenderer.on('ustapdf:watch-event', (_e, ev) => fn(ev)),
   onOpenFile: (fn) => ipcRenderer.on('ustapdf:open-file', (_e, f) => fn(f)),
 });

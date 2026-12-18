@@ -1,6 +1,6 @@
 /* Workflows tab: saved workflows (shared with the MCP server on the desktop), recording, import / export. */
 import { parseWorkflowFile, resolveParams, runBatch, serializeWorkflows, substitute, toolMap, zipFiles, type BatchResult, type Workflow, type WorkflowStep } from '@ustapdf/core';
-import { activeDoc, desktop } from './app';
+import { activeDoc, desktop, type WatchInfo } from './app';
 import { ctx, download } from './host';
 import { lang, toolTitle } from './i18n';
 import { recorder } from './recorder';
@@ -23,6 +23,12 @@ const L = lang === 'tr' ? {
   pickOut: 'Çıktı klasörünü seçin', saveTo: 'Klasöre kaydet…', downloadZip: 'ZIP olarak indir', download: 'İndir', openFolder: 'Klasörü aç',
   savedTo: (n: number, f: string) => `${n} dosya kaydedildi: ${f}`, naming: 'Çıktı adı ({name}, {n}, {date})',
   original: 'Orijinal dosyalara dokunulmaz; sonuçlar yeni dosyalara yazılır.',
+  watches: 'İzlenen klasörler', watchAdd: 'Klasör izle…', watchTitle: 'Klasörü izle',
+  watchIntro: 'Klasöre düşen her PDF seçilen iş akışından geçer; sonuç çıktı klasörüne yazılır, orijinal "processed" (hatalıysa "failed") alt klasörüne taşınır. UstaPDF açıkken çalışır.',
+  watchFolder: 'İzlenecek klasör', watchOutput: 'Çıktı klasörü (boşsa: ustapdf-out alt klasörü)', choose: 'Seç…', workflow: 'İş akışı',
+  pause: 'Durdur', resume: 'Başlat', paused: 'durduruldu', active: 'izleniyor', stats: (p: number, f: number) => `${p} işlendi, ${f} hatalı`,
+  watchDone: (f: string) => `İşlendi: ${f}`, watchFail: (f: string, e: string) => `İşlenemedi: ${f} — ${e}`, needWorkflow: 'Önce bir iş akışı kaydedin.',
+  noWorkflow: (n: string) => `"${n}" adlı iş akışı yok`,
 } : {
   tab: 'Workflows',
   intro: 'Record the steps you repeat once, then apply them to any document with one click. Claude (MCP) can use the same workflows.',
@@ -40,6 +46,12 @@ const L = lang === 'tr' ? {
   pickOut: 'Choose the output folder', saveTo: 'Save to folder…', downloadZip: 'Download as ZIP', download: 'Download', openFolder: 'Open folder',
   savedTo: (n: number, f: string) => `${n} file(s) saved to ${f}`, naming: 'Output name ({name}, {n}, {date})',
   original: 'The original files are not changed; results go to new files.',
+  watches: 'Watched folders', watchAdd: 'Watch a folder…', watchTitle: 'Watch a folder',
+  watchIntro: 'Every PDF that lands in the folder goes through the chosen workflow; the result is written to the output folder and the original moves to "processed" (or "failed"). Works while UstaPDF is open.',
+  watchFolder: 'Folder to watch', watchOutput: 'Output folder (empty: ustapdf-out subfolder)', choose: 'Choose…', workflow: 'Workflow',
+  pause: 'Pause', resume: 'Start', paused: 'paused', active: 'watching', stats: (p: number, f: number) => `${p} processed, ${f} failed`,
+  watchDone: (f: string) => `Processed: ${f}`, watchFail: (f: string, e: string) => `Failed: ${f} — ${e}`, needWorkflow: 'Save a workflow first.',
+  noWorkflow: (n: string) => `No workflow named "${n}"`,
 };
 
 export const workflowsTabTitle = () => `${L.tab}${recorder.on ? ' ●' : ''}`;
@@ -146,6 +158,79 @@ async function batchDialog(w: Workflow, params: Record<string, unknown>) {
   ]);
 }
 
+/* ------------------------------------------------------------------ watched folders (desktop) */
+
+const base = (p?: string) => (p ?? '').replace(/^.*[\\/]/, '');
+let reloadPanel: (() => void) | undefined;
+
+/** Desktop app: run the workflow for files the main process found in watched folders. Call once at start-up. */
+export function initWatchedFolders() {
+  if (!desktop?.onWatchJob || !desktop.watchJobDone || !desktop.watchReady) return;
+  desktop.onWatchJob(async (job) => {
+    let res: { ok: boolean; name?: string; data?: Uint8Array; error?: string };
+    try {
+      const w = await ctx.workflows!.get(job.workflow);
+      if (!w) throw new Error(L.noWorkflow(job.workflow));
+      const [r] = await runBatch(ctx, [{ name: job.name, bytes: job.data }], {
+        steps: substitute(w.steps, resolveParams(w, job.params)), label: `workflow "${w.name}"`, workflow: w.name, naming: job.naming,
+      });
+      res = r.ok ? { ok: true, name: r.name, data: r.bytes } : { ok: false, error: r.error };
+    } catch (e: any) {
+      res = { ok: false, error: e?.message ?? String(e) };
+    }
+    await desktop!.watchJobDone!(job.jobId, res);
+  });
+  desktop.onWatchEvent?.((ev) => {
+    if (ev.type === 'done') toast(L.watchDone(base(ev.file)));
+    else toast(ev.type === 'failed' ? L.watchFail(base(ev.file), ev.error ?? '') : ev.error ?? 'error', true, 6000);
+    reloadPanel?.();
+  });
+  void desktop.watchReady();
+}
+
+async function addWatchDialog(refresh: () => void) {
+  const list = await ctx.workflows!.list();
+  if (!list.length) { toast(L.needWorkflow, true); return; }
+  const sel = h('select', {}, ...list.map((w) => h('option', { value: w.name }, w.name))) as HTMLSelectElement;
+  let folder = '', output = '';
+  const fIn = h('input', { readonly: true, style: { flex: '1' } }) as HTMLInputElement;
+  const oIn = h('input', { readonly: true, style: { flex: '1' } }) as HTMLInputElement;
+  const naming = h('input', { value: '{name}.pdf' }) as HTMLInputElement;
+  const pick = (set: (p: string) => void, inp: HTMLInputElement, title: string) => h('button', { type: 'button', onclick: async () => { const p = await desktop!.pickFolder!(title); if (p) { set(p); inp.value = p; } } }, L.choose);
+  const body = h('div', { style: { display: 'grid', gap: '8px', width: '480px' } },
+    h('div', { class: 'desc' }, L.watchIntro),
+    h('label', {}, L.workflow, sel),
+    h('label', {}, L.watchFolder, h('div', { class: 'row', style: { gap: '6px' } }, fIn, pick((p) => { folder = p; }, fIn, L.watchFolder))),
+    h('label', {}, L.watchOutput, h('div', { class: 'row', style: { gap: '6px' } }, oIn, pick((p) => { output = p; }, oIn, L.watchOutput))),
+    h('label', {}, L.naming, naming));
+  await modal(L.watchTitle, body, [
+    { label: L.cancel },
+    { label: L.watchTitle, primary: true, onClick: async () => {
+      if (!folder) { toast(L.watchFolder, true); return false; }
+      try {
+        await desktop!.watchAdd!({ folder, output: output || undefined, workflow: sel.value, naming: naming.value && naming.value !== '{name}.pdf' ? naming.value : undefined });
+      } catch (e: any) { toast(String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); return false; }
+      refresh();
+      return true;
+    } },
+  ]);
+}
+
+function watchSection(watches: WatchInfo[], refresh: () => void): HTMLElement {
+  return h('div', { style: { marginTop: '14px' } },
+    h('h4', { style: { margin: '0 0 6px' } }, L.watches),
+    ...watches.map((w) => h('div', { class: 'tform', style: { border: '1px solid var(--line, #ddd)', borderRadius: '6px', padding: '8px', marginBottom: '6px' } },
+      h('div', { style: { fontWeight: '600', wordBreak: 'break-all' } }, w.folder),
+      h('div', { class: 'desc', style: { fontSize: '12px' } }, `→ ${w.output}`),
+      h('div', { class: 'desc', style: { fontSize: '12px' } }, `${L.workflow}: ${w.workflow} · ${w.enabled && w.running ? L.active : L.paused} · ${L.stats(w.processed, w.failed)}`),
+      w.last?.error ? h('div', { class: 'desc', style: { fontSize: '12px', color: 'var(--danger, #c62828)' } }, `${base(w.last.file)}: ${w.last.error}`) : null,
+      h('div', { class: 'row', style: { gap: '6px' } },
+        h('button', { onclick: async () => { await desktop!.watchEnable!(w.id, !w.enabled); refresh(); } }, w.enabled ? L.pause : L.resume),
+        h('button', { onclick: () => desktop!.showFolder?.(w.output) }, L.openFolder),
+        h('button', { onclick: async () => { if (await confirmBox(L.confirmDel(w.folder), L.yes)) { await desktop!.watchRemove!(w.id); refresh(); } } }, L.del)))),
+    h('button', { onclick: () => addWatchDialog(refresh) }, L.watchAdd));
+}
+
 function card(w: Workflow, refresh: () => void): HTMLElement {
   const fields = (w.params ?? []).map((p) => {
     const inp = h('input', { placeholder: p.description ?? '', value: p.default === undefined ? '' : typeof p.default === 'string' ? p.default : JSON.stringify(p.default) }) as HTMLInputElement;
@@ -197,6 +282,7 @@ export function workflowsPanel(): HTMLElement {
   let off: (() => void) | undefined;
   const render = async () => {
     const list = await ctx.workflows!.list().catch((e) => { toast(String(e?.message ?? e), true); return [] as Workflow[]; });
+    const watches = desktop?.watchList ? await desktop.watchList().catch(() => [] as WatchInfo[]) : undefined;
     const rec = recorder.on
       ? h('div', { class: 'desc', style: { background: 'var(--accent-soft, #fdecea)', padding: '8px', borderRadius: '6px' } },
           L.recording(recorder.steps.length),
@@ -213,6 +299,7 @@ export function workflowsPanel(): HTMLElement {
         list.length ? h('button', { onclick: () => download(`ustapdf-workflows.json`, toBytes(serializeWorkflows(list)), 'application/json') }, L.expAll) : null),
       rec ?? '',
       list.length ? h('div', {}, ...list.map((w) => card(w, render))) : h('div', { class: 'desc' }, L.empty),
+      watches ? watchSection(watches, render) : '',
       h('div', { class: 'desc', style: { fontSize: '11px', color: 'var(--muted)', marginTop: '10px' } }, (window as any).ustapdfDesktop?.readWorkflows ? L.whereDesktop : L.whereBrowser),
     );
   };
@@ -221,5 +308,6 @@ export function workflowsPanel(): HTMLElement {
   (root as any).dispose = () => off?.();
   /** re-read the list (workflows may have been saved by the AI or by Claude over MCP) */
   (root as any).reload = () => { void render(); };
+  reloadPanel = () => { if (root.isConnected) void render(); };
   return root;
 }

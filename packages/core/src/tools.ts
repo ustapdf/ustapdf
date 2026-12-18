@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { zipSync } from 'fflate';
-import type { Engine } from './engine.js';
+import type { Engine, Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
 import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, toBase64 } from './util.js';
@@ -808,14 +808,32 @@ export const tools: ToolDef[] = [
       sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
       areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
       metadata: z.boolean().optional().describe('Clear title, author, subject, keywords and XMP metadata too (default true)'),
+      preview: z.boolean().optional().describe('Only show what would be removed (matches marked on page images); the document is not changed. Use it to let the user confirm first.'),
     }),
     annotations: { destructive: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
-      const areas = [...(a.areas ?? [])];
-      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects });
-      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects });
+      const areas: { page: number; rects: Rect[]; label?: string }[] = [...(a.areas ?? [])];
+      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects, label: h.text });
+      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects, label: `${h.kind}: ${h.text}` });
       if (!areas.length) return { text: 'Nothing matched — no changes made.' };
+      if (a.preview) {
+        const e = needEngine(ctx);
+        const byPage = new Map<number, Rect[]>();
+        for (const x of areas) byPage.set(x.page, [...(byPage.get(x.page) ?? []), ...x.rects]);
+        const pages = [...byPage.keys()].sort((x, y) => x - y);
+        const images: ToolImage[] = [];
+        for (const p of pages.slice(0, 4)) {
+          const r = await e.renderPage(d.bytes, p, { dpi: 80, marks: byPage.get(p), format: 'png' });
+          images.push({ data: r.data, mimeType: r.mimeType });
+        }
+        const list = areas.filter((x) => x.label).slice(0, 30).map((x) => `  p.${x.page}: ${x.label}`);
+        return {
+          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s) on page(s) ${pages.join(', ')} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}\nThose pages would become images (run ocr afterwards if they must stay searchable). Run redact again without preview to apply; it can be undone until the file is saved.`,
+          images,
+          data: { preview: true, pages, areas },
+        };
+      }
       let pagesDone: number[] = [];
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
         const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata });
@@ -1633,6 +1651,22 @@ tools.push(tool({
     };
   },
 }) as ToolDef);
+
+/** What cannot be recovered once the result is saved over the original (#39). */
+const IRREVERSIBLE: Record<string, string> = {
+  redact: 'the removed text and images are destroyed, not hidden',
+  sanitize: 'removed scripts, attachments, metadata and hidden data are gone',
+  flatten: 'annotations and form fields become fixed page content and can no longer be edited',
+  compress_as_images: 'pages become pictures: text, links and form fields are gone',
+  encrypt_pdf: 'the file opens only with the password; a lost password cannot be recovered',
+  delete_pages: 'the deleted pages are gone',
+  remove_annotations: 'the removed comments are gone',
+  remove_attachments: 'the removed files are gone',
+};
+for (const t of tools) {
+  const why = IRREVERSIBLE[t.name];
+  if (why) t.description += ` IRREVERSIBLE once saved: ${why}. Until save_pdf, undo restores the document; ask the user before saving over the original.`;
+}
 
 export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 

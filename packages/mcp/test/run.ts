@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, pades, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
@@ -136,6 +136,10 @@ async function main() {
   // security
   await call('select_document', { doc: 'rapor-annotated.pdf' });
   await call('open_pdf', { path: 'rapor-annotated.pdf', name: 'guvenlik.pdf' });
+  const verBefore = ctx.ws.get().version;
+  const prev = await call('redact', { sensitive: ['email', 'iban', 'tckn', 'phone'], query: 'Işık Yazılım', preview: true });
+  check((prev.data as any)?.preview && (prev.images?.length ?? 0) > 0 && /Işık Yazılım/.test(prev.text) && ctx.ws.get().version === verBefore, 'redact preview lists matches and changes nothing');
+  check(/IRREVERSIBLE once saved/.test(toolMap.get('redact')!.description), 'irreversible tools say so');
   const red = await call('redact', { sensitive: ['email', 'iban', 'tckn', 'phone'], query: 'Işık Yazılım' });
   check(/Redacted pages/.test(red.text), 'redaction applied');
   const after = await call('search_text', { query: 'example.com' });

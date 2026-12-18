@@ -8,7 +8,8 @@ Workflow: open_pdf (or create_pdf / text_to_pdf) → inspect (get_info, get_text
 - Every edit is recorded: undo / redo / get_history. Nothing touches disk until save_pdf.
 - Coordinates: PDF points on the page as displayed, origin TOP-LEFT, y downward (A4 = 595x842). render_page grid=true shows a labelled grid; search_text and get_text_layout return exact rects you can reuse.
 - run_pipeline applies many steps atomically (all-or-nothing).
-- redact really removes content; whiteout only covers it. Verify sensitive work with render_page.
+- redact really removes content; whiteout only covers it. Call redact with preview=true first and show the user what will go; verify afterwards with render_page.
+- Tools marked IRREVERSIBLE (redact, sanitize, flatten, encrypt_pdf…) can be undone only until save_pdf. save_pdf keeps the replaced file as <name>.bak.pdf. Editing a signed PDF invalidates its signatures: the result then carries a ⚠ warning to pass on.
 - Turkish and any Unicode text work everywhere (embedded Noto Sans).
 - If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.`;
 

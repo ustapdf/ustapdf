@@ -37,6 +37,26 @@ export function mountViewer(el: HTMLElement) {
     clearTimeout(selTimer);
     selTimer = setTimeout(readSelection, 250);
   });
+  // hand tool (or Space held, or the middle button): drag to scroll
+  viewerEl.addEventListener('pointerdown', (e) => {
+    const pan = e.button === 1 || (e.button === 0 && (app.tool === 'hand' || document.body.classList.contains('space-pan')));
+    if (!pan || (e.target as HTMLElement).closest('textarea,input,.edit-text')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sx = e.clientX, sy = e.clientY, l0 = viewerEl.scrollLeft, t0 = viewerEl.scrollTop;
+    viewerEl.setPointerCapture(e.pointerId);
+    document.body.classList.add('panning');
+    const move = (m: PointerEvent) => { viewerEl.scrollLeft = l0 - (m.clientX - sx); viewerEl.scrollTop = t0 - (m.clientY - sy); };
+    const up = () => {
+      document.body.classList.remove('panning');
+      viewerEl.removeEventListener('pointermove', move);
+      viewerEl.removeEventListener('pointerup', up);
+      viewerEl.removeEventListener('pointercancel', up);
+    };
+    viewerEl.addEventListener('pointermove', move);
+    viewerEl.addEventListener('pointerup', up);
+    viewerEl.addEventListener('pointercancel', up);
+  }, { capture: true });
   app.goto = goto;
   app.refreshViewer = (force) => void build(force);
 }

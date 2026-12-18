@@ -4,7 +4,7 @@ const tr = {
   dropHere: 'PDF dosyalarını buraya bırakın', or: 'veya', chooseFile: 'Dosya seç', createBlank: 'Boş belge oluştur',
   welcome: 'Yapay zekâ uyumlu, açık kaynak PDF editörü', privacy: 'Dosyalarınız bilgisayarınızdan çıkmaz.',
   pages: 'Sayfalar', tools: 'Araçlar', ai: 'AI Asistan', props: 'Belge', forms: 'Form',
-  t_select: 'Seç', t_text: 'Metin ekle', t_edittext: 'Metni düzenle', t_highlight: 'Vurgula', t_underline: 'Altını çiz', t_strike: 'Üstünü çiz', t_note: 'Not',
+  t_select: 'Seç', t_hand: 'El (kaydır)', t_text: 'Metin ekle', t_edittext: 'Metni düzenle', t_highlight: 'Vurgula', t_underline: 'Altını çiz', t_strike: 'Üstünü çiz', t_note: 'Not',
   t_pen: 'Kalem', t_rect: 'Dikdörtgen', t_ellipse: 'Elips', t_arrow: 'Ok', t_line: 'Çizgi', t_image: 'Resim', t_signature: 'İmza',
   t_whiteout: 'Beyazlat', t_redact: 'Karart', t_link: 'Bağlantı', t_stamp: 'Damga', t_model3d: '3B Model', t_eraser: 'Açıklama sil',
   rotateL: 'Sola döndür', rotateR: 'Sağa döndür', del: 'Sil', duplicate: 'Çoğalt', extract: 'Ayrı belge yap', insertBlank: 'Boş sayfa ekle',
@@ -23,7 +23,7 @@ const tr = {
   password: 'Bu PDF parola korumalı. Parolayı girin:', filesHint: 'Dosya gerektiren araçlar için dosyayı pencereye sürükleyin.',
   view3d: '3B görüntüle', export: 'Dışa aktar', reset: 'Sıfırla', wireframe: 'Tel kafes',
   r_edit: 'Düzenle', r_comment: 'Yorum', r_protect: 'Koruma', r_convert: 'Dönüştür', fillForm: 'Formu doldur',
-  allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın',
+  allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın', toggleThumbs: 'Sayfa önizleme panelini aç/kapat', toggleSide: 'Sağ paneli (AI Asistan, Araçlar…) aç/kapat',
 };
 
 type Dict = typeof tr;
@@ -34,7 +34,7 @@ const en: Dict = {
   dropHere: 'Drop PDF files here', or: 'or', chooseFile: 'Choose file', createBlank: 'Create blank document',
   welcome: 'AI-native, open-source PDF editor', privacy: 'Your files never leave your computer.',
   pages: 'Pages', tools: 'Tools', ai: 'AI Assistant', props: 'Document', forms: 'Form',
-  t_select: 'Select', t_text: 'Add text', t_edittext: 'Edit text', t_highlight: 'Highlight', t_underline: 'Underline', t_strike: 'Strike out', t_note: 'Note',
+  t_select: 'Select', t_hand: 'Hand (pan)', t_text: 'Add text', t_edittext: 'Edit text', t_highlight: 'Highlight', t_underline: 'Underline', t_strike: 'Strike out', t_note: 'Note',
   t_pen: 'Pen', t_rect: 'Rectangle', t_ellipse: 'Ellipse', t_arrow: 'Arrow', t_line: 'Line', t_image: 'Image', t_signature: 'Signature',
   t_whiteout: 'White-out', t_redact: 'Redact', t_link: 'Link', t_stamp: 'Stamp', t_model3d: '3D model', t_eraser: 'Delete annotation',
   rotateL: 'Rotate left', rotateR: 'Rotate right', del: 'Delete', duplicate: 'Duplicate', extract: 'Extract to new', insertBlank: 'Insert blank page',
@@ -53,7 +53,7 @@ const en: Dict = {
   password: 'This PDF is password protected. Enter the password:', filesHint: 'For tools that need a file, drag the file into the window.',
   view3d: 'View in 3D', export: 'Export', reset: 'Reset', wireframe: 'Wireframe',
   r_edit: 'Edit', r_comment: 'Comment', r_protect: 'Protect', r_convert: 'Convert', fillForm: 'Fill form',
-  allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab',
+  allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab', toggleThumbs: 'Show/hide the page thumbnails', toggleSide: 'Show/hide the side panel (AI Assistant, Tools…)',
 };
 
 export const lang: 'tr' | 'en' = (localStorage.getItem('ustapdf.lang') as any) ?? (navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en');

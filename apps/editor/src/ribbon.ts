@@ -17,7 +17,7 @@ const sel = () => pagesArg();
 
 const CATS: Record<Cat, Item[]> = {
   edit: [
-    { mode: 'select' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { mode: 'whiteout' },
+    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { mode: 'whiteout' },
     { tool: 'replace_text' }, { tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }, { tool: 'add_qr_code' }, { tool: 'add_attachment' },
   ],
   comment: [

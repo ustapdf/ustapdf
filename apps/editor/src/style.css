@@ -39,9 +39,19 @@ textarea { resize: vertical; }
 .tab .x { opacity: .5; border: none; background: none; padding: 0 2px; }
 .tab .dirty { color: var(--accent); }
 
-.main { display: grid; grid-template-columns: 170px 1fr 360px; min-height: 0; background: var(--panel); border-top: 1px solid var(--line); }
+.main { display: grid; grid-template-columns: 170px minmax(0, 1fr) 360px; min-height: 0; background: var(--panel); border-top: 1px solid var(--line); }
 .main.noside .rightpanel { display: none; }
-.main.noside { grid-template-columns: 170px 1fr; }
+.main.noside { grid-template-columns: 170px minmax(0, 1fr); }
+.main.nothumbs .thumbs { display: none; }
+.main.nothumbs { grid-template-columns: minmax(0, 1fr) 360px; }
+.main.nothumbs.noside { grid-template-columns: minmax(0, 1fr); }
+.topbar .ptoggle { display: inline-flex; align-items: center; padding: 4px 7px; }
+.topbar .ptoggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.topbar .ptoggle[aria-pressed="true"] { background: var(--accent-soft, #e6eefc); border-color: var(--accent); color: var(--accent); }
+/* hand tool: drag the pages around */
+body.mode-hand .viewer, body.space-pan .viewer { cursor: grab; }
+body.mode-hand .page .textLayer, body.space-pan .page .textLayer, body.mode-hand .page .annotationLayer, body.space-pan .page .annotationLayer { pointer-events: none; }
+body.panning .viewer, body.panning .viewer * { cursor: grabbing !important; user-select: none; }
 
 .thumbs { overflow-y: auto; border-right: 1px solid var(--line); padding: 8px; background: var(--bg); }
 .thumbbar { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 8px; position: sticky; top: -8px; background: var(--bg); padding: 4px 0; z-index: 2; }

@@ -4,7 +4,7 @@ import { callTool, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, t } from './i18n';
-import { ask, fileBytes, h, pickFiles, run, toast } from './ui';
+import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
@@ -30,7 +30,17 @@ const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });
 const viewer = h('div', { class: 'viewer' });
 const right = h('div', { class: 'rightpanel' });
-const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}` }, thumbs, viewer, right);
+const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, thumbs, viewer, right);
+/** Show or hide a side panel; the button shows whether it is open. */
+function panelToggle(cls: string, key: string, tip: string, ic: string) {
+  const b = h('button', { class: 'ptoggle', title: tip, 'aria-label': tip }, icon(ic)) as HTMLButtonElement;
+  const sync = () => b.setAttribute('aria-pressed', String(!main.classList.contains(cls)));
+  b.onclick = () => { main.classList.toggle(cls); localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1'); sync(); };
+  sync();
+  return Object.assign(b, { sync });
+}
+const thumbsBtn = panelToggle('nothumbs', 'ustapdf.thumbs', t.toggleThumbs, 'panelLeft');
+const sideBtn = panelToggle('noside', 'ustapdf.side', t.toggleSide, 'panelRight');
 
 const topbar = h('div', { class: 'topbar' },
   h('div', { class: 'brand', html: `<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>UstaPDF` }),
@@ -45,12 +55,7 @@ const topbar = h('div', { class: 'topbar' },
   bridgePill,
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
   h('button', { title: 'TR / EN', onclick: () => { localStorage.setItem('ustapdf.lang', lang === 'tr' ? 'en' : 'tr'); location.reload(); } }, lang.toUpperCase()),
-  h('button', {
-    title: t.ai, onclick: () => {
-      main.classList.toggle('noside');
-      localStorage.setItem('ustapdf.side', main.classList.contains('noside') ? '0' : '1');
-    },
-  }, '☰'));
+  thumbsBtn, sideBtn);
 
 root.replaceChildren(topbar, ribbon, tabs, main);
 mountViewer(viewer);
@@ -62,7 +67,7 @@ mountRibbon(ribbon, [
   h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
   zoomInd,
   h('button', { title: t.zoomIn, onclick: () => setZoom(app.zoom * 1.2) }, '+'),
-], () => { main.classList.remove('noside'); localStorage.setItem('ustapdf.side', '1'); });
+], () => { main.classList.remove('noside'); localStorage.setItem('ustapdf.side', '1'); sideBtn.sync(); });
 
 /* ------------------------------------------------------------------ tools */
 
@@ -72,6 +77,7 @@ app.setTool = (tl) => {
   updateOverlays();
   app.viewChanged();
   document.body.classList.toggle('mode-edittext', tl === 'edittext');
+  document.body.classList.toggle('mode-hand', tl === 'hand');
   if (['highlight', 'underline', 'strike'].includes(tl)) toast(lang === 'tr' ? 'İşaretlemek için metni seçin.' : 'Select text to mark it.');
   if (tl === 'edittext') toast(t.editTextHint);
 };
@@ -243,9 +249,14 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key === '-') { e.preventDefault(); setZoom(app.zoom / 1.2); return; }
   if (e.key === 'Delete' && app.selPages.size) { void deleteSelected(); return; }
   if (e.key === 'Escape') { app.setTool('select'); return; }
+  if (!mod && !e.altKey && e.key.toLowerCase() === 'h') { app.setTool(app.tool === 'hand' ? 'select' : 'hand'); return; }
+  if (e.key === ' ' && !e.repeat) { e.preventDefault(); document.body.classList.add('space-pan'); return; }
   if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { const d = activeDoc(); if (d && app.page < d.pageCount) app.goto(app.page + 1); return; }
   if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { if (app.page > 1) app.goto(app.page - 1); return; }
 });
+
+document.addEventListener('keyup', (e) => { if (e.key === ' ') document.body.classList.remove('space-pan'); });
+window.addEventListener('blur', () => document.body.classList.remove('space-pan'));
 
 /* ------------------------------------------------------------------ drag & drop files */
 

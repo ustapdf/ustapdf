@@ -22,6 +22,8 @@ const SHORTCUTS: [string, string, string][] = [
   ['← → / PgUp PgDn', 'Önceki / sonraki sayfa', 'Previous / next page'],
   ['Delete', 'Seçili sayfaları sil', 'Delete selected pages'],
   ['Esc', 'Seç aracına dön', 'Back to the Select tool'],
+  ['H', 'El aracı (sayfayı sürükleyerek kaydır)', 'Hand tool (drag to scroll)'],
+  ['Space', 'Boşluk tuşunu basılı tut: geçici el aracı', 'Hold Space: temporary hand tool'],
   ['F1', 'Bu yardım', 'This help'],
 ];
 

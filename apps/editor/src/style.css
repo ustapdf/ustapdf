@@ -190,3 +190,5 @@ ul.tree li > a:hover { color: var(--accent); }
 .helpbody kbd { font: 12px ui-monospace, Consolas, monospace; background: #f1f4f9; border: 1px solid #d5dbe5; border-radius: 4px; padding: 1px 5px; }
 .helpbody.about { text-align: center; width: min(400px, 86vw); }
 .aboutname { font-size: 20px; font-weight: 600; margin-top: 6px; }
+
+#doc-attachments.flash { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; transition: outline-color .4s; }

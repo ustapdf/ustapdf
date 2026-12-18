@@ -108,13 +108,17 @@ const ENUM_EN: Record<string, string> = {
 };
 const enumLabel = (v: string) => (lang === 'tr' ? ENUM_TR : ENUM_EN)[v] ?? v;
 
-export function buildForm(tl: ToolDef): HTMLElement {
+/** onChanged: called instead of showing the result when the tool changed the active document. */
+export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => void } = {}): HTMLElement {
   const schema = toolJsonSchema(tl) as any;
   const props: Record<string, any> = schema.properties ?? {};
   const required = new Set<string>(schema.required ?? []);
   const form = h('form', { class: 'tform' }) as HTMLFormElement;
   form.append(h('div', { class: 'desc' }, tl.description));
   const getters: Record<string, () => unknown> = {};
+  // files still being read: Apply waits for them
+  const reading = new Set<Promise<void>>();
+  const track = (p: Promise<void>) => { reading.add(p); void p.finally(() => reading.delete(p)); };
   for (const [key, p] of Object.entries(props)) {
     if (HIDDEN.has(key)) continue;
     const label = `${key}${required.has(key) ? ' *' : ''}`;
@@ -137,21 +141,21 @@ export function buildForm(tl: ToolDef): HTMLElement {
       // input files come from the user's computer
       const fi = h('input', { type: 'file' }) as HTMLInputElement;
       let name = '';
-      fi.addEventListener('change', async () => {
+      fi.addEventListener('change', () => track((async () => {
         const f = fi.files?.[0];
         if (!f) return;
         files.add(f.name, await fileBytes(f));
         name = f.name;
-      });
+      })()));
       getters[key] = () => name || undefined;
       form.append(h('label', { title: desc ?? '' }, label, fi));
     } else if (type === 'array' && p.items?.type === 'string' && /path/i.test(key)) {
       const fi = h('input', { type: 'file', multiple: true }) as HTMLInputElement;
       let names: string[] = [];
-      fi.addEventListener('change', async () => {
+      fi.addEventListener('change', () => track((async () => {
         names = [];
         for (const f of fi.files ?? []) { files.add(f.name, await fileBytes(f)); names.push(f.name); }
-      });
+      })()));
       getters[key] = () => (names.length ? names : undefined);
       form.append(h('label', { title: desc ?? '' }, label, fi));
     } else if (type === 'string') {
@@ -176,6 +180,7 @@ export function buildForm(tl: ToolDef): HTMLElement {
   form.append(btn, out);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    await Promise.all([...reading]);
     const args: Record<string, unknown> = {};
     for (const [k, g] of Object.entries(getters)) {
       const v = g();
@@ -184,7 +189,13 @@ export function buildForm(tl: ToolDef): HTMLElement {
     btn.disabled = true;
     btn.textContent = t.running;
     try {
-      showResult(out, await run(tl.name, args, { quiet: true }));
+      const before = activeDoc();
+      const v0 = before ? `${before.id}:${before.version}` : '';
+      const r = await run(tl.name, args, { quiet: true });
+      const after = activeDoc();
+      const changed = !r.isError && (after ? `${after.id}:${after.version}` : '') !== v0;
+      if (changed && opts.onChanged) opts.onChanged(r);
+      else showResult(out, r);
     } finally {
       btn.disabled = false;
       btn.textContent = t.run;
@@ -257,7 +268,7 @@ async function docPanel() {
       ' ', h('button', { class: 'link', title: t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')))) : h('div', { class: 'desc' }, '—')));
 
   // attachments
-  wrap.append(h('section', {}, h('h4', {}, `${t.attachments} (${atts.length})`),
+  wrap.append(h('section', { id: 'doc-attachments' }, h('h4', {}, `${t.attachments} (${atts.length})`),
     atts.length ? h('ul', { class: 'tree' }, ...atts.map((a) => h('li', {},
       h('a', { href: '#', onclick: async (e: Event) => { e.preventDefault(); download(a.name, await docOps.getAttachment(d.bytes, a.name)); } }, `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`)))) : h('div', { class: 'desc' }, '—')));
 

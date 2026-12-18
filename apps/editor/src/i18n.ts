@@ -23,7 +23,7 @@ const tr = {
   password: 'Bu PDF parola korumalı. Parolayı girin:', filesHint: 'Dosya gerektiren araçlar için dosyayı pencereye sürükleyin.',
   view3d: '3B görüntüle', export: 'Dışa aktar', reset: 'Sıfırla', wireframe: 'Tel kafes',
   r_edit: 'Düzenle', r_comment: 'Yorum', r_protect: 'Koruma', r_convert: 'Dönüştür', fillForm: 'Formu doldur',
-  allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın', toggleThumbs: 'Sayfa önizleme panelini aç/kapat', toggleSide: 'Sağ paneli (AI Asistan, Araçlar…) aç/kapat',
+  allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın', toggleThumbs: 'Sayfa önizleme panelini aç/kapat', doneSaveHint: 'tamamlandı. Dosyaya yazmak için Kaydet (Ctrl+S).', attachedHint: 'Dosya PDF\'e eklendi; sağdaki Belge sekmesinde “Ekler” altında görünür. Dosyaya yazmak için Kaydet (Ctrl+S).', toggleSide: 'Sağ paneli (AI Asistan, Araçlar…) aç/kapat',
 };
 
 type Dict = typeof tr;
@@ -53,7 +53,7 @@ const en: Dict = {
   password: 'This PDF is password protected. Enter the password:', filesHint: 'For tools that need a file, drag the file into the window.',
   view3d: 'View in 3D', export: 'Export', reset: 'Reset', wireframe: 'Wireframe',
   r_edit: 'Edit', r_comment: 'Comment', r_protect: 'Protect', r_convert: 'Convert', fillForm: 'Fill form',
-  allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab', toggleThumbs: 'Show/hide the page thumbnails', toggleSide: 'Show/hide the side panel (AI Assistant, Tools…)',
+  allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab', toggleThumbs: 'Show/hide the page thumbnails', doneSaveHint: 'done. Save (Ctrl+S) to write it to the file.', attachedHint: 'The file was attached to the PDF; it is listed under “Attachments” in the Document tab on the right. Save (Ctrl+S) to write it to the file.', toggleSide: 'Show/hide the side panel (AI Assistant, Tools…)',
 };
 
 export const lang: 'tr' | 'en' = (localStorage.getItem('ustapdf.lang') as any) ?? (navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en');

@@ -5,7 +5,7 @@ import { files } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
-import { fileBytes, h, icon, ICONS, modal, pickFiles, run } from './ui';
+import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 
 type Cat = 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 type Item =
@@ -168,7 +168,27 @@ function cmdIcon(name: string) {
 }
 
 function openToolDialog(def: ToolDef) {
-  const form = buildForm(def);
+  const title = toolTitle(def.name, def.title);
+  const form = buildForm(def, {
+    // the document changed: close the dialog and say so (results of read-only tools stay in the dialog)
+    onChanged: () => {
+      (document.querySelector('.modal-bg') as HTMLElement | null)?.dispatchEvent(new MouseEvent('click'));
+      if (def.name === 'add_attachment') {
+        showPanel('doc'); onShowTools(); toast(t.attachedHint, false, 6000);
+        // the panel re-renders after the change: bring the attachment list into view, briefly marked
+        let tries = 0;
+        const reveal = () => {
+          const sec = document.getElementById('doc-attachments');
+          if (!sec && tries++ < 20) { setTimeout(reveal, 150); return; }
+          sec?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          sec?.classList.add('flash');
+          setTimeout(() => sec?.classList.remove('flash'), 1800);
+        };
+        setTimeout(reveal, 300);
+      }
+      else toast(`${title}: ${t.doneSaveHint}`, false, 5000);
+    },
+  });
   form.classList.add('dialog');
-  void modal(toolTitle(def.name, def.title), form, [{ label: t.close }]);
+  void modal(title, form, [{ label: t.close }]);
 }

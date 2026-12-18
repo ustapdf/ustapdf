@@ -2,9 +2,12 @@ name: Release
 
 # Push a tag such as v0.2.0 to publish. The versions in packages/*/package.json,
 # apps/editor/package.json and server.json must already match the tag.
+# A test tag such as v0.1.0-beta.3 (versions still 0.1.0) builds every installer and .mcpb for
+# Windows, macOS and Linux into a draft pre-release, but publishes nothing to npm, the MCP
+# registry or the Store.
 on:
   push:
-    tags: ["v*", "!v*-*"] # v1.2.3 only; test tags such as v1.2.3-beta.1 are published by hand
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -17,7 +20,7 @@ jobs:
       - name: Versions match the tag
         run: |
           node -e '
-            const v = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const v = process.env.GITHUB_REF_NAME.replace(/^v/, "").replace(/-.*$/, "");
             const fs = require("fs");
             const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
             const core = read("packages/core/package.json"), mcp = read("packages/mcp/package.json");
@@ -30,6 +33,7 @@ jobs:
 
   npm:
     needs: check
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -123,7 +127,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
           shopt -s nullglob
           files=(apps/editor/release/*.dmg apps/editor/release/*.AppImage apps/editor/release/*.deb)
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
@@ -207,13 +211,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir=out; [ "$SIGN" = "true" ] && dir=out-signed
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
           gh release upload "$GITHUB_REF_NAME" "$dir"/*.exe --clobber
 
   # Microsoft Store package. Partner Center signs it after certification; upload the .appx
   # from the draft release to Partner Center. Identity values are repository variables.
   store:
     needs: check
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: windows-latest
     permissions:
       contents: write
@@ -235,7 +240,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
           for f in apps/editor/release/*.appx; do cp "$f" "UstaPDF-${GITHUB_REF_NAME#v}-store-x64.appx"; done
           gh release upload "$GITHUB_REF_NAME" UstaPDF-*-store-x64.appx --clobber
 
@@ -265,5 +270,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
           gh release upload "$GITHUB_REF_NAME" packaging/mcpb/out/*.mcpb --clobber

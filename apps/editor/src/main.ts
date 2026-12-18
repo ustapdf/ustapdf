@@ -11,6 +11,7 @@ import { mountPanels } from './panels';
 import { mountRibbon, renderRibbon } from './ribbon';
 import { bridge, startBridge } from './bridge';
 import { editorValidator } from './validator';
+import { showHelp } from './help';
 
 ctx.validator = editorValidator;
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
@@ -42,6 +43,7 @@ const topbar = h('div', { class: 'topbar' },
   h('span', { class: 'spacer' }),
   searchInput,
   bridgePill,
+  h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
   h('button', { title: 'TR / EN', onclick: () => { localStorage.setItem('ustapdf.lang', lang === 'tr' ? 'en' : 'tr'); location.reload(); } }, lang.toUpperCase()),
   h('button', {
     title: t.ai, onclick: () => {
@@ -230,6 +232,7 @@ document.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement).tagName;
   const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement).isContentEditable;
   const mod = e.ctrlKey || e.metaKey;
+  if (e.key === 'F1') { e.preventDefault(); if (!document.querySelector('.modal-bg')) showHelp(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void app.save(e.shiftKey); return; }
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); void openDialog(); return; }
   if (typing) return;

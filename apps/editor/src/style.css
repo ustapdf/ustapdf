@@ -168,3 +168,15 @@ ul.tree li > a:hover { color: var(--accent); }
 .sigpad { background: #fff; border: 1px solid var(--line); border-radius: 8px; touch-action: none; cursor: crosshair; }
 .busy { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 50% 100%; animation: busy 1s linear infinite; z-index: 99; }
 @keyframes busy { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+
+/* help & about */
+.helpbody { width: min(560px, 86vw); max-height: 66vh; overflow-y: auto; font-size: 13px; line-height: 1.5; }
+.helpsec h4 { margin: 12px 0 4px; font-size: 13px; }
+.helpsec:first-child h4 { margin-top: 0; }
+.helpsec ul { margin: 0; padding-left: 18px; }
+.helpsec p { margin: 4px 0; }
+.helpbody table.keys { border-collapse: collapse; }
+.helpbody table.keys td { padding: 2px 12px 2px 0; }
+.helpbody kbd { font: 12px ui-monospace, Consolas, monospace; background: #f1f4f9; border: 1px solid #d5dbe5; border-radius: 4px; padding: 1px 5px; }
+.helpbody.about { text-align: center; width: min(400px, 86vw); }
+.aboutname { font-size: 20px; font-weight: 600; margin-top: 6px; }

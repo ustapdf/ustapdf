@@ -15,6 +15,7 @@ import { showHelp } from './help';
 import { recorder } from './recorder';
 import { initWatchedFolders } from './workflows';
 import { watchBridge } from './activity';
+import { connectDialog } from './connect';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -34,7 +35,7 @@ const zoomInd = h('button', { title: t.fitWidth, onclick: () => fitWidth(), styl
 const undoBtn = h('button', { title: `${t.undo} (Ctrl+Z)`, onclick: () => undo() }, '↶') as HTMLButtonElement;
 const redoBtn = h('button', { title: `${t.redo} (Ctrl+Y)`, onclick: () => redo() }, '↷') as HTMLButtonElement;
 const searchInput = h('input', { class: 'search', type: 'search', placeholder: t.search }) as HTMLInputElement;
-const bridgePill = h('span', { class: 'pill', title: t.bridgeTip }, h('span', { class: 'dot' }), t.bridgeOff);
+const bridgePill = h('span', { class: 'pill', title: t.bridgeTip, style: { cursor: 'pointer' }, onclick: () => void connectDialog() }, h('span', { class: 'dot' }), t.bridgeOff);
 const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });

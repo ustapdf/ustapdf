@@ -109,6 +109,7 @@ const backedUp = new Set();
 
 require('./verapdf.cjs').register(ipcMain, app);
 require('./pkihttp.cjs').register(ipcMain, app, safeStorage);
+require('./claude.cjs').register(ipcMain, app, shell);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 

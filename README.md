@@ -227,6 +227,8 @@ npm run desktop -w @ustapdf/editor   # masaüstü uygulaması
 npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşınabilir sürüm
 ```
 
+**Claude'a bağlanma:** Editörün üst çubuğundaki **Claude bağlı / MCP köprüsü yok** göstergesine tıklayın. Masaüstü uygulaması UstaPDF eklentisini Claude Desktop'a kurar (eklenti kurulum dosyasının içindedir; yoksa sürüm sayfasından indirilir). Node.js gerekmez. Claude Code ve diğer istemciler için komutlar aynı pencerede kopyalanabilir. `dist:*` komutları eklentiyi kuruluma ekler (`USTAPDF_NO_MCPB=1` eklemez).
+
 `dist:mac` ve `dist:linux` komutları macOS (dmg) ve Linux (AppImage, deb) paketlerini üretir.
 
 - **Arayüz:** sol tarafta sayfa küçük resimleri (çoklu seçim, sürükle-bırak ile sıralama, döndürme, silme, çoğaltma); ortada sayfa görünümü (seçilebilir metin katmanıyla); araç çubuğunda 19 araç; sağda dört sekme: AI Asistan, Araçlar (her işlem için otomatik oluşturulan form), Belge, Form.

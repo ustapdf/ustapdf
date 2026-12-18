@@ -233,7 +233,7 @@
   },
   {
     "name": "redact",
-    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images)."
+    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alter..."
   },
   {
     "name": "encrypt_pdf",
@@ -257,7 +257,7 @@
   },
   {
     "name": "ocr",
-    "description": "Recognise text on scanned/image pages and add an invisible, selectable & searchable text layer. lang: tesseract codes joined by \"+\", default \"tur+eng\". Pages..."
+    "description": "Recognise text on scanned/image pages. mode \"searchable\" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly ..."
   },
   {
     "name": "export_images",
@@ -354,6 +354,26 @@
   {
     "name": "run_pipeline",
     "description": "Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back."
+  },
+  {
+    "name": "save_workflow",
+    "description": "Save a named, reusable workflow: the same steps run_pipeline takes, run later on any document with run_workflow (in the editor too)."
+  },
+  {
+    "name": "list_workflows",
+    "description": "List the saved workflows with their steps and parameters."
+  },
+  {
+    "name": "run_workflow",
+    "description": "Run a saved workflow on a document as ONE transaction (rolled back entirely if a step fails) and one undo step. params fills its {{placeholders}}; declared d..."
+  },
+  {
+    "name": "delete_workflow",
+    "description": "Delete a saved workflow."
+  },
+  {
+    "name": "batch_process",
+    "description": "Apply a saved workflow (or a list of steps like run_pipeline) to many PDF files on disk: the files of a folder (pattern, default *.pdf) and/or explicit paths."
   },
   {
     "name": "editor_status",

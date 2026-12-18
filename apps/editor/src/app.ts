@@ -73,6 +73,10 @@ export interface DesktopApi {
   pkiHttp?(url: string, body?: Uint8Array, contentType?: string): Promise<Uint8Array>;
   /** the user's time-stamp server; the password stays in the main process */
   tsaGet?(): Promise<TsaInfo | null>;
+  /** Claude Desktop installed? extension bundled with this app? */
+  claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */
+  claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string }>;
   tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;

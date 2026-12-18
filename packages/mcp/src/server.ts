@@ -11,7 +11,16 @@ Workflow: open_pdf (or create_pdf / text_to_pdf) → inspect (get_info, get_text
 - redact really removes content; whiteout only covers it. Call redact with preview=true first and show the user what will go; verify afterwards with render_page.
 - Tools marked IRREVERSIBLE (redact, sanitize, flatten, encrypt_pdf…) can be undone only until save_pdf. save_pdf keeps the replaced file as <name>.bak.pdf. Editing a signed PDF invalidates its signatures: the result then carries a ⚠ warning to pass on.
 - Turkish and any Unicode text work everywhere (embedded Noto Sans, Noto Serif for Times-like and Noto Sans Mono for Courier-like text).
-- If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.`;
+- If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.
+Recipes (which tools, in which order):
+- Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat form)? add_text at positions found with get_text_layout / render_page grid=true.
+- Change existing text: search_text (exact spelling) → replace_text (keeps font, size and colour) → render_page. Scanned page: ocr mode=editable first.
+- Scanned document: ocr (lang tur+eng) → search_text to verify → save_pdf.
+- Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.
+- Sign: all edits first → sign_pdf (timestamp=true, ltv=true for long-term) → verify_signatures → save_pdf. Never edit after signing.
+- Archive: convert_to_pdfa → check_pdfa. Merge / split / reorder: merge_documents, split_document, move_pages / reorder_pages.
+- Same steps for many files: save_workflow once, then batch_process (folder or paths) or run_workflow per document.
+- Several edits that must succeed together: run_pipeline.`;
 
 function toMcp(r: ToolResult) {
   const content: any[] = [{ type: 'text', text: r.text }];
@@ -163,6 +172,10 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
     `Open "${a.file}" and run ocr with lang "${a.language ?? 'tur+eng'}". Verify with search_text for a few words you can see in render_page, then save_pdf as a "-ocr" file.`);
   p('review_contract', 'Review a contract', 'Highlight risks and add comments', { file }, (a) =>
     `Open "${a.file}" and read it fully with get_text. Identify obligations, deadlines, payment terms, penalties, termination, liability and unusual clauses. For each, highlight_text the exact phrase (yellow = info, red via color for risk) with a short note explaining it, then give me a summary table with page numbers. Do not save until I approve.`);
+  p('edit_scanned', 'Edit a scanned document', 'OCR a scan into editable text, then change it', { file, changes: z.string().describe('What to change, free text') }, (a) =>
+    `Open "${a.file}". Look at the first page with render_page. Run ocr with mode "editable" and lang "tur+eng". Then make these changes with search_text + replace_text, one at a time, checking each with render_page: ${a.changes}. Tell me about any word OCR misread. Save to a new file name (keep the original).`);
+  p('sign_document', 'Sign a document', 'Final checks, digital signature with time-stamp and validation data', { file, certificate: z.string().describe('.p12 / .pfx path') }, (a) =>
+    `Open "${a.file}". Make sure every edit is done first (a signature breaks on any later edit). Ask me for the certificate password, the reason and whether the signature should be visible (then where). Call sign_pdf with certificatePath "${a.certificate}", timestamp=true and ltv=true, run verify_signatures, and save_pdf to a new file name.`);
   p('build_bookmarks', 'Create bookmarks from headings', 'Generate a table of contents', { file }, (a) =>
     `Open "${a.file}", detect headings with get_text_layout (larger font sizes) across pages, build a nested outline and apply it with set_outline. Show me the tree, then save.`);
 

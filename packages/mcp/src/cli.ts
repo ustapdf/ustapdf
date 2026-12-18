@@ -29,7 +29,7 @@ Usage: ustapdf-mcp [options]
   --no-bridge        Do not start the live editor bridge / web editor
   --root <dir>       Working folder for relative paths (default: current folder)
   --sandbox          Refuse file paths outside --root
-  --tools <list>     "all" or categories: document,inspect,pages,content,annotate,forms,security,convert,automation
+  --tools <list>     "all" or categories: document,inspect,pages,content,annotate,forms,security,convert,model3d,automation
   --setup            Install veraPDF (PDF/A + PDF/UA validator) and, if missing, Java now, then exit.
                      Otherwise this happens automatically the first time a validation is needed.
 

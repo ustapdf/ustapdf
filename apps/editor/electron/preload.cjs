@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   pkiHttp: (url, body, contentType) => ipcRenderer.invoke('ustapdf:pki-http', url, body, contentType),
   tsaGet: () => ipcRenderer.invoke('ustapdf:tsa-get'),
   claudeStatus: () => ipcRenderer.invoke('ustapdf:claude-status'),
+  updateCheck: () => ipcRenderer.invoke('ustapdf:update-check'),
   claudeInstall: (allowDownload) => ipcRenderer.invoke('ustapdf:claude-install', allowDownload),
   tsaSet: (o) => ipcRenderer.invoke('ustapdf:tsa-set', o),
   readWorkflows: () => ipcRenderer.invoke('ustapdf:workflows-read'),

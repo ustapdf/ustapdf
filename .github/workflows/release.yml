@@ -118,6 +118,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Record the release tag (update check)
+        shell: bash
+        run: echo "{\"tag\":\"$GITHUB_REF_NAME\"}" > apps/editor/electron/release.json
       - name: Build installer
         run: npm run dist:${{ matrix.target }} -w @ustapdf/editor -- --publish never
         env:
@@ -152,6 +155,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Record the release tag (update check)
+        shell: bash
+        run: echo "{\"tag\":\"$GITHUB_REF_NAME\"}" > apps/editor/electron/release.json
       - name: Build the unpacked app
         run: npm run dist:win -w @ustapdf/editor -- --dir --publish never
 

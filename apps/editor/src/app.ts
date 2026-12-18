@@ -75,6 +75,8 @@ export interface DesktopApi {
   tsaGet?(): Promise<TsaInfo | null>;
   /** Claude Desktop installed? extension bundled with this app? */
   claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  /** newest release after this build, from GitHub */
+  updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string } | null }>;
   /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */
   claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string }>;
   tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;

@@ -17,3 +17,4 @@ packages/mcp/editor/
 *.pfx
 .claude/settings.local.json
 packaging/mcpb/out/
+apps/editor/electron/release.json

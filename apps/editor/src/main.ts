@@ -16,6 +16,7 @@ import { recorder } from './recorder';
 import { initWatchedFolders } from './workflows';
 import { watchBridge } from './activity';
 import { connectDialog } from './connect';
+import { initUpdates } from './update';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -292,6 +293,7 @@ window.addEventListener('beforeunload', (e) => {
 
 initWatchedFolders();
 watchBridge();
+initUpdates();
 startBridge((on) => {
   bridgePill.classList.toggle('on', on);
   bridgePill.lastChild!.textContent = on ? t.bridgeOn : t.bridgeOff;

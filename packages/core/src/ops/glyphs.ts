@@ -188,6 +188,8 @@ export interface ShowInfo {
   tlm: Matrix; fontRes: string; rise: number; fill: string;
   glyphs: Glyph[];
   opaque: boolean;
+  /** drawn invisibly (render mode 3/7 or fill alpha 0), e.g. an OCR text layer over a scan */
+  invisible: boolean;
 }
 
 export interface PageGlyphs { ops: Operation[]; shows: Map<number, ShowInfo>; glyphs: Glyph[]; opaque: number }
@@ -209,19 +211,27 @@ export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
     if (!f) { const d = fontsDict?.lookup(N(name)); f = fontInfo(doc, d instanceof PDFDict ? d : undefined); fontCache.set(name, f); }
     return f;
   };
+  const gsDict = page.node.Resources()?.lookupMaybe(N('ExtGState'), PDFDict);
+  const gsAlpha = (name: string): number | undefined => {
+    const d = gsDict?.lookup(N(name));
+    const ca = d instanceof PDFDict ? d.lookup(N('ca')) : undefined;
+    return ca instanceof PDFNumber ? ca.asNumber() : undefined;
+  };
   const shows = new Map<number, ShowInfo>();
   const glyphs: Glyph[] = [];
   let opaque = 0;
   let ctm: Matrix = [...IDENTITY] as Matrix;
-  const stack: { ctm: Matrix; tc: number; tw: number; th: number; tl: number; tfs: number; font: string; rise: number; fill: string; fillCs: string }[] = [];
+  const stack: { ctm: Matrix; tc: number; tw: number; th: number; tl: number; tfs: number; font: string; rise: number; fill: string; fillCs: string; tr: number; alpha: number }[] = [];
   let tm: Matrix = [...IDENTITY] as Matrix, tlm: Matrix = [...IDENTITY] as Matrix;
   let tc = 0, tw = 0, th = 1, tl = 0, tfs = 0, rise = 0, fontName = '', lineX = 0;
-  let fill = '', fillCs = '';
+  let fill = '', fillCs = '', tr = 0, alpha = 1;
   ops.forEach((op, k) => {
     const a = op.operands;
     switch (op.op) {
-      case 'q': stack.push({ ctm, tc, tw, th, tl, tfs, font: fontName, rise, fill, fillCs }); return;
-      case 'Q': { const s = stack.pop(); if (s) ({ ctm, tc, tw, th, tl, tfs, rise, fill, fillCs } = s), (fontName = s.font); return; }
+      case 'q': stack.push({ ctm, tc, tw, th, tl, tfs, font: fontName, rise, fill, fillCs, tr, alpha }); return;
+      case 'Q': { const s = stack.pop(); if (s) ({ ctm, tc, tw, th, tl, tfs, rise, fill, fillCs, tr, alpha } = s), (fontName = s.font); return; }
+      case 'Tr': tr = num(a[0]); return;
+      case 'gs': { const v = gsAlpha(a[0]?.text.slice(1) ?? ''); if (v !== undefined) alpha = v; return; }
       case 'cs': fillCs = op.raw; fill = op.raw; return;
       case 'sc': case 'scn': fill = `${fillCs} ${op.raw}`; return;
       case 'g': case 'rg': case 'k': fillCs = ''; fill = op.raw; return;
@@ -246,7 +256,7 @@ export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
     const parts: (number[] | number)[] = [];
     if (op.op === 'TJ' && last?.kind === 'array') for (const p of splitArray(last)) parts.push(typeof p === 'number' ? p : decodeString(p));
     else if (last && (last.kind === 'string' || last.kind === 'hex')) parts.push(decodeString(last));
-    const info: ShowInfo = { op: k, parts, font, scaleX: 0, tfs, th, tc, tw, ctm, tlm, fontRes: fontName, rise, fill, glyphs: [], opaque: !font.ok };
+    const info: ShowInfo = { op: k, parts, font, scaleX: 0, tfs, th, tc, tw, ctm, tlm, fontRes: fontName, rise, fill, glyphs: [], opaque: !font.ok, invisible: tr === 3 || tr === 7 || alpha <= 0.001 };
     const m0 = mul(tm, ctm);
     info.scaleX = Math.hypot(m0[0], m0[1]);
     if (!font.ok) {

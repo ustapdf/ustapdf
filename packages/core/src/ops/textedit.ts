@@ -59,6 +59,43 @@ function sampleColours(px: PagePixels, inner: Rect): { bg: RGB3; ink: RGB3 } {
   return { bg, ink };
 }
 
+/** The ink of a word group in an image (a scan): its box, how heavy the strokes are and the free room to its right. */
+interface InkBox { x0: number; x1: number; top: number; bottom: number; density: number; right: number }
+function inkBox(px: PagePixels, r: Rect, bg: RGB3, size: number): InkBox | undefined {
+  const { width, height, data, scale, region } = px;
+  const isInk = (x: number, y: number) => { const i = (y * width + x) * 4; return Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 120; };
+  const toX = (v: number) => Math.round((v - region.x) * scale), toY = (v: number) => Math.round((v - region.y) * scale);
+  // the text band: the estimated line, a little taller for accents and cedillas
+  const by0 = Math.max(0, toY(r.y - size * 0.25)), by1 = Math.min(height, toY(r.y + r.height + size * 0.25));
+  // table rules crossing the band are not text: skip rows that are mostly ink
+  const rule = new Uint8Array(height);
+  for (let y = by0; y < by1; y++) { let n = 0; for (let x = 0; x < width; x++) if (isInk(x, y)) n++; if (n > width * 0.5) { rule[y] = 1; if (y > by0) rule[y - 1] = 1; if (y + 1 < height) rule[y + 1] = 1; } }
+  const cols = new Uint8Array(width);
+  for (let x = 0; x < width; x++) for (let y = by0; y < by1; y++) if (!rule[y] && isInk(x, y)) { cols[x] = 1; break; }
+  // glyph clusters joined across letter and word gaps, keep the ones overlapping the estimate
+  const gap = Math.max(2, size * 0.6 * scale);
+  const blobs: [number, number][] = [];
+  for (let x = 0; x < width; x++) {
+    if (!cols[x]) continue;
+    const last = blobs[blobs.length - 1];
+    if (last && x - last[1] <= gap) last[1] = x + 1; else blobs.push([x, x + 1]);
+  }
+  const ex0 = toX(r.x), ex1 = toX(r.x + r.width);
+  const hit = blobs.filter(([a, b]) => Math.min(b, ex1) - Math.max(a, ex0) > 0);
+  if (!hit.length) return undefined;
+  const x0 = Math.min(...hit.map((b) => b[0])), x1 = Math.max(...hit.map((b) => b[1]));
+  // a table rule or frame is not text: stop at blobs much longer than the estimate
+  if ((x1 - x0) / scale > r.width * 1.8 + size * 2) return undefined;
+  let top = by1, bottom = by0, n = 0;
+  for (let y = by0; y < by1; y++) for (let x = x0; x < x1; x++) if (!rule[y] && isInk(x, y)) { n++; if (y < top) top = y; if (y > bottom) bottom = y; }
+  if (!n) return undefined;
+  const next = blobs.find(([a]) => a >= x1 + 1);
+  return {
+    x0: region.x + x0 / scale, x1: region.x + x1 / scale, top: region.y + top / scale, bottom: region.y + (bottom + 1) / scale,
+    density: n / ((x1 - x0) * (bottom + 1 - top)), right: region.x + (next ? next[0] : width) / scale,
+  };
+}
+
 /** Find the horizontal extent of the glyphs that make up `r` in the rendered pixels. */
 function snapToInk(px: PagePixels, r: Rect, bg: RGB3, size: number): Rect {
   const { width, height, data, scale, region } = px;
@@ -141,7 +178,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
   if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`);
   const re = o.regex ? new RegExp(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
   // collect drawing jobs from the original rendering
-  type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string };
+  type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string; box?: InkBox; scan?: boolean };
   const jobs: Job[] = [];
   const ptCache = new Map<number, PageText>();
   for (const h of hits) {
@@ -157,8 +194,8 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const fm = o.font ? { family: o.font, bold: /bold/i.test(o.font), italic: /italic/i.test(o.font) } : matchFamily(item ?? {});
     const all = h.rects;
     const union = all.reduce((u, r) => ({ x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), x2: Math.max(u.x2, r.x + r.width), y2: Math.max(u.y2, r.y + r.height) }), { x: Infinity, y: Infinity, x2: -Infinity, y2: -Infinity });
-    const padX = Math.max(2, size * 0.8), padY = Math.max(2, size * 0.4);
-    const px = await e.renderPixels(bytes, h.page, { dpi: 144, region: { x: union.x - padX, y: union.y - padY, width: union.x2 - union.x + padX * 2, height: union.y2 - union.y + padY * 2 }, annotations: false });
+    const padX = Math.max(2, size * 0.8), padY = Math.max(2, size * 0.4), roomX = size * 8;
+    const px = await e.renderPixels(bytes, h.page, { dpi: 144, region: { x: union.x - padX, y: union.y - padY, width: union.x2 - union.x + padX + roomX, height: union.y2 - union.y + padY * 2 }, annotations: false });
     const { bg, ink } = sampleColours(px, rect);
     const newText = re ? h.text.replace(re, o.replace) : o.replace;
     const baseline = item?.baseline ?? rect.y + rect.height * 0.8;
@@ -169,7 +206,8 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       const bottom = Math.max(r.y + r.height, baseline + size * 0.3);
       return { x: r.x, y: r.y, width: r.width, height: bottom - r.y };
     };
-    for (const r of all) jobs.push({ page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline, width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
+    const inkB = inkBox(px, { x: union.x, y: union.y, width: union.x2 - union.x, height: union.y2 - union.y }, bg, size);
+    for (const r of all) jobs.push({ box: r === rect ? inkB : undefined, page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline, width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
   }
   const fit = o.fit ?? 'reflow';
   if (!jobs.length) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support');
@@ -195,7 +233,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     report.push({ page: j.page, text: j.text, rect: j.rect, font: font.name, size: Math.round(size * 10) / 10, color: ink });
   };
   const handled = new Set<Job>();
-  let removedGlyphs = 0, reflowLines = 0, squeezed = 0;
+  let removedGlyphs = 0, reflowLines = 0, squeezed = 0, scanned = 0;
   const overflows: string[] = [];
   if (!o.secure) {
     // edit the page content itself: remove the old glyphs, move the rest of the line
@@ -235,7 +273,20 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           }
         }
         const expected = Math.max(1, Math.round(j.width / Math.max(1, j.size * 0.5)) * 0.4);
-        if (gs.length >= expected) found.set(j, gs);
+        if (gs.length < expected) continue;
+        if (gs.every((g) => pg.shows.get(g.op)?.invisible)) {
+          // an invisible layer (OCR over a scan): what you see is the image. Drop the hidden words;
+          // the fallback below covers the image text and draws the new text visibly.
+          for (const g of gs) {
+            if (!edit.remove.has(g.op)) edit.remove.set(g.op, new Set());
+            edit.remove.get(g.op)!.add(g.idx);
+            removedGlyphs++;
+          }
+          j.scan = true;
+          if (j.text) scanned++;
+          continue;
+        }
+        found.set(j, gs);
       }
       // lines: group the jobs that carry new text by baseline
       const lineJobs = new Map<number, Job[]>();
@@ -384,6 +435,27 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     if (handled.has(j)) continue;
     const page = doc.getPage(j.page - 1);
     const f = pageFrame(page);
+    if (j.scan) {
+      // a scan: cover the word image itself and draw the new text at the size and weight seen in the image
+      if (!j.text) continue; // continuation lines are inside the first one's ink box or left alone
+      const ink = j.box;
+      const box = ink ? { x: ink.x0 - 0.8, y: ink.top - 0.8, width: ink.x1 - ink.x0 + 1.6, height: ink.bottom - ink.top + 1.6 } : j.rect;
+      const bold = j.bold || (ink ? ink.density > 0.3 : false);
+      const font = await resolveFont(doc, fonts, { family: j.family, bold, italic: j.italic }, j.text);
+      // the old capitals reach from the top of the ink to the baseline: match the new cap height to it
+      const capH = font.heightAtSize(1, { descender: false }) || 0.72;
+      let size = ink ? Math.max(4, (j.baseline - ink.top) / capH) : j.size;
+      if (!Number.isFinite(size) || size > j.size * 2.5) size = j.size;
+      const room = ink ? Math.max(ink.x1, ink.right - size * 0.4) - ink.x0 : j.width;
+      const w = font.widthOfTextAtSize(j.text, size);
+      if (fit !== 'overflow' && w > room && room > 0) size = Math.max(size * 0.6, size * (room / w));
+      const nw = font.widthOfTextAtSize(j.text, size);
+      const cov = { ...box, width: Math.max(box.width, nw + 1.6) };
+      const [ux1, uy1, ux2, uy2] = f.rectToUser(cov.x, cov.y, cov.width, cov.height);
+      page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(j.bg[0] / 255, j.bg[1] / 255, j.bg[2] / 255) });
+      await drawNew(page, { ...j, bold }, ink ? ink.x0 : j.rect.x, size);
+      continue;
+    }
     // cover: a little larger than the glyph box so anti-aliased edges vanish
     const cover = { x: j.rect.x - 0.3, y: j.rect.y - 0.6, width: j.rect.width + 0.6, height: j.rect.height + 0.8 };
     const [ux1, uy1, ux2, uy2] = f.rectToUser(cover.x, cover.y, cover.width, cover.height);
@@ -395,7 +467,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     if (fit !== 'overflow' && w > j.width * 1.08 && j.width > 0) size = Math.max(j.size * 0.6, size * ((j.width * 1.08) / w));
     await drawNew(page, j, j.rect.x + 0.3, size);
   }
-  const covered = jobs.filter((j) => !handled.has(j) && j.text).length;
+  const covered = jobs.filter((j) => !handled.has(j) && j.text).length - scanned;
   return {
     bytes: await save(doc), replaced: report.length, matches: report,
     note: [
@@ -403,7 +475,8 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       removedGlyphs ? `The old text was removed from the page content (${removedGlyphs} glyphs).` : '',
       reflowLines ? `The rest of ${reflowLines} line(s) moved to follow the new text${squeezed ? ` (${squeezed} condensed slightly to stay inside the column)` : ''}.` : '',
       overflows.length ? `Too long for its line, runs past the column edge: ${overflows.join('; ')} — use a shorter replacement or edit the paragraph with redact + add_text.` : '',
-      covered && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (form XObjects / Type3 fonts): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
+      scanned ? `${scanned} match(es) are on a scanned page (an invisible OCR layer over an image): the image text was covered with its background colour and the new text drawn on top.` : '',
+      covered > 0 && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (form XObjects / Type3 fonts): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
     ].filter(Boolean).join(' '),
   };
 }

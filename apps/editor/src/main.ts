@@ -18,6 +18,8 @@ import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
+// the user's own time-stamp server: only its address is known here, the login is added by the main process
+void desktop?.tsaGet?.().then((x) => { if (x) ctx.tsa = { url: x.url }; }).catch(() => {});
 // saved workflows: the desktop app shares its file with the MCP server; the browser keeps them in localStorage
 ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflows
   ? { read: () => desktop!.readWorkflows!(), write: (text) => desktop!.writeWorkflows!(text) }

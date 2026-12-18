@@ -50,13 +50,27 @@ export interface ToolContext {
   http?: (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
   /** saved workflows (a JSON file on the desktop, localStorage in the browser) */
   workflows?: WorkflowStore;
+  /** the user's own time-stamp server (and login), used when a call gives none */
+  tsa?: { url?: string; username?: string; password?: string };
   /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
   backups?: boolean;
 }
 
 /** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
 export const DEFAULT_TSA = 'http://timestamp.digicert.com';
-const tsaOf = (url?: string) => ({ url: url || DEFAULT_TSA });
+/** Time-stamp server for a call: the given URL (and credentials), else the host's configured one, else DEFAULT_TSA. */
+function tsaOf(ctx: ToolContext, a: { tsaUrl?: string; tsaUsername?: string; tsaPassword?: string }) {
+  const url = a.tsaUrl || ctx.tsa?.url || DEFAULT_TSA;
+  const sameAsConfigured = !!ctx.tsa?.url && url === ctx.tsa.url;
+  const username = a.tsaUsername ?? (sameAsConfigured ? ctx.tsa?.username : undefined);
+  const password = a.tsaPassword ?? (sameAsConfigured ? ctx.tsa?.password : undefined);
+  return { url, ...(username ? { username, password } : {}) };
+}
+const tsaArgs = {
+  tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default: the one configured by the user, else ${DEFAULT_TSA})`),
+  tsaUsername: z.string().optional().describe('For time-stamp servers that need a login (HTTP basic auth); usually configured by the user instead'),
+  tsaPassword: z.string().optional(),
+};
 
 export interface OfficeConverter {
   available(): Promise<boolean>;
@@ -1160,7 +1174,7 @@ export const tools: ToolDef[] = [
       page: z.number().int().min(1).optional().describe('Page of the visible signature'), x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
       imagePath: z.string().optional().describe('PNG/JPEG of a hand-written signature for the box'), text: z.string().optional().describe('Extra line in the box'), fieldName: z.string().optional(),
       timestamp: z.boolean().optional().describe('Add a signature time-stamp from a time-stamp authority (network)'),
-      tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default ${DEFAULT_TSA})`),
+      ...tsaArgs,
       ltv: z.boolean().optional().describe('Also embed long-term validation data (certificate chain, OCSP/CRL; network)'),
       format: z.enum(['pades', 'pkcs7']).optional().describe('pades (default, ETSI.CAdES.detached) or pkcs7 (adbe.pkcs7.detached, for very old readers)'),
     }),
@@ -1174,7 +1188,7 @@ export const tools: ToolDef[] = [
         res = await sign.signPdf(b, ctx.fonts, {
           p12, password: a.password, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
           rect: visible ? { x: a.x!, y: a.y!, width: a.width ?? 180, height: a.height ?? 55 } : undefined, image, text: a.text,
-          format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined, http: ctx.http,
+          format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(ctx, a) : undefined, http: ctx.http,
         });
         if (!a.ltv) return res.bytes;
         ltv = await sign.addLtv(res.bytes, { http: ctx.http });
@@ -1207,11 +1221,11 @@ export const tools: ToolDef[] = [
   tool({
     name: 'add_ltv', title: 'Long-term validation (LTV)', category: 'security',
     description: 'Make the existing signatures verifiable long-term (PAdES B-LT): download each signer\'s and time-stamp authority\'s certificate chain and revocation data (OCSP responses / CRLs) and embed them in the document security store (DSS) as an incremental update, so the signatures stay valid. timestamp=true then adds a document time-stamp (PAdES B-LTA). Needs network access; existing signatures stay intact.',
-    input: z.object({ doc, timestamp: z.boolean().optional().describe('Add a document time-stamp afterwards (B-LTA)'), tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    input: z.object({ doc, timestamp: z.boolean().optional().describe('Add a document time-stamp afterwards (B-LTA)'), ...tsaArgs }),
     annotations: { openWorld: true },
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
-      const r = await change(ctx, a.doc, 'long-term validation data', async (b) => { res = await sign.addLtv(b, { http: ctx.http, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined }); return res.bytes; });
+      const r = await change(ctx, a.doc, 'long-term validation data', async (b) => { res = await sign.addLtv(b, { http: ctx.http, timestamp: a.timestamp || a.tsaUrl ? tsaOf(ctx, a) : undefined }); return res.bytes; });
       const x = res!;
       r.text = `✓ Validation data for ${x.signatures} signature(s)/time-stamp(s): ${x.certs} certificate(s), ${x.ocsps} OCSP response(s), ${x.crls} CRL(s)${x.timestamp ? `\n✓ Document time-stamp ${x.timestamp.time} (${x.timestamp.tsa ?? 'TSA'})` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), certs: x.certs, ocsps: x.ocsps, crls: x.crls, notes: x.notes, timestamp: x.timestamp } };
@@ -1220,11 +1234,11 @@ export const tools: ToolDef[] = [
   tool({
     name: 'timestamp_pdf', title: 'Document time-stamp', category: 'security',
     description: 'Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificate needed. Only a hash of the document is sent to the TSA. Added as an incremental update, so existing signatures stay valid.',
-    input: z.object({ doc, tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    input: z.object({ doc, ...tsaArgs }),
     annotations: { openWorld: true },
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof sign.timestampPdf>> | undefined;
-      const r = await change(ctx, a.doc, 'document time-stamp', async (b) => { res = await sign.timestampPdf(b, { tsa: tsaOf(a.tsaUrl), http: ctx.http }); return res.bytes; });
+      const r = await change(ctx, a.doc, 'document time-stamp', async (b) => { res = await sign.timestampPdf(b, { tsa: tsaOf(ctx, a), http: ctx.http }); return res.bytes; });
       r.text = `✓ Time-stamped ${res!.time} by ${res!.tsa ?? 'the TSA'} (field ${res!.field})\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), field: res!.field, time: res!.time, tsa: res!.tsa } };
     },

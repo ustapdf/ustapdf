@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   validatorAvailable: () => ipcRenderer.invoke('ustapdf:validator-available'),
   validate: (data, profile) => ipcRenderer.invoke('ustapdf:validate', data, profile),
   pkiHttp: (url, body, contentType) => ipcRenderer.invoke('ustapdf:pki-http', url, body, contentType),
+  tsaGet: () => ipcRenderer.invoke('ustapdf:tsa-get'),
+  tsaSet: (o) => ipcRenderer.invoke('ustapdf:tsa-set', o),
   readWorkflows: () => ipcRenderer.invoke('ustapdf:workflows-read'),
   writeWorkflows: (text) => ipcRenderer.invoke('ustapdf:workflows-write', text),
   pickFolder: (title) => ipcRenderer.invoke('ustapdf:pick-folder', title),

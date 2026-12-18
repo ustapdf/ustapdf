@@ -244,6 +244,7 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
     backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
+    tsa: process.env.USTAPDF_TSA_URL ? { url: process.env.USTAPDF_TSA_URL, username: process.env.USTAPDF_TSA_USER || undefined, password: process.env.USTAPDF_TSA_PASSWORD || undefined } : undefined,
     workflows: o.workflows ?? nodeWorkflows(),
     origin: o.origin ?? 'mcp',
   };

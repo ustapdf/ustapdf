@@ -252,13 +252,33 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
 
 export type HttpFn = (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
 
+/** "https://user:pw@host/x" → URL without credentials plus a basic Authorization header. */
+export function splitCredentials(url: string): { url: string; auth?: string } {
+  let u: URL;
+  try { u = new URL(url); } catch { return { url }; }
+  if (!u.username && !u.password) return { url };
+  const user = decodeURIComponent(u.username), pw = decodeURIComponent(u.password);
+  u.username = ''; u.password = '';
+  const raw = new TextEncoder().encode(`${user}:${pw}`);
+  let bin = '';
+  for (const b of raw) bin += String.fromCharCode(b);
+  return { url: u.toString(), auth: `Basic ${btoa(bin)}` };
+}
+
 export const defaultHttp: HttpFn = async (url, body, contentType) => {
   if (typeof fetch !== 'function') throw new PdfToolError('no network access in this host');
   if (!/^https?:\/\//i.test(url)) throw new PdfToolError(`only http(s) URLs are supported: ${url}`);
   const ctl = typeof AbortController === 'function' ? new AbortController() : undefined;
   const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : undefined;
+  // fetch refuses URLs with credentials: send them as HTTP basic auth instead, and never show them
+  const { url: plain, auth } = splitCredentials(url);
+  url = plain;
   try {
-    const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body as any, headers: contentType ? { 'Content-Type': contentType } : undefined, signal: ctl?.signal } as any);
+    const headers: Record<string, string> = {};
+    if (contentType) headers['Content-Type'] = contentType;
+    if (auth) headers.Authorization = auth;
+    const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body as any, headers, signal: ctl?.signal } as any);
+    if (res.status === 401 || res.status === 403) throw new PdfToolError(`${url}: HTTP ${res.status} — the time-stamp server needs a login, or the user name / password is wrong`);
     if (!res.ok) throw new PdfToolError(`${url}: HTTP ${res.status}`);
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.length > 20 * 1024 * 1024) throw new PdfToolError(`${url}: response too large`);

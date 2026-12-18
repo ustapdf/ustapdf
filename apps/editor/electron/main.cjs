@@ -1,5 +1,5 @@
 // UstaPDF desktop app (Electron): the web editor plus native open/save dialogs and .pdf file association.
-const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
@@ -108,7 +108,7 @@ ipcMain.handle('ustapdf:save-file', async (_e, o) => {
 const backedUp = new Set();
 
 require('./verapdf.cjs').register(ipcMain, app);
-require('./pkihttp.cjs').register(ipcMain);
+require('./pkihttp.cjs').register(ipcMain, app, safeStorage);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 

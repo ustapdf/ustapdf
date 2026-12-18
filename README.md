@@ -169,6 +169,8 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_VERAPDF`, `USTAPDF_JAVA` | Kendi veraPDF `cli.jar` dosyanız ve `java` yolu |
 | | `USTAPDF_CACHE` | Otomatik kurulum klasörü (varsayılan `~/.ustapdf`) |
 | | `USTAPDF_OFFLINE=1` | Hiçbir şey indirmez; veraPDF yoksa yerleşik denetim kullanılır |
+| | `USTAPDF_TSA_URL`, `USTAPDF_TSA_USER`, `USTAPDF_TSA_PASSWORD` | Kendi zaman damgası sunucunuz ve girişi (HTTP basic). Masaüstünde: Koruma → **Zaman damgası sunucusu**; şifre işletim sisteminin güvenli deposunda şifreli tutulur. |
+| | `USTAPDF_BACKUP=0` | `save_pdf` dosyanın üzerine yazarken `<ad>.bak.pdf` yedeğini almaz |
 
 ### veraPDF
 

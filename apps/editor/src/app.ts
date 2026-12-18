@@ -71,6 +71,9 @@ export interface DesktopApi {
   validate?(data: Uint8Array, profile: string): Promise<string>;
   /** network access for signature time-stamps and revocation data (desktop app) */
   pkiHttp?(url: string, body?: Uint8Array, contentType?: string): Promise<Uint8Array>;
+  /** the user's time-stamp server; the password stays in the main process */
+  tsaGet?(): Promise<TsaInfo | null>;
+  tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;
   writeWorkflows?(text: string): Promise<void>;
@@ -92,3 +95,5 @@ export interface DesktopApi {
 export interface WatchInfo { id: string; folder: string; output: string; workflow: string; params?: Record<string, unknown>; naming?: string; enabled: boolean; running: boolean; processed: number; failed: number; last: WatchEvent | null }
 export interface WatchEvent { watchId?: string; type: 'done' | 'failed' | 'error'; file?: string; output?: string; error?: string; at: number }
 export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;
+
+export interface TsaInfo { url: string; username?: string; hasPassword: boolean }

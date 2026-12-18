@@ -35,7 +35,8 @@ Usage: ustapdf-mcp [options]
 
 Environment: USTAPDF_ROOT, USTAPDF_PORT, USTAPDF_SANDBOX=1, USTAPDF_TOOLS,
              USTAPDF_SOFFICE (LibreOffice), USTAPDF_VERAPDF + USTAPDF_JAVA (own veraPDF),
-             USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download)
+             USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download),
+             USTAPDF_TSA_URL / _USER / _PASSWORD (own time-stamp server), USTAPDF_BACKUP=0
 `;
 
 function arg(name: string): string | undefined {

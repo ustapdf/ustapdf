@@ -1,6 +1,7 @@
 /* Top toolbar: category tabs, then that category's drawing tools and commands. */
 import { availableTools, ToolDef } from '@ustapdf/core';
-import { app, ToolName } from './app';
+import { app, desktop, ToolName } from './app';
+import { ctx } from './host';
 import { files } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
@@ -50,6 +51,7 @@ const CATS: Record<Cat, Item[]> = {
     { mode: 'redact' },
     { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'sanitize' },
     { tool: 'sign_pdf' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+    ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
   convert: [
     { tool: 'ocr' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
@@ -191,4 +193,26 @@ function openToolDialog(def: ToolDef) {
   });
   form.classList.add('dialog');
   void modal(title, form, [{ label: t.close }]);
+}
+
+/** The user's own time-stamp server and login (desktop; the password stays in the main process). */
+async function tsaDialog() {
+  const cur = await desktop!.tsaGet!();
+  const url = h('input', { value: cur?.url ?? '', placeholder: 'https://…', style: { width: '100%' } }) as HTMLInputElement;
+  const user = h('input', { value: cur?.username ?? '', autocomplete: 'off', style: { width: '100%' } }) as HTMLInputElement;
+  const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: cur?.hasPassword ? t.tsaKeep : '', style: { width: '100%' } }) as HTMLInputElement;
+  const field = (label: string, el: HTMLElement) => h('label', { style: { display: 'block', marginTop: '8px' } }, label, el);
+  const body = h('div', { style: { width: '440px' } }, h('p', { class: 'muted', style: { marginTop: '0' } }, t.tsaHint), field(t.tsaUrl, url), field(t.tsaUser, user), field(t.tsaPassword, pw));
+  await modal(t.tsaTitle, body, [
+    { label: t.close },
+    {
+      label: t.save, primary: true, onClick: async () => {
+        try {
+          const r = await desktop!.tsaSet!(url.value.trim() ? { url: url.value.trim(), username: user.value.trim() || undefined, password: pw.value || undefined } : null);
+          ctx.tsa = r ? { url: r.url } : undefined;
+          toast(r ? t.tsaSaved : t.tsaCleared);
+        } catch (e: any) { toast(e?.message ?? String(e), true); return false; }
+      },
+    },
+  ]);
 }

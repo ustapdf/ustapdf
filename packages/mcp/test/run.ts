@@ -378,6 +378,17 @@ async function main() {
   const vt = await call('verify_signatures');
   check(/1 signature\(s\): 1 intact/.test(vt.text) && /2 document time-stamp\(s\), valid/.test(vt.text), 'signature + 2 document time-stamps all intact');
   check(tsa.calls() === 3, 'only the TSA was contacted (3 requests)');
+  // the user's own time-stamp server with a login (#4)
+  const seen: string[] = [];
+  ctx.http = (u, b, ct) => { seen.push(u); return tsa.http(u, b, ct); };
+  ctx.tsa = { url: 'http://kendi-tsa.invalid/ts', username: 'kurum', password: 'gizli şifre' };
+  await call('timestamp_pdf');
+  await call('timestamp_pdf', { tsaUrl: 'http://baska.invalid/', tsaUsername: 'a', tsaPassword: 'b' });
+  await call('timestamp_pdf', { tsaUrl: 'http://baska.invalid/' });
+  check(seen[0] === 'http://kurum:gizli%20%C5%9Fifre@kendi-tsa.invalid/ts' && seen[1] === 'http://a:b@baska.invalid/' && seen[2] === 'http://baska.invalid/', 'configured TSA and its login are used; another server never gets that login');
+  const sc = pades.splitCredentials(seen[0]);
+  check(sc.url === 'http://kendi-tsa.invalid/ts' && sc.auth === `Basic ${Buffer.from('kurum:gizli şifre').toString('base64')}`, 'URL credentials become a basic Authorization header');
+  ctx.tsa = undefined;
   ctx.http = undefined;
   await call('select_document', { doc: 'duzenle.pdf' });
   const reopened = await call('open_pdf', { path: 'imzali.pdf', name: 'imzali-kopya.pdf' });

@@ -18,13 +18,16 @@ button.icon { padding: 4px 7px; min-width: 32px; display: inline-flex; align-ite
 input, select, textarea { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 8px; }
 textarea { resize: vertical; }
 
-#app { display: grid; grid-template-rows: auto auto auto 1fr; height: 100vh; }
-.topbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#app { display: grid; grid-template-rows: auto auto auto 1fr; grid-template-columns: minmax(0, 1fr); height: 100vh; }
+.topbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden; }
+.topbar > * { flex: none; white-space: nowrap; }
+.topbar > .spacer { flex: 1; }
+.topbar > .search { flex: 0 1 220px; min-width: 90px; }
 .brand { font-weight: 700; display: flex; align-items: center; gap: 6px; margin-right: 8px; }
 .brand svg { width: 22px; height: 22px; }
 .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
 .spacer { flex: 1; }
-.search { width: 220px; }
+.search { width: 220px; min-width: 90px; }
 .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
 .pill.on { color: var(--ok); border-color: var(--ok); }
 .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -51,10 +54,13 @@ textarea { resize: vertical; }
 .thumb .num { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .thumb.dragover { box-shadow: 0 -3px 0 var(--accent); }
 
-.ribbon { background: var(--panel); border-bottom: 1px solid var(--line); }
+.ribbon { background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
 .rtop { display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.rtop > * { flex: none; }
 .rtop > button { padding: 2px 8px; }
-.rcats { display: flex; gap: 2px; }
+.rtop > .spacer { flex: 1; }
+.rcats { display: flex; gap: 2px; flex: 0 1 auto !important; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.rcats > button { flex: none; }
 .rcat { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 12px; color: var(--muted); }
 .rcat:hover:not(:disabled) { color: var(--ink); border-bottom-color: var(--line); }
 .rcat.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }

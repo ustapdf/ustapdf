@@ -5,7 +5,7 @@ import { files } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
-import { fileBytes, h, icon, modal, pickFiles, run } from './ui';
+import { fileBytes, h, icon, ICONS, modal, pickFiles, run } from './ui';
 
 type Cat = 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 type Item =
@@ -148,16 +148,23 @@ export function renderRibbon() {
       if (!def) continue;
       const title = toolTitle(def.name, def.title);
       const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
-      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${def.description}`, onclick: () => openToolDialog(def) }, `${short}…`));
+      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${def.description}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
     }
   }
-  buttons.push(h('span', { class: 'sep' }), h('button', { class: 'rbtn cmd', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, `${t.allTools} →`));
+  buttons.push(h('span', { class: 'sep' }), h('button', { class: 'rbtn cmd', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, icon('alltools'), h('span', {}, t.allTools)));
 
   const opts: Node[] = [];
   if (COLOR_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.color }, colorInput));
   if (WIDTH_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.width }, t.width, widthInput));
   if (SIZE_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.size }, t.size, sizeInput));
   rowEl.replaceChildren(h('div', { class: 'rtools' }, ...buttons), opts.length ? h('div', { class: 'ropts' }, ...opts) : '');
+}
+
+/** Icon of a toolbar command: its tool name, except where a drawing tool already uses that name. */
+function cmdIcon(name: string) {
+  const key = name === 'redact' ? 'redact_text' : name;
+  if (!(key in ICONS)) console.warn(`UstaPDF: no toolbar icon for ${name}`);
+  return key;
 }
 
 function openToolDialog(def: ToolDef) {

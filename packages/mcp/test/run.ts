@@ -30,6 +30,8 @@ function check(cond: boolean, msg: string) {
 
 async function main() {
   await fs.mkdir(out, { recursive: true });
+  // never touch the user's real workflows file
+  process.env.USTAPDF_WORKFLOWS = path.join(out, 'workflows.json');
   ctx = await createNodeContext({ root: out, origin: 'test' });
 
   // tiny PNG (red/white 2x2) for image tools
@@ -201,6 +203,37 @@ async function main() {
   const hBefore = ctx.ws.get('bos-sayfa.pdf').history.length;
   await call('run_pipeline', { steps: [{ tool: 'add_text', args: { text: 'x' } }, { tool: 'delete_pages', args: { pages: '99' } }] }, true);
   check(ctx.ws.get('bos-sayfa.pdf').history.length === hBefore, 'failed pipeline rolled back');
+
+  // saved workflows: save with a parameter, list, run (one undo step), reject bad steps, delete
+  await call('list_workflows');
+  const sw = await call('save_workflow', {
+    name: 'Taslak hazırla', description: 'numara + filigran',
+    params: [{ name: 'etiket', default: 'TASLAK' }, { name: 'boyut', default: 40 }],
+    steps: [{ tool: 'add_page_numbers', args: { doc: 'ignored' } }, { tool: 'add_watermark', args: { text: '{{etiket}} — İç', fontSize: '{{boyut}}' } }],
+  });
+  check(!sw.isError && !JSON.stringify((sw.data as any)?.steps).includes('ignored'), 'workflow saved without the doc argument');
+  await call('save_workflow', { name: 'taslak HAZIRLA', steps: [{ tool: 'add_page_numbers' }] }, true);
+  await call('save_workflow', { name: 'Bozuk', steps: [{ tool: 'rotate_pages', args: { angle: 'yan' } }] }, true);
+  await call('save_workflow', { name: 'Bozuk', steps: [{ tool: 'add_watermark', args: { text: '{{tanimsiz}}' } }] }, true);
+  await call('save_workflow', { name: 'Döngü', steps: [{ tool: 'run_workflow', args: { name: 'Taslak hazırla' } }] }, true);
+  const file = JSON.parse(await fs.readFile(process.env.USTAPDF_WORKFLOWS!, 'utf8'));
+  check(file.version === 1 && file.workflows.length === 1, 'workflows file written with one workflow');
+  const lw = await call('list_workflows');
+  check(/Taslak hazırla/.test(lw.text) && /etiket="TASLAK"/.test(lw.text), 'list shows the workflow and its parameters');
+  const h0 = ctx.ws.get('bos-sayfa.pdf').history.length;
+  const rw = await call('run_workflow', { name: 'TASLAK hazırla', params: { etiket: 'KOPYA' } });
+  check(/workflow "Taslak hazırla" finished/.test(rw.text), 'workflow ran (name matched case-insensitively)');
+  check(ctx.ws.get('bos-sayfa.pdf').history.length === h0 + 1, 'workflow is a single undo step');
+  check(((await call('search_text', { query: 'KOPYA — İç' })).data as any)?.count >= 1, 'parameter filled into the watermark text');
+  await call('run_workflow', { name: 'Taslak hazırla', params: { bilinmeyen: 1 } }, true);
+  await call('run_workflow', { name: 'Yok böyle' }, true);
+  await call('save_workflow', { name: 'Hatalı adım', steps: [{ tool: 'add_text', args: { text: 'x' } }, { tool: 'delete_pages', args: { pages: '{{p}}' } }], params: [{ name: 'p', default: '99' }] });
+  const h1 = ctx.ws.get('bos-sayfa.pdf').history.length;
+  await call('run_workflow', { name: 'Hatalı adım' }, true);
+  check(ctx.ws.get('bos-sayfa.pdf').history.length === h1, 'failed workflow rolled back');
+  await call('delete_workflow', { name: 'Hatalı adım' });
+  await call('delete_workflow', { name: 'Hatalı adım' }, true);
+  check(JSON.parse(await fs.readFile(process.env.USTAPDF_WORKFLOWS!, 'utf8')).workflows.length === 1, 'deleted from the file');
 
   // ---------------------------------------------------------------- tables, Office, export
   const html = `<html><head><title>Fiyat Listesi</title></head><body><h1>Fiyat Listesi</h1><p>Bu tablo <b>2026</b> fiyatlarını gösterir. Çok güzel ürünler.</p>

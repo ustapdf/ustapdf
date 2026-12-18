@@ -3,6 +3,7 @@ import type { Engine } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
 import { PdfToolError, fromBase64, isPdf, toBase64 } from './util.js';
+import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Workflow, type WorkflowStore } from './workflows.js';
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
 import * as annots from './ops/annotations.js';
@@ -46,6 +47,8 @@ export interface ToolContext {
   validator?: validation.PdfValidator;
   /** HTTP access for time-stamp servers and certificate revocation data (default: fetch) */
   http?: (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
+  /** saved workflows (a JSON file on the desktop, localStorage in the browser) */
+  workflows?: WorkflowStore;
 }
 
 /** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
@@ -1319,40 +1322,139 @@ export const tools: ToolDef[] = [
 
 /* ================================================================== pipeline (batch) */
 
+/** Tools a pipeline or saved workflow may not call (they run steps themselves or manage workflows). */
+const NOT_A_STEP = new Set(['run_pipeline', 'run_workflow', 'save_workflow', 'delete_workflow', 'list_workflows']);
+
+/** Run steps on one document as one transaction and one undo step. */
+async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { tool: string; args?: Record<string, unknown> }[], label?: string): Promise<ToolResult> {
+  const d = ctx.ws.get(docRef);
+  const snapshot = { bytes: d.bytes, history: [...d.history], future: [...d.future] };
+  const log: string[] = [];
+  const images: ToolImage[] = [];
+  for (const [i, step] of steps.entries()) {
+    const t = toolMap.get(step.tool);
+    try {
+      if (!t || NOT_A_STEP.has(t.name)) throw new PdfToolError(`Unknown tool "${step.tool}"`);
+      const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
+      const r = await t.run(args, ctx);
+      if (r.isError) throw new PdfToolError(r.text);
+      log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
+      if (r.images) images.push(...r.images);
+    } catch (e: any) {
+      await ctx.ws.restore(d, snapshot, ctx.origin);
+      const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : e?.message ?? String(e);
+      return { isError: true, text: `Step ${i + 1} (${step.tool}) failed: ${msg}\nAll ${i} previous step(s) were rolled back.\n${log.join('\n')}` };
+    }
+  }
+  // collapse the steps into a single undo step
+  const added = d.history.length - snapshot.history.length;
+  if (added >= 1) {
+    const first = d.history[snapshot.history.length];
+    d.history.splice(snapshot.history.length, added, { ...first, label: label ?? `pipeline (${steps.length} steps)` });
+  }
+  return { text: `✓ ${label ? `${label} finished` : 'Pipeline finished'} (${steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined };
+}
+
 const pipeline = tool({
   name: 'run_pipeline', title: 'Run several steps atomically', category: 'automation',
-  description: 'Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back. Example steps: [{"tool":"rotate_pages","args":{"pages":"2","angle":90}},{"tool":"add_page_numbers","args":{}},{"tool":"add_watermark","args":{"text":"TASLAK"}}]. The doc argument is applied to every step that does not set its own.',
+  description: 'Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back. Example steps: [{"tool":"rotate_pages","args":{"pages":"2","angle":90}},{"tool":"add_page_numbers","args":{}},{"tool":"add_watermark","args":{"text":"TASLAK"}}]. The doc argument is applied to every step that does not set its own. To reuse a sequence, save it with save_workflow.',
   input: z.object({ doc, steps: z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.any()).optional() })).min(1).max(50) }),
-  async run(a, ctx) {
-    const d = ctx.ws.get(a.doc);
-    const snapshot = { bytes: d.bytes, history: [...d.history], future: [...d.future] };
-    const log: string[] = [];
-    const images: ToolImage[] = [];
-    for (const [i, step] of a.steps.entries()) {
-      const t = toolMap.get(step.tool);
-      try {
-        if (!t || t.name === 'run_pipeline') throw new PdfToolError(`Unknown tool "${step.tool}"`);
-        const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
-        const r = await t.run(args, ctx);
-        if (r.isError) throw new PdfToolError(r.text);
-        log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
-        if (r.images) images.push(...r.images);
-      } catch (e: any) {
-        await ctx.ws.restore(d, snapshot, ctx.origin);
-        const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : e?.message ?? String(e);
-        return { isError: true, text: `Step ${i + 1} (${step.tool}) failed: ${msg}\nAll ${i} previous step(s) were rolled back.\n${log.join('\n')}` };
-      }
-    }
-    // collapse the pipeline into a single undo step
-    const added = d.history.length - snapshot.history.length;
-    if (added > 1) {
-      const first = d.history[snapshot.history.length];
-      d.history.splice(snapshot.history.length, added, { ...first, label: `pipeline (${a.steps.length} steps)` });
-    }
-    return { text: `✓ Pipeline finished (${a.steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined };
-  },
+  run: (a, ctx) => runSteps(ctx, a.doc, a.steps),
 });
 tools.push(pipeline as ToolDef);
+
+/* ================================================================== saved workflows */
+
+function needWorkflows(ctx: ToolContext): WorkflowStore {
+  if (!ctx.workflows) throw new PdfToolError('Saved workflows are not available here');
+  return ctx.workflows;
+}
+
+const stepSchema = z.object({ tool: z.string(), args: z.record(z.string(), z.any()).optional() });
+const paramSchema = z.object({
+  name: z.string().regex(/^[\p{L}\p{N}_-]+$/u, 'letters, digits, _ or -'),
+  description: z.string().optional(), default: z.any().optional(),
+  required: z.boolean().optional().describe('Default true when there is no default value'),
+});
+
+/** Check every step before saving: known tool, and arguments valid wherever they hold no placeholder. */
+function checkSteps(steps: { tool: string; args?: Record<string, unknown> }[], params: { name: string }[]): string[] {
+  const problems: string[] = [];
+  const declared = new Set(params.map((p) => p.name));
+  for (const n of placeholdersOf(steps)) if (!declared.has(n)) problems.push(`{{${n}}} is used but not declared in params`);
+  steps.forEach((s, i) => {
+    const t = toolMap.get(s.tool);
+    if (!t || NOT_A_STEP.has(s.tool)) { problems.push(`step ${i + 1}: unknown tool "${s.tool}"`); return; }
+    if (placeholdersOf([s]).size) return; // checked when it runs, with the values filled in
+    const r = t.input.safeParse({ ...(t.input.shape.doc ? { doc: 'x' } : {}), ...(s.args ?? {}) });
+    if (!r.success) problems.push(`step ${i + 1} (${s.tool}): ${r.error.issues.map((x) => `${x.path.join('.') || '(args)'}: ${x.message}`).join('; ')}`);
+  });
+  return problems;
+}
+
+const describeWorkflow = (w: Workflow) =>
+  `• ${w.name}${w.description ? ` — ${w.description}` : ''}\n  ${w.steps.map((s) => s.tool).join(' → ')}${w.params?.length ? `\n  params: ${w.params.map((p) => `${p.name}${p.default !== undefined ? `=${JSON.stringify(p.default)}` : p.required === false ? '?' : ' (required)'}`).join(', ')}` : ''}`;
+
+tools.push(
+  tool({
+    name: 'save_workflow', title: 'Save workflow', category: 'automation',
+    description: 'Save a named, reusable workflow: the same steps run_pipeline takes, run later on any document with run_workflow (in the editor too). Step arguments may contain {{param}} placeholders declared in params, e.g. {"tool":"add_watermark","args":{"text":"{{label}}"}} with params [{"name":"label","default":"TASLAK"}]. Leave out doc in steps. Saving under an existing name needs overwrite=true.',
+    input: z.object({
+      name: z.string().describe('e.g. "Sözleşme hazırla"'), description: z.string().optional(),
+      steps: z.array(stepSchema).min(1).max(50), params: z.array(paramSchema).optional(), overwrite: z.boolean().optional(),
+    }),
+    async run(a, ctx) {
+      const store = needWorkflows(ctx);
+      const name = checkWorkflowName(a.name);
+      const steps = a.steps.map((s) => { const { doc: _doc, ...args } = s.args ?? {}; return { tool: s.tool, ...(Object.keys(args).length ? { args } : {}) }; });
+      const params = a.params ?? [];
+      const dup = params.map((p) => p.name).find((n, i, arr) => arr.indexOf(n) !== i);
+      if (dup) throw new PdfToolError(`Parameter "${dup}" is declared twice`);
+      const problems = checkSteps(steps, params);
+      if (problems.length) return { isError: true, text: `Not saved:\n${problems.join('\n')}` };
+      const old = await store.get(name);
+      if (old && !a.overwrite) throw new PdfToolError(`A workflow named "${old.name}" already exists. Pass overwrite=true to replace it.`);
+      const now = new Date().toISOString();
+      const w: Workflow = { name, ...(a.description ? { description: a.description } : {}), ...(params.length ? { params } : {}), steps, createdAt: old?.createdAt ?? now, updatedAt: now };
+      await store.put(w);
+      return { text: `✓ ${old ? 'Updated' : 'Saved'} workflow\n${describeWorkflow(w)}`, data: w };
+    },
+  }) as ToolDef,
+  tool({
+    name: 'list_workflows', title: 'Saved workflows', category: 'automation',
+    description: 'List the saved workflows with their steps and parameters.',
+    input: z.object({}),
+    annotations: { readOnly: true, idempotent: true },
+    async run(_a, ctx) {
+      const list = await needWorkflows(ctx).list();
+      return { text: list.length ? `${list.length} workflow(s):\n${list.map(describeWorkflow).join('\n')}` : 'No saved workflows yet (create one with save_workflow).', data: { workflows: list } };
+    },
+  }) as ToolDef,
+  tool({
+    name: 'run_workflow', title: 'Run workflow', category: 'automation',
+    description: 'Run a saved workflow on a document as ONE transaction (rolled back entirely if a step fails) and one undo step. params fills its {{placeholders}}; declared defaults apply otherwise.',
+    input: z.object({ doc, name: z.string(), params: z.record(z.string(), z.any()).optional() }),
+    async run(a, ctx) {
+      const w = await needWorkflows(ctx).get(a.name);
+      if (!w) {
+        const names = (await needWorkflows(ctx).list()).map((x) => x.name);
+        throw new PdfToolError(`No workflow named "${a.name}". Saved: ${names.join(', ') || 'none'}`);
+      }
+      const values = resolveParams(w, a.params);
+      return runSteps(ctx, a.doc, substitute(w.steps, values), `workflow "${w.name}"`);
+    },
+  }) as ToolDef,
+  tool({
+    name: 'delete_workflow', title: 'Delete workflow', category: 'automation',
+    description: 'Delete a saved workflow.',
+    input: z.object({ name: z.string() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      if (!(await needWorkflows(ctx).remove(a.name))) throw new PdfToolError(`No workflow named "${a.name}"`);
+      return { text: `✓ Deleted workflow "${a.name}"` };
+    },
+  }) as ToolDef,
+);
 
 export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 

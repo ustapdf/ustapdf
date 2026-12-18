@@ -8,5 +8,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   validatorAvailable: () => ipcRenderer.invoke('ustapdf:validator-available'),
   validate: (data, profile) => ipcRenderer.invoke('ustapdf:validate', data, profile),
   pkiHttp: (url, body, contentType) => ipcRenderer.invoke('ustapdf:pki-http', url, body, contentType),
+  readWorkflows: () => ipcRenderer.invoke('ustapdf:workflows-read'),
+  writeWorkflows: (text) => ipcRenderer.invoke('ustapdf:workflows-write', text),
   onOpenFile: (fn) => ipcRenderer.on('ustapdf:open-file', (_e, f) => fn(f)),
 });

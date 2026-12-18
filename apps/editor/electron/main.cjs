@@ -100,3 +100,17 @@ require('./verapdf.cjs').register(ipcMain, app);
 require('./pkihttp.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
+
+// Saved workflows: one JSON file shared with the UstaPDF MCP server (same path, see packages/mcp/src/host.ts)
+const workflowsFile = () => process.env.USTAPDF_WORKFLOWS || path.join(app.getPath('appData'), 'UstaPDF', 'workflows.json');
+ipcMain.handle('ustapdf:workflows-read', async () => {
+  try { return await fs.readFile(workflowsFile(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+});
+ipcMain.handle('ustapdf:workflows-write', async (_e, text) => {
+  if (typeof text !== 'string' || text.length > 5 * 1024 * 1024) throw new Error('invalid workflows file');
+  const f = workflowsFile();
+  await fs.mkdir(path.dirname(f), { recursive: true });
+  const tmp = `${f}.tmp`;
+  await fs.writeFile(tmp, text, 'utf8');
+  await fs.rename(tmp, f);
+});

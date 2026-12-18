@@ -6,13 +6,16 @@ import { categoryTitles, lang, t, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
+import { workflowsPanel, workflowsTabTitle } from './workflows';
+import { recorder } from './recorder';
 
-type Tab = 'ai' | 'tools' | 'doc' | 'form';
+type Tab = 'ai' | 'tools' | 'flows' | 'doc' | 'form';
 let current: Tab = (localStorage.getItem('ustapdf.panel') as Tab) || 'ai';
 let body: HTMLElement;
 let tabsEl: HTMLElement;
 let aiEl: HTMLElement | undefined;
 let toolsEl: HTMLElement | undefined;
+let flowsEl: HTMLElement | undefined;
 let shownKey = '';
 
 export function mountPanels(el: HTMLElement) {
@@ -22,10 +25,11 @@ export function mountPanels(el: HTMLElement) {
   app.refreshPanels = () => refresh();
   renderTabs();
   refresh(true);
+  recorder.onChange(() => renderTabs());
 }
 
 function renderTabs() {
-  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['doc', t.props], ['form', t.forms]];
+  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['doc', t.props], ['form', t.forms]];
   tabsEl.replaceChildren(...tabs.map(([k, label]) => h('button', {
     class: k === current ? 'active' : '',
     onclick: () => { current = k; localStorage.setItem('ustapdf.panel', k); renderTabs(); refresh(true); },
@@ -50,6 +54,11 @@ function refresh(force = false) {
   } else if (current === 'tools') {
     toolsEl ??= toolForms();
     if (body.firstChild !== toolsEl) body.replaceChildren(toolsEl);
+  } else if (current === 'flows') {
+    const fresh = !flowsEl;
+    flowsEl ??= workflowsPanel();
+    if (body.firstChild !== flowsEl) body.replaceChildren(flowsEl);
+    if (force && !fresh) (flowsEl as any).reload?.();
   } else if (current === 'doc') {
     void docPanel();
   } else {

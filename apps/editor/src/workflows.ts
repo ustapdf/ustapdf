@@ -1,0 +1,156 @@
+/* Workflows tab: saved workflows (shared with the MCP server on the desktop), recording, import / export. */
+import { parseWorkflowFile, serializeWorkflows, toolMap, type Workflow, type WorkflowStep } from '@ustapdf/core';
+import { activeDoc } from './app';
+import { ctx, download } from './host';
+import { lang, toolTitle } from './i18n';
+import { recorder } from './recorder';
+import { fileBytes, h, modal, pickFiles, run, toast } from './ui';
+
+const L = lang === 'tr' ? {
+  tab: 'Akışlar',
+  intro: 'Sık yaptığınız işlemleri bir kez kaydedin, sonra tek tıkla herhangi bir belgeye uygulayın. Claude da (MCP) aynı akışları kullanabilir.',
+  record: '● Kaydı başlat', stopSave: '■ Durdur ve kaydet', cancel: 'Vazgeç',
+  recording: (n: number) => `Kaydediliyor: ${n} adım. Araçları normal kullanın; Geri al son adımı da siler.`,
+  nothing: 'Hiç adım kaydedilmedi.', name: 'Ad', desc: 'Açıklama (isteğe bağlı)', saveTitle: 'İş akışını kaydet',
+  empty: 'Henüz kayıtlı iş akışı yok. "Kaydı başlat" ile oluşturun ya da AI asistandan isteyin: "bu adımları iş akışı olarak kaydet".',
+  run: 'Çalıştır', del: 'Sil', exp: 'Dışa aktar', imp: 'İçe aktar', expAll: 'Tümünü dışa aktar',
+  noDoc: 'Önce bir belge açın.', confirmDel: (n: string) => `"${n}" silinsin mi?`, yes: 'Sil', no: 'Vazgeç',
+  exists: (n: string) => `"${n}" zaten var. Üzerine yazılsın mı?`, overwrite: 'Üzerine yaz',
+  imported: (n: number) => `${n} iş akışı içe aktarıldı`, steps: 'adım', where: 'Konum',
+  whereDesktop: 'Masaüstü uygulamasıyla Claude (MCP) aynı dosyayı kullanır.', whereBrowser: 'Bu tarayıcıda saklanır.',
+} : {
+  tab: 'Workflows',
+  intro: 'Record the steps you repeat once, then apply them to any document with one click. Claude (MCP) can use the same workflows.',
+  record: '● Start recording', stopSave: '■ Stop and save', cancel: 'Cancel',
+  recording: (n: number) => `Recording: ${n} step(s). Use the tools as usual; Undo also removes the last step.`,
+  nothing: 'No steps were recorded.', name: 'Name', desc: 'Description (optional)', saveTitle: 'Save workflow',
+  empty: 'No saved workflows yet. Use "Start recording", or ask the AI assistant: "save these steps as a workflow".',
+  run: 'Run', del: 'Delete', exp: 'Export', imp: 'Import', expAll: 'Export all',
+  noDoc: 'Open a document first.', confirmDel: (n: string) => `Delete "${n}"?`, yes: 'Delete', no: 'Cancel',
+  exists: (n: string) => `"${n}" already exists. Replace it?`, overwrite: 'Replace',
+  imported: (n: number) => `${n} workflow(s) imported`, steps: 'steps', where: 'Location',
+  whereDesktop: 'The desktop app and Claude (MCP) share one file.', whereBrowser: 'Stored in this browser.',
+};
+
+export const workflowsTabTitle = () => `${L.tab}${recorder.on ? ' ●' : ''}`;
+
+const stepTitle = (s: WorkflowStep) => toolTitle(s.tool, toolMap.get(s.tool)?.title ?? s.tool);
+const fileName = (n: string) => `${n.replace(/[^\p{L}\p{N} ._-]+/gu, '_').trim() || 'workflow'}.ustapdf-workflow.json`;
+const toBytes = (s: string) => new TextEncoder().encode(s);
+
+function confirmBox(text: string, ok: string): Promise<boolean> {
+  let yes = false;
+  return modal(text, h('div'), [{ label: L.no }, { label: ok, primary: true, onClick: () => { yes = true; } }]).then(() => yes);
+}
+
+/** Save a workflow, asking before replacing one with the same name. */
+async function saveWorkflow(w: Pick<Workflow, 'name' | 'description' | 'params' | 'steps'>): Promise<boolean> {
+  const args = { name: w.name, description: w.description, params: w.params, steps: w.steps };
+  let r = await run('save_workflow', args, { quiet: true });
+  if (r.isError && /already exists/.test(r.text)) {
+    if (!(await confirmBox(L.exists(w.name), L.overwrite))) return false;
+    r = await run('save_workflow', { ...args, overwrite: true }, { quiet: true });
+  }
+  if (!r.isError) toast(r.text.split('\n')[0]);
+  return !r.isError;
+}
+
+async function finishRecording(refresh: () => void) {
+  const steps = recorder.stop();
+  if (!steps.length) { toast(L.nothing, true); refresh(); return; }
+  const name = h('input', { placeholder: L.name, style: { width: '420px' } }) as HTMLInputElement;
+  const desc = h('input', { placeholder: L.desc, style: { width: '420px' } }) as HTMLInputElement;
+  const list = h('ol', { style: { margin: '6px 0', paddingLeft: '20px', fontSize: '12px' } }, ...steps.map((s) => h('li', {}, stepTitle(s))));
+  let ok = false;
+  await modal(L.saveTitle, h('div', { style: { display: 'grid', gap: '6px' } }, name, desc, list), [
+    { label: L.cancel },
+    { label: L.saveTitle, primary: true, onClick: async () => {
+      if (!name.value.trim()) { name.focus(); return false; }
+      ok = await saveWorkflow({ name: name.value, description: desc.value.trim() || undefined, steps });
+      return ok;
+    } },
+  ]);
+  refresh();
+}
+
+/** Typed value from a parameter field: numbers and booleans keep the type of the default. */
+function paramValue(raw: string, def: unknown): unknown {
+  if (raw === '') return undefined;
+  if (typeof def === 'number' && raw.trim() !== '' && !Number.isNaN(Number(raw))) return Number(raw);
+  if (typeof def === 'boolean') return /^(1|true|evet|yes)$/i.test(raw.trim());
+  if (typeof def === 'object' && def !== null) { try { return JSON.parse(raw); } catch { return raw; } }
+  return raw;
+}
+
+function card(w: Workflow, refresh: () => void): HTMLElement {
+  const fields = (w.params ?? []).map((p) => {
+    const inp = h('input', { placeholder: p.description ?? '', value: p.default === undefined ? '' : typeof p.default === 'string' ? p.default : JSON.stringify(p.default) }) as HTMLInputElement;
+    return { p, inp, el: h('label', { title: p.description ?? '' }, `${p.name}${p.default === undefined && p.required !== false ? ' *' : ''}`, inp) };
+  });
+  const runBtn = h('button', { class: 'primary', onclick: async () => {
+    if (!activeDoc()) { toast(L.noDoc, true); return; }
+    const params: Record<string, unknown> = {};
+    for (const f of fields) { const v = paramValue(f.inp.value, f.p.default); if (v !== undefined) params[f.p.name] = v; }
+    runBtn.disabled = true;
+    try { await run('run_workflow', { name: w.name, ...(Object.keys(params).length ? { params } : {}) }); } finally { runBtn.disabled = false; }
+  } }, L.run) as HTMLButtonElement;
+  return h('details', { class: 'tool' },
+    h('summary', {}, w.name, h('span', { style: { color: 'var(--muted)', fontSize: '11px', marginLeft: '6px' } }, `${w.steps.length} ${L.steps}`)),
+    h('div', { class: 'tform' },
+      w.description ? h('div', { class: 'desc' }, w.description) : null,
+      h('ol', { style: { margin: '0 0 6px', paddingLeft: '20px', fontSize: '12px' } }, ...w.steps.map((s) => h('li', {}, stepTitle(s)))),
+      ...fields.map((f) => f.el),
+      h('div', { class: 'row', style: { gap: '6px' } },
+        runBtn,
+        h('button', { onclick: () => download(fileName(w.name), toBytes(serializeWorkflows([w])), 'application/json') }, L.exp),
+        h('button', { onclick: async () => {
+          if (!(await confirmBox(L.confirmDel(w.name), L.yes))) return;
+          await run('delete_workflow', { name: w.name }, { quiet: true });
+          refresh();
+        } }, L.del))));
+}
+
+async function importFiles(refresh: () => void) {
+  const picked = await pickFiles('.json,application/json', true);
+  let n = 0;
+  for (const f of picked) {
+    let list: Workflow[];
+    try { list = parseWorkflowFile(new TextDecoder().decode(await fileBytes(f))); } catch (e: any) { toast(`${f.name}: ${e?.message ?? e}`, true); continue; }
+    for (const w of list) if (await saveWorkflow(w)) n++;
+  }
+  if (n) toast(L.imported(n));
+  refresh();
+}
+
+/** The Workflows tab. Re-renders itself after every change and while recording. */
+export function workflowsPanel(): HTMLElement {
+  const root = h('div', {});
+  let off: (() => void) | undefined;
+  const render = async () => {
+    const list = await ctx.workflows!.list().catch((e) => { toast(String(e?.message ?? e), true); return [] as Workflow[]; });
+    const rec = recorder.on
+      ? h('div', { class: 'desc', style: { background: 'var(--accent-soft, #fdecea)', padding: '8px', borderRadius: '6px' } },
+          L.recording(recorder.steps.length),
+          recorder.steps.length ? h('ol', { style: { margin: '6px 0 0', paddingLeft: '20px' } }, ...recorder.steps.map((s) => h('li', {}, stepTitle(s)))) : null,
+          h('div', { class: 'row', style: { gap: '6px', marginTop: '6px' } },
+            h('button', { class: 'primary', onclick: () => finishRecording(render) }, L.stopSave),
+            h('button', { onclick: () => { recorder.stop(); void render(); } }, L.cancel)))
+      : null;
+    root.replaceChildren(
+      h('div', { class: 'desc', style: { fontSize: '12px', color: 'var(--muted)', marginBottom: '8px' } }, L.intro),
+      h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap', marginBottom: '8px' } },
+        recorder.on ? null : h('button', { class: 'primary', onclick: () => recorder.start() }, L.record),
+        h('button', { onclick: () => importFiles(render) }, L.imp),
+        list.length ? h('button', { onclick: () => download(`ustapdf-workflows.json`, toBytes(serializeWorkflows(list)), 'application/json') }, L.expAll) : null),
+      rec ?? '',
+      list.length ? h('div', {}, ...list.map((w) => card(w, render))) : h('div', { class: 'desc' }, L.empty),
+      h('div', { class: 'desc', style: { fontSize: '11px', color: 'var(--muted)', marginTop: '10px' } }, (window as any).ustapdfDesktop?.readWorkflows ? L.whereDesktop : L.whereBrowser),
+    );
+  };
+  off = recorder.onChange(() => { void render(); });
+  void render();
+  (root as any).dispose = () => off?.();
+  /** re-read the list (workflows may have been saved by the AI or by Claude over MCP) */
+  (root as any).reload = () => { void render(); };
+  return root;
+}

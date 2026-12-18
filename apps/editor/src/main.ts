@@ -12,9 +12,15 @@ import { mountRibbon, renderRibbon } from './ribbon';
 import { bridge, startBridge } from './bridge';
 import { editorValidator } from './validator';
 import { showHelp } from './help';
+import { recorder } from './recorder';
+import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
+// saved workflows: the desktop app shares its file with the MCP server; the browser keeps them in localStorage
+ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflows
+  ? { read: () => desktop!.readWorkflows!(), write: (text) => desktop!.writeWorkflows!(text) }
+  : { read: async () => localStorage.getItem('ustapdf.workflows'), write: async (text) => localStorage.setItem('ustapdf.workflows', text) });
 
 /* ------------------------------------------------------------------ layout */
 
@@ -197,7 +203,7 @@ desktop?.onOpenFile((f) => void openBytes(f.data, f.name, f.path));
 
 function undo() {
   const d = activeDoc();
-  if (d?.history.length) { ws.undo(d.id, 1, 'ui'); toast(`${t.undo}`); }
+  if (d?.history.length) { ws.undo(d.id, 1, 'ui'); recorder.undo(); toast(`${t.undo}`); }
 }
 function redo() {
   const d = activeDoc();

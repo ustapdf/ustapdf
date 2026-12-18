@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 89 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 93 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -72,6 +72,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Belgedeki modeller listelenebilir ve dışa aktarılabilir.
   - Ayrıntılar için aşağıdaki [3B ve Acrobat](#3b-ve-acrobat) bölümüne bakın.
 - **Otomasyon:** `run_pipeline` birden çok adımı tek seferde uygular. Bir adım başarısız olursa hiçbir değişiklik kalmaz; başarılı olursa tamamı tek adımda geri alınabilir.
+- **Kayıtlı iş akışları:** Sık yapılan adımları adıyla kaydedip (`save_workflow`) herhangi bir belgeye tek seferde uygulayın (`run_workflow`). Adımlarda `{{parametre}}` yer tutucuları kullanılabilir. Editördeki **Akışlar** sekmesinde işlemleri yaparak kaydedebilir, çalıştırabilir, JSON olarak içe ve dışa aktarabilirsiniz. Masaüstü uygulaması ile MCP sunucusu aynı dosyayı paylaşır (`%APPDATA%\UstaPDF\workflows.json`, macOS'ta `~/Library/Application Support/UstaPDF`, Linux'ta `~/.config/UstaPDF`; `USTAPDF_WORKFLOWS` ile değiştirilebilir).
 
 ## Kurulum
 
@@ -177,7 +178,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **92 araç** (89 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **96 araç** (93 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi

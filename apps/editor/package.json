@@ -17,7 +17,8 @@
     "dist:linux": "npm run build && node scripts/vendor-verapdf.mjs --platform linux && electron-builder --linux",
     "vendor": "node scripts/vendor-verapdf.mjs",
     "dist:store": "npm run build && node scripts/vendor-verapdf.mjs --platform win32 && node scripts/dist-store.mjs",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "test": "node test/watch.cjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

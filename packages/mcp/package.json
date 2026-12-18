@@ -32,7 +32,8 @@
   ],
   "type": "module",
   "bin": {
-    "ustapdf-mcp": "dist/cli.js"
+    "ustapdf-mcp": "dist/cli.js",
+    "ustapdf": "dist/ustapdf.js"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

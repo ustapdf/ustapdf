@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { zipSync } from 'fflate';
 import type { Engine } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
@@ -1323,7 +1324,7 @@ export const tools: ToolDef[] = [
 /* ================================================================== pipeline (batch) */
 
 /** Tools a pipeline or saved workflow may not call (they run steps themselves or manage workflows). */
-const NOT_A_STEP = new Set(['run_pipeline', 'run_workflow', 'save_workflow', 'delete_workflow', 'list_workflows']);
+const NOT_A_STEP = new Set(['run_pipeline', 'run_workflow', 'save_workflow', 'delete_workflow', 'list_workflows', 'batch_process']);
 
 /** Run steps on one document as one transaction and one undo step. */
 async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { tool: string; args?: Record<string, unknown> }[], label?: string): Promise<ToolResult> {
@@ -1455,6 +1456,164 @@ tools.push(
     },
   }) as ToolDef,
 );
+
+/* ================================================================== batch processing */
+
+export interface BatchItem { name: string; bytes: Uint8Array; source?: string }
+export interface BatchResult {
+  source: string;
+  ok: boolean;
+  /** output file name (from the naming pattern) */
+  name?: string;
+  bytes?: Uint8Array;
+  error?: string;
+  /** where the output was written, if it was */
+  output?: string;
+  pages?: number;
+}
+export interface BatchOptions {
+  steps: { tool: string; args?: Record<string, unknown> }[];
+  /** undo / log label, e.g. 'workflow "X"' */
+  label?: string;
+  /** output name: {name} (input name without .pdf), {n} (1, 2, …), {date} (YYYY-MM-DD), {workflow}. Default {name}.pdf */
+  naming?: string;
+  workflow?: string;
+  stopOnError?: boolean;
+  onProgress?: (done: number, total: number, current: string) => void;
+}
+
+/** Store files in one ZIP (no recompression: PDFs are compressed already). */
+export function zipFiles(files: Record<string, Uint8Array>): Uint8Array {
+  return zipSync(files, { level: 0 });
+}
+
+/** Output file name for item i (1-based) from a naming pattern. */
+export function batchName(pattern: string | undefined, input: string, i: number, workflow?: string): string {
+  const base = input.replace(/^.*[\\/]/, '').replace(/\.pdf$/i, '');
+  const date = new Date().toISOString().slice(0, 10);
+  let n = (pattern || '{name}.pdf').replace(/\{name\}/g, base).replace(/\{n\}/g, String(i)).replace(/\{date\}/g, date).replace(/\{workflow\}/g, workflow ?? '');
+  n = n.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim();
+  if (!/\.pdf$/i.test(n)) n += '.pdf';
+  return n;
+}
+
+/**
+ * Run the same steps on many PDFs, each as its own transaction. Documents are processed in a
+ * private workspace, so nothing appears in the user's open documents or the editor.
+ */
+export async function runBatch(ctx: ToolContext, items: BatchItem[], o: BatchOptions): Promise<BatchResult[]> {
+  const bctx: ToolContext = { ...ctx, ws: new Workspace(), origin: 'batch' };
+  const out: BatchResult[] = [];
+  const used = new Set<string>();
+  for (const [i, it] of items.entries()) {
+    o.onProgress?.(i, items.length, it.name);
+    const source = it.source ?? it.name;
+    if (!isPdf(it.bytes)) { out.push({ source, ok: false, error: 'not a PDF' }); continue; }
+    let d: DocEntry | undefined;
+    try {
+      d = await bctx.ws.add(it.bytes, it.name, { origin: 'batch' });
+      const r = await runSteps(bctx, d.id, o.steps, o.label);
+      if (r.isError) throw new PdfToolError(r.text.split('\n')[0]);
+      let name = batchName(o.naming, it.name, i + 1, o.workflow);
+      for (let k = 2; used.has(name.toLocaleLowerCase('tr')); k++) name = name.replace(/( \(\d+\))?\.pdf$/i, ` (${k}).pdf`);
+      used.add(name.toLocaleLowerCase('tr'));
+      const doc = bctx.ws.get(d.id);
+      out.push({ source, ok: true, name, bytes: doc.bytes, pages: doc.pageCount });
+    } catch (e: any) {
+      out.push({ source, ok: false, error: e?.message ?? String(e) });
+      if (o.stopOnError) break;
+    } finally {
+      if (d) try { bctx.ws.close(d.id); } catch { /* already gone */ }
+    }
+  }
+  o.onProgress?.(items.length, items.length, '');
+  return out;
+}
+
+/** "*.pdf" style pattern → RegExp (case-insensitive). */
+function globRegex(glob: string): RegExp {
+  return new RegExp(`^${glob.split('').map((c) => (c === '*' ? '.*' : c === '?' ? '.' : c.replace(/[.+^${}()|[\]\\]/g, '\\$&'))).join('')}$`, 'i');
+}
+
+/** Steps of a saved workflow (params filled in), or the given steps. */
+async function stepsFor(ctx: ToolContext, a: { workflow?: string; steps?: { tool: string; args?: Record<string, unknown> }[]; params?: Record<string, unknown> }) {
+  if (a.workflow && a.steps) throw new PdfToolError('Give either workflow or steps, not both');
+  if (a.workflow) {
+    const w = await needWorkflows(ctx).get(a.workflow);
+    if (!w) throw new PdfToolError(`No workflow named "${a.workflow}"`);
+    return { steps: substitute(w.steps, resolveParams(w, a.params)), label: `workflow "${w.name}"`, workflow: w.name };
+  }
+  if (!a.steps?.length) throw new PdfToolError('Give a saved workflow name or steps');
+  const bad = a.steps.find((s) => !toolMap.get(s.tool) || NOT_A_STEP.has(s.tool));
+  if (bad) throw new PdfToolError(`Unknown tool "${bad.tool}"`);
+  return { steps: a.steps, label: undefined, workflow: undefined };
+}
+
+tools.push(tool({
+  name: 'batch_process', title: 'Process many files', category: 'automation', needsFiles: true,
+  description: 'Apply a saved workflow (or a list of steps like run_pipeline) to many PDF files on disk: the files of a folder (pattern, default *.pdf) and/or explicit paths. Each file is processed on its own (a failing file does not stop the others unless stopOnError) and written to outputDir (default: an "ustapdf-out" folder next to the inputs) under the naming pattern, or into one ZIP. The open documents are not touched.',
+  input: z.object({
+    folder: z.string().optional().describe('Process the files of this folder'),
+    pattern: z.string().optional().describe('File name pattern in the folder, default *.pdf'),
+    paths: z.array(z.string()).optional().describe('Explicit input files'),
+    workflow: z.string().optional().describe('Saved workflow name'),
+    params: z.record(z.string(), z.any()).optional().describe('Workflow parameters'),
+    steps: z.array(stepSchema).max(50).optional().describe('Steps instead of a saved workflow'),
+    outputDir: z.string().optional(),
+    naming: z.string().optional().describe('Output name: {name} {n} {date} {workflow}; default {name}.pdf'),
+    zip: z.string().optional().describe('Write all outputs into this ZIP file instead of a folder'),
+    overwrite: z.boolean().optional().describe('Replace existing output files (default: such files fail)'),
+    stopOnError: z.boolean().optional(),
+  }),
+  async run(a, ctx) {
+    const f = needFiles(ctx);
+    const { steps, label, workflow } = await stepsFor(ctx, a);
+    const inputs: string[] = [...(a.paths ?? [])];
+    if (a.folder) {
+      if (!f.list) throw new PdfToolError('Listing folders is not available here: give paths');
+      inputs.push(...(await f.list(a.folder, globRegex(a.pattern || '*.pdf'))));
+    }
+    const seen = new Set<string>();
+    const unique = inputs.filter((p) => { const k = (f.resolve ? f.resolve(p) : p).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+    if (!unique.length) throw new PdfToolError(a.folder ? `No files matching ${a.pattern || '*.pdf'} in ${a.folder}` : 'Give a folder or paths');
+    if (unique.length > 2000) throw new PdfToolError(`${unique.length} files: process at most 2000 at a time`);
+    const items: BatchItem[] = [];
+    const readErrors: BatchResult[] = [];
+    for (const p of unique) {
+      try { items.push({ name: f.basename(p), bytes: await f.read(p), source: p }); } catch (e: any) { readErrors.push({ source: p, ok: false, error: e?.message ?? String(e) }); }
+    }
+    const results = [...readErrors, ...(await runBatch(ctx, items, { steps, label, workflow, naming: a.naming, stopOnError: a.stopOnError }))];
+    const okOnes = results.filter((r) => r.ok);
+    let where: string;
+    if (a.zip) {
+      if (okOnes.length) {
+        const zipped = zipFiles(Object.fromEntries(okOnes.map((r) => [r.name!, r.bytes!])));
+        where = await f.write(a.zip, zipped);
+      } else where = '(nothing written)';
+    } else {
+      const dir = (a.outputDir ?? (a.folder ? `${a.folder.replace(/[\\/]+$/, '')}/ustapdf-out` : 'ustapdf-out')).replace(/[\\/]+$/, '');
+      where = f.resolve ? f.resolve(dir) : dir;
+      for (const r of okOnes) {
+        const target = `${dir}/${r.name}`;
+        if (!a.overwrite) {
+          let exists = false;
+          try { await f.read(target); exists = true; } catch { /* free */ }
+          if (exists) { r.ok = false; r.error = `${r.name} already exists in the output folder (overwrite=true replaces it)`; continue; }
+        }
+        r.output = await f.write(target, r.bytes!);
+      }
+    }
+    const good = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
+    const short = (p: string) => p.replace(/^.*[\\/]/, '');
+    return {
+      isError: good.length === 0,
+      text: `${good.length ? '✓' : '✗'} ${good.length}/${results.length} file(s) processed${label ? ` with ${label}` : ''} → ${where}`
+        + (good.length ? `\n${good.slice(0, 40).map((r) => `  ✓ ${short(r.source)} → ${r.name} (${r.pages} p.)`).join('\n')}${good.length > 40 ? `\n  … ${good.length - 40} more` : ''}` : '')
+        + (bad.length ? `\n${bad.slice(0, 40).map((r) => `  ✗ ${short(r.source)}: ${r.error}`).join('\n')}${bad.length > 40 ? `\n  … ${bad.length - 40} more` : ''}` : ''),
+      data: { processed: good.length, failed: bad.length, output: where, results: results.map(({ bytes, ...r }) => r) },
+    };
+  },
+}) as ToolDef);
 
 export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 

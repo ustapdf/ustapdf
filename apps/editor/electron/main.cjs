@@ -101,6 +101,35 @@ require('./pkihttp.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 
+// Folders the user picked (or watches): the page may write output files only inside these.
+const allowedFolders = new Set();
+const inside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+const allowed = (folder) => typeof folder === 'string' && [...allowedFolders].some((f) => inside(path.resolve(folder), f));
+ipcMain.handle('ustapdf:pick-folder', async (_e, title) => {
+  const r = await dialog.showOpenDialog(win, { title: typeof title === 'string' ? title : undefined, properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const f = path.resolve(r.filePaths[0]);
+  allowedFolders.add(f);
+  return f;
+});
+/** Write one file into a picked folder; an existing name gets " (2)", " (3)"… unless overwrite. */
+ipcMain.handle('ustapdf:write-in-folder', async (_e, folder, name, data, overwrite) => {
+  if (!allowed(folder)) throw new Error('This folder was not chosen in this session');
+  const dir = path.resolve(folder);
+  const base = path.basename(String(name)).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_') || 'output.pdf';
+  await fs.mkdir(dir, { recursive: true });
+  let target = path.join(dir, base);
+  if (!overwrite) {
+    const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+    for (let k = 2; await fs.access(target).then(() => true, () => false); k++) target = path.join(dir, `${stem} (${k})${ext}`);
+  }
+  const tmp = `${target}.ustapdf-tmp`;
+  await fs.writeFile(tmp, Buffer.from(data));
+  await fs.rename(tmp, target);
+  return target;
+});
+ipcMain.handle('ustapdf:show-folder', async (_e, folder) => { if (allowed(folder)) await shell.openPath(path.resolve(folder)); });
+
 // Saved workflows: one JSON file shared with the UstaPDF MCP server (same path, see packages/mcp/src/host.ts)
 const workflowsFile = () => process.env.USTAPDF_WORKFLOWS || path.join(app.getPath('appData'), 'UstaPDF', 'workflows.json');
 ipcMain.handle('ustapdf:workflows-read', async () => {
@@ -114,3 +143,108 @@ ipcMain.handle('ustapdf:workflows-write', async (_e, text) => {
   await fs.writeFile(tmp, text, 'utf8');
   await fs.rename(tmp, f);
 });
+
+/* ------------------------------------------------------------------ watched folders */
+// The workflow itself runs in the page (same engine as everywhere); this side watches the folder,
+// hands each new PDF to the page, writes the result and moves the original away.
+const { createFolderWatcher } = require('./watch.cjs');
+const watchesFile = () => path.join(app.getPath('userData'), 'watches.json');
+let watches = []; // { id, folder, output, workflow, params, naming, enabled }
+const running = new Map(); // id -> { watcher, processed, failed, last }
+const jobs = new Map(); // jobId -> resolve
+let jobSeq = 0;
+let pageReady = false;
+
+async function loadWatches() {
+  try { watches = JSON.parse(await fs.readFile(watchesFile(), 'utf8')).watches ?? []; } catch { watches = []; }
+  for (const w of watches) { allowedFolders.add(path.resolve(w.folder)); allowedFolders.add(path.resolve(w.output)); }
+}
+async function saveWatches() {
+  await fs.mkdir(path.dirname(watchesFile()), { recursive: true });
+  await fs.writeFile(watchesFile(), JSON.stringify({ version: 1, watches }, null, 2));
+}
+const watchesLoaded = app.whenReady().then(loadWatches);
+const sendEvent = (e) => win?.webContents.send('ustapdf:watch-event', { at: Date.now(), ...e });
+
+function startWatch(w) {
+  if (running.get(w.id)?.watcher.running) return;
+  const state = running.get(w.id) ?? { processed: 0, failed: 0, last: null };
+  state.watcher = createFolderWatcher({
+    folder: w.folder,
+    async process(file) {
+      if (!win || win.isDestroyed()) return { ok: false, error: 'UstaPDF window is closed' };
+      const data = new Uint8Array(await fs.readFile(file));
+      const jobId = `j${++jobSeq}`;
+      const res = await new Promise((resolve) => {
+        const t = setTimeout(() => { jobs.delete(jobId); resolve({ ok: false, error: 'timed out after 10 minutes' }); }, 10 * 60 * 1000);
+        jobs.set(jobId, (r) => { clearTimeout(t); resolve(r); });
+        win.webContents.send('ustapdf:watch-job', { jobId, watchId: w.id, workflow: w.workflow, params: w.params, naming: w.naming, name: path.basename(file), data });
+      });
+      if (!res?.ok) return { ok: false, error: res?.error ?? 'failed' };
+      const ext = path.extname(res.name), stem = path.basename(res.name, ext);
+      await fs.mkdir(w.output, { recursive: true });
+      let target = path.join(w.output, path.basename(res.name));
+      for (let k = 2; await fs.access(target).then(() => true, () => false); k++) target = path.join(w.output, `${stem} (${k})${ext}`);
+      const tmp = `${target}.ustapdf-tmp`;
+      await fs.writeFile(tmp, Buffer.from(res.data));
+      await fs.rename(tmp, target);
+      return { ok: true, output: target };
+    },
+    onEvent(e) {
+      if (e.type === 'done') state.processed++;
+      if (e.type === 'failed') state.failed++;
+      state.last = { ...e, at: Date.now() };
+      sendEvent({ watchId: w.id, ...e });
+    },
+  });
+  running.set(w.id, state);
+  state.watcher.start();
+}
+function stopWatch(id) { running.get(id)?.watcher?.stop(); }
+const listWatches = () => watches.map((w) => {
+  const st = running.get(w.id);
+  return { ...w, running: !!st?.watcher?.running, processed: st?.processed ?? 0, failed: st?.failed ?? 0, last: st?.last ?? null };
+});
+
+ipcMain.handle('ustapdf:watch-ready', async () => {
+  await watchesLoaded;
+  pageReady = true;
+  for (const w of watches) if (w.enabled) startWatch(w);
+  return listWatches();
+});
+ipcMain.handle('ustapdf:watch-list', async () => { await watchesLoaded; return listWatches(); });
+ipcMain.handle('ustapdf:watch-add', async (_e, cfg) => {
+  await watchesLoaded;
+  const folder = path.resolve(String(cfg?.folder ?? ''));
+  const output = path.resolve(String(cfg?.output || path.join(folder, 'ustapdf-out')));
+  if (!allowed(folder) || !allowed(output)) throw new Error('Choose the folders with the folder picker first');
+  if (!cfg?.workflow) throw new Error('Choose a workflow');
+  if (watches.some((w) => path.resolve(w.folder) === folder)) throw new Error('This folder is already watched');
+  if (inside(folder, output) && folder !== output) throw new Error('The watched folder cannot be inside the output folder');
+  if (folder === output) throw new Error('Use a different output folder (or the default ustapdf-out subfolder)');
+  const w = { id: `w${Date.now().toString(36)}`, folder, output, workflow: String(cfg.workflow), params: cfg.params && typeof cfg.params === 'object' ? cfg.params : undefined, naming: cfg.naming ? String(cfg.naming) : undefined, enabled: true };
+  allowedFolders.add(output);
+  watches.push(w);
+  await saveWatches();
+  if (pageReady) startWatch(w);
+  return listWatches();
+});
+ipcMain.handle('ustapdf:watch-remove', async (_e, id) => {
+  await watchesLoaded;
+  stopWatch(id);
+  running.delete(id);
+  watches = watches.filter((w) => w.id !== id);
+  await saveWatches();
+  return listWatches();
+});
+ipcMain.handle('ustapdf:watch-enable', async (_e, id, on) => {
+  await watchesLoaded;
+  const w = watches.find((x) => x.id === id);
+  if (!w) return listWatches();
+  w.enabled = !!on;
+  await saveWatches();
+  if (on && pageReady) startWatch(w); else stopWatch(id);
+  return listWatches();
+});
+ipcMain.handle('ustapdf:watch-job-done', async (_e, jobId, res) => { jobs.get(jobId)?.(res); jobs.delete(jobId); });
+

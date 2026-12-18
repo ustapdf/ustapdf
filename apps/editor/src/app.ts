@@ -74,5 +74,21 @@ export interface DesktopApi {
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;
   writeWorkflows?(text: string): Promise<void>;
+  /** choose a folder (it becomes writable for writeInFolder) */
+  pickFolder?(title?: string): Promise<string | null>;
+  /** write a file into a chosen folder; returns the path written (unique name unless overwrite) */
+  writeInFolder?(folder: string, name: string, data: Uint8Array, overwrite?: boolean): Promise<string>;
+  showFolder?(folder: string): Promise<void>;
+  /** watched folders (desktop): the page runs the workflow for each new file */
+  watchReady?(): Promise<WatchInfo[]>;
+  watchList?(): Promise<WatchInfo[]>;
+  watchAdd?(cfg: { folder: string; output?: string; workflow: string; params?: Record<string, unknown>; naming?: string }): Promise<WatchInfo[]>;
+  watchRemove?(id: string): Promise<WatchInfo[]>;
+  watchEnable?(id: string, on: boolean): Promise<WatchInfo[]>;
+  watchJobDone?(jobId: string, res: { ok: boolean; name?: string; data?: Uint8Array; error?: string }): Promise<void>;
+  onWatchJob?(fn: (job: { jobId: string; watchId: string; workflow: string; params?: Record<string, unknown>; naming?: string; name: string; data: Uint8Array }) => void): void;
+  onWatchEvent?(fn: (ev: WatchEvent) => void): void;
 }
+export interface WatchInfo { id: string; folder: string; output: string; workflow: string; params?: Record<string, unknown>; naming?: string; enabled: boolean; running: boolean; processed: number; failed: number; last: WatchEvent | null }
+export interface WatchEvent { watchId?: string; type: 'done' | 'failed' | 'error'; file?: string; output?: string; error?: string; at: number }
 export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;

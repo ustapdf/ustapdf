@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 93 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 94 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -73,6 +73,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Ayrıntılar için aşağıdaki [3B ve Acrobat](#3b-ve-acrobat) bölümüne bakın.
 - **Otomasyon:** `run_pipeline` birden çok adımı tek seferde uygular. Bir adım başarısız olursa hiçbir değişiklik kalmaz; başarılı olursa tamamı tek adımda geri alınabilir.
 - **Kayıtlı iş akışları:** Sık yapılan adımları adıyla kaydedip (`save_workflow`) herhangi bir belgeye tek seferde uygulayın (`run_workflow`). Adımlarda `{{parametre}}` yer tutucuları kullanılabilir. Editördeki **Akışlar** sekmesinde işlemleri yaparak kaydedebilir, çalıştırabilir, JSON olarak içe ve dışa aktarabilirsiniz. Masaüstü uygulaması ile MCP sunucusu aynı dosyayı paylaşır (`%APPDATA%\UstaPDF\workflows.json`, macOS'ta `~/Library/Application Support/UstaPDF`, Linux'ta `~/.config/UstaPDF`; `USTAPDF_WORKFLOWS` ile değiştirilebilir).
+- **Toplu işlem:** Bir iş akışını veya adım listesini bir klasördeki ya da seçilen birçok PDF'e uygulayın (`batch_process`). Her dosya ayrı işlenir; hatalı bir dosya diğerlerini durdurmaz. Çıktılar `ustapdf-out` klasörüne ya da tek bir ZIP'e yazılır; adlar `{name}`, `{n}`, `{date}`, `{workflow}` ile belirlenir. Orijinal dosyalara ve açık belgelere dokunulmaz. Editörde akış kartındaki **Çok dosyaya uygula…** düğmesi aynı işi yapar.
+- **İzlenen klasör (masaüstü):** Akışlar sekmesinde **Klasör izle…** ile bir klasör ve iş akışı seçin. Klasöre düşen her PDF, kopyalanması bitince iş akışından geçer. Sonuç çıktı klasörüne (varsayılan `ustapdf-out`) yazılır, orijinal `processed` alt klasörüne, hatalı dosyalar `failed` alt klasörüne taşınır. İzlemeler kalıcıdır ve UstaPDF açıkken çalışır.
 
 ## Kurulum
 
@@ -178,7 +180,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **96 araç** (93 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **97 araç** (94 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -194,6 +196,23 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
   - `review_contract`: sözleşmeyi inceler
   - `build_bookmarks`: yer imi oluşturur
 - **Canlı editör köprüsü.** Editör açıkken Claude'un yaptığı her değişiklik editörde anında görünür. Sizin editörde yaptıklarınız da Claude'a yansır. `editor_status` aracı, ekranda hangi sayfanın açık olduğunu ve hangi metnin seçili olduğunu bildirir; bu sayede "bu sayfa" ve "seçili metin" gibi ifadeler anlaşılır. `show_in_editor` aracı sizi ilgili yere götürür, `open_editor` aracı editörü açar. Köprü yalnızca 127.0.0.1 üzerinde dinler ve başka web sitelerinden gelen bağlantıları reddeder.
+
+## Komut satırı
+
+`@ustapdf/mcp` paketi, MCP sunucusunun yanında `ustapdf` komutunu da kurar (`npm i -g @ustapdf/mcp` ya da `npx -p @ustapdf/mcp ustapdf …`). Komut, editör ya da yapay zekâ olmadan araçları ve kayıtlı iş akışlarını çalıştırır:
+
+```
+ustapdf run "Taslak hazırla" "gelen/*.pdf" --param etiket=KOPYA -o cikti   # iş akışını çok dosyaya uygula
+ustapdf rotate_pages sozlesme.pdf --pages 2 --angle 90 -o sozlesme-2.pdf    # tek araç (ya da: ustapdf tool rotate_pages …)
+ustapdf text_to_pdf --text "Merhaba" -o merhaba.pdf
+ustapdf watch gelen "Taslak hazırla"                                       # klasörü izle (Ctrl+C durdurur)
+ustapdf tools | ustapdf help add_watermark | ustapdf workflows [show|import|export|delete]
+```
+
+- **Çıktı:** Değişen belge `-o` ile ya da `--in-place` ile yazılır; ikisi de verilmezse hiçbir şey yazılmaz ve komut 1 ile çıkar.
+- **Değerler:** Araç şemasında metin olan bağımsız değişkenler metin kalır (`--pages 2`). Diğerleri JSON olarak okunur: sayılar, `true`/`false`, diziler. Karmaşık değerler için `--args '{…}'` kullanılabilir.
+- **Desenler:** Windows'ta `*.pdf` desenlerini komutun kendisi genişletir.
+- **Çıkış kodu:** Bir dosya bile başarısız olursa çıkış kodu 1'dir.
 
 ## Editör
 

@@ -14,7 +14,7 @@
     "build": "npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp && npm run build -w @ustapdf/editor",
     "dev": "npm run dev -w @ustapdf/editor",
     "mcp": "node packages/mcp/dist/cli.js",
-    "test": "npm run test -w @ustapdf/mcp",
+    "test": "npm run test -w @ustapdf/mcp && npm run test -w @ustapdf/editor",
     "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor",
     "mcpb": "node packaging/mcpb/build.mjs"
   },

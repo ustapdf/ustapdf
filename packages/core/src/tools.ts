@@ -50,6 +50,8 @@ export interface ToolContext {
   http?: (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
   /** saved workflows (a JSON file on the desktop, localStorage in the browser) */
   workflows?: WorkflowStore;
+  /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
+  backups?: boolean;
 }
 
 /** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
@@ -243,8 +245,8 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'save_pdf', title: 'Save PDF', category: 'document', needsFiles: true,
-    description: 'Write a document to disk. Without path it overwrites the file it was opened from. Optionally password-protect the written file (AES-256) without changing the open copy.',
-    input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
+    description: 'Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (backup=false skips this). Optionally password-protect the written file (AES-256) without changing the open copy.',
+    input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), backup: z.boolean().optional().describe('Keep the replaced file as <name>.bak.pdf (default true, once per file per session)'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
     annotations: { destructive: true },
     async run(a, ctx) {
       const f = needFiles(ctx);
@@ -259,9 +261,22 @@ export const tools: ToolDef[] = [
         try { await f.read(a.path); exists = true; } catch { /* does not exist */ }
         if (exists) throw new PdfToolError(`"${a.path}" already exists. Pass overwrite=true to replace it.`);
       }
+      // keep what is being replaced, once per file per session (#3)
+      let backup: string | undefined;
+      if (a.backup ?? ctx.backups ?? true) {
+        const key = resolved;
+        if (!backedUp.has(key)) {
+          let old: Uint8Array | undefined;
+          try { old = await f.read(target); } catch { /* new file */ }
+          if (old && !sameBytes(old, out)) {
+            backup = await f.write(backupName(target), old);
+            backedUp.add(key);
+          }
+        }
+      }
       const written = await f.write(target, out);
       ctx.ws.markSaved(d, a.userPassword || a.ownerPassword ? d.path : written, ctx.origin);
-      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}`, data: { path: written, bytes: out.byteLength } };
+      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}${backup ? `\nPrevious version kept as ${backup}` : ''}`, data: { path: written, bytes: out.byteLength, backup } };
     },
   }),
   tool({
@@ -1624,6 +1639,18 @@ export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 /* ================================================================== invocation */
 
 /** Validate arguments and run a tool, turning every failure into a readable error result. */
+/** Files already backed up in this session (only the version before the first overwrite is kept). */
+const backedUp = new Set<string>();
+/** "a/sozlesme.pdf" → "a/sozlesme.bak.pdf" */
+export function backupName(p: string): string {
+  return /\.pdf$/i.test(p) ? p.replace(/\.pdf$/i, (m) => `.bak${m}`) : `${p}.bak.pdf`;
+}
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 /** Byte arrays whose signatures an earlier edit already invalidated (undo brings the old array back). */
 const signaturesBroken = new WeakSet<Uint8Array>();
 

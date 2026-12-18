@@ -243,6 +243,7 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     files,
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
+    backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
     workflows: o.workflows ?? nodeWorkflows(),
     origin: o.origin ?? 'mcp',
   };

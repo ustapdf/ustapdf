@@ -185,8 +185,10 @@ app.save = async (saveAs = false) => {
   const d = activeDoc();
   if (!d) return;
   if (desktop) {
-    const p = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path });
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}`); }
+    const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
+    const p = typeof r === 'string' ? r : r?.path;
+    const backup = typeof r === 'string' ? undefined : r?.backup;
+    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file

@@ -335,6 +335,18 @@ async function main() {
   const same = await call('compare_visual', { a: 'once.pdf', b: 'once.pdf' });
   check(/identical/.test(same.text), 'identical files compare equal');
 
+  // ---------------------------------------------------------------- backup on overwrite (#3)
+  await call('text_to_pdf', { text: 'ilk hali', name: 'yedek.pdf' });
+  await call('save_pdf', { path: 'yedek.pdf', overwrite: true });
+  await call('add_text', { text: 'ikinci', x: 50, y: 50 });
+  const sv1 = await call('save_pdf');
+  check(/yedek\.bak\.pdf/.test(sv1.text) && (await fs.stat(path.join(out, 'yedek.bak.pdf'))).size > 0, 'overwriting keeps <name>.bak.pdf');
+  const firstBackup = await fs.readFile(path.join(out, 'yedek.bak.pdf'));
+  await call('add_text', { text: 'üçüncü', x: 50, y: 80 });
+  const sv2 = await call('save_pdf');
+  check(!(sv2.data as any).backup && Buffer.compare(firstBackup, await fs.readFile(path.join(out, 'yedek.bak.pdf'))) === 0, 'the backup keeps the version before the first overwrite');
+  await call('close_document');
+
   // ---------------------------------------------------------------- signatures
   await call('create_certificate', { name: 'Ayşe Yılmaz', email: 'ayse@example.com', organization: 'Test A.Ş.', country: 'TR', password: 'imza1234', path: 'ayse.p12' });
   await call('select_document', { doc: 'duzenle.pdf' });

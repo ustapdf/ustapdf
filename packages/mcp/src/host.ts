@@ -29,6 +29,20 @@ const FONT_FILES: Record<UnicodeFontKey, string> = {
   boldItalic: '700Bold_Italic/NotoSans_700Bold_Italic.ttf',
 };
 
+const SERIF_FILES: Record<UnicodeFontKey, string> = {
+  regular: '400Regular/NotoSerif_400Regular.ttf',
+  bold: '700Bold/NotoSerif_700Bold.ttf',
+  italic: '400Regular_Italic/NotoSerif_400Regular_Italic.ttf',
+  boldItalic: '700Bold_Italic/NotoSerif_700Bold_Italic.ttf',
+};
+// Noto Sans Mono has no italics: upright is used
+const MONO_FILES: Record<UnicodeFontKey, string> = {
+  regular: '400Regular/NotoSansMono_400Regular.ttf',
+  bold: '700Bold/NotoSansMono_700Bold.ttf',
+  italic: '400Regular/NotoSansMono_400Regular.ttf',
+  boldItalic: '700Bold/NotoSansMono_700Bold.ttf',
+};
+
 export function nodeFonts(files?: FileHost): FontProvider {
   const dir = pkgDir('@expo-google-fonts/noto-sans');
   const cache = new Map<string, Promise<Uint8Array>>();
@@ -37,7 +51,12 @@ export function nodeFonts(files?: FileHost): FontProvider {
     return cache.get(p)!;
   };
   return {
-    unicode: (key) => load(path.join(dir, FONT_FILES[key])),
+    alwaysEmbed: /^(1|true|yes)$/i.test(process.env.USTAPDF_EMBED_FONTS ?? ''),
+    unicode: (key, style) => {
+      if (style === 'serif') return load(path.join(pkgDir('@expo-google-fonts/noto-serif'), SERIF_FILES[key]));
+      if (style === 'mono') return load(path.join(pkgDir('@expo-google-fonts/noto-sans-mono'), MONO_FILES[key]));
+      return load(path.join(dir, FONT_FILES[key]));
+    },
     standard: (file) => {
       if (!/^[\w-]+\.(ttf|pfb)$/.test(file)) throw new PdfToolError(`Unknown standard font ${file}`);
       return load(path.join(pkgDir('pdfjs-dist'), 'standard_fonts', file));

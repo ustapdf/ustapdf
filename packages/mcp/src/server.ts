@@ -10,7 +10,7 @@ Workflow: open_pdf (or create_pdf / text_to_pdf) → inspect (get_info, get_text
 - run_pipeline applies many steps atomically (all-or-nothing).
 - redact really removes content; whiteout only covers it. Call redact with preview=true first and show the user what will go; verify afterwards with render_page.
 - Tools marked IRREVERSIBLE (redact, sanitize, flatten, encrypt_pdf…) can be undone only until save_pdf. save_pdf keeps the replaced file as <name>.bak.pdf. Editing a signed PDF invalidates its signatures: the result then carries a ⚠ warning to pass on.
-- Turkish and any Unicode text work everywhere (embedded Noto Sans).
+- Turkish and any Unicode text work everywhere (embedded Noto Sans, Noto Serif for Times-like and Noto Sans Mono for Courier-like text).
 - If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.`;
 
 function toMcp(r: ToolResult) {

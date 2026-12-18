@@ -127,9 +127,10 @@ const color = z.string().optional().describe('Colour: "#rrggbb", "rgb(r,g,b)" or
 const anchor = z.enum(['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right', 'bottom-left', 'bottom-center', 'bottom-right']);
 const pageSize = z.union([z.string(), z.tuple([z.number(), z.number()])]).describe('"A4", "A4-landscape", "Letter", "A3", "A5", "Legal" ... or [width, height] in points');
 const font = z.object({
-  family: z.string().optional().describe('"Helvetica" (default), "Times", "Courier", "Noto Sans", or a .ttf/.otf path. Non-Latin-1 text (e.g. Turkish ğ ş ı) automatically uses embedded Noto Sans.'),
+  family: z.string().optional().describe('"Helvetica" (default), "Times", "Courier", "Noto Sans", "Noto Serif", or a .ttf/.otf path. Non-Latin-1 text (e.g. Turkish ğ ş ı) automatically uses an embedded Noto font of the same kind (sans, serif for Times, mono for Courier).'),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
+  embed: z.boolean().optional().describe('Always embed the font (no standard-14 font even for plain Latin text): exact look on every machine, needed for PDF/A'),
 });
 const fileOrData = (what: string) => ({
   path: z.string().optional().describe(`${what} file path`),
@@ -1127,10 +1128,10 @@ export const tools: ToolDef[] = [
   tool({
     name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
     description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. Regex replacement supports $1 groups.',
-    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof textedit.replaceText>> | undefined;
-      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, ctx.fonts, b, a); return res.bytes; });
+      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts, b, a); return res.bytes; });
       r.text = `✓ Replaced ${res!.replaced} occurrence(s)\n` + res!.matches.slice(0, 20).map((m) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`).join('\n') + `\n${res!.note}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), matches: res!.matches } };
     },

@@ -171,6 +171,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_OFFLINE=1` | Hiçbir şey indirmez; veraPDF yoksa yerleşik denetim kullanılır |
 | | `USTAPDF_TSA_URL`, `USTAPDF_TSA_USER`, `USTAPDF_TSA_PASSWORD` | Kendi zaman damgası sunucunuz ve girişi (HTTP basic). Masaüstünde: Koruma → **Zaman damgası sunucusu**; şifre işletim sisteminin güvenli deposunda şifreli tutulur. |
 | | `USTAPDF_BACKUP=0` | `save_pdf` dosyanın üzerine yazarken `<ad>.bak.pdf` yedeğini almaz |
+| | `USTAPDF_EMBED_FONTS=1` | Yeni ve değiştirilen metinde yazı tipini her zaman gömer (standart Helvetica/Times/Courier kullanılmaz); tek çağrı için `font.embed` / `embedFont` |
 
 ### veraPDF
 
@@ -302,7 +303,7 @@ UstaPDF **MIT** lisansı ile dağıtılır: ücretsiz kullanabilir, değiştireb
 | pdf.js (pdfjs-dist) | Apache-2.0 |
 | three.js | MIT |
 | tesseract.js | Apache-2.0 |
-| Noto Sans fontları | SIL Open Font License 1.1 |
+| Noto Sans, Noto Serif, Noto Sans Mono fontları | SIL Open Font License 1.1 |
 | @napi-rs/canvas | MIT |
 | @modelcontextprotocol/sdk | MIT |
 | @anthropic-ai/sdk | MIT |

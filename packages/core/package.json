@@ -51,6 +51,8 @@
     "@cantoo/fontkit": "^2.0.12",
     "@cantoo/pdf-lib": "^2.11.1",
     "@expo-google-fonts/noto-sans": "^0.4.2",
+    "@expo-google-fonts/noto-sans-mono": "^0.4.2",
+    "@expo-google-fonts/noto-serif": "^0.4.2",
     "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.4",
     "node-forge": "^1.4.5",

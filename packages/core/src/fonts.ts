@@ -2,17 +2,22 @@ import { PDFDocument, PDFFont, StandardFonts } from '@cantoo/pdf-lib';
 import fontkit from '@cantoo/fontkit';
 
 export type UnicodeFontKey = 'regular' | 'bold' | 'italic' | 'boldItalic';
+/** Which bundled Unicode family: Noto Sans (default), Noto Serif, Noto Sans Mono. */
+export type UnicodeStyle = 'sans' | 'serif' | 'mono';
 
 /**
  * Supplies bytes of the bundled Unicode font (Noto Sans, SIL OFL 1.1) or of a user font.
  * Node reads it from node_modules; the browser fetches it from the bundled asset URL.
  */
 export interface FontProvider {
-  unicode(key: UnicodeFontKey): Promise<Uint8Array>;
+  /** style 'serif' / 'mono' may be missing in a host: it then returns the sans font */
+  unicode(key: UnicodeFontKey, style?: UnicodeStyle): Promise<Uint8Array>;
   /** Optional: load a font file by path/name (TTF/OTF) supplied by the host environment. */
   file?(pathOrName: string): Promise<Uint8Array>;
   /** Optional: freely redistributable substitutes for the standard 14 fonts (pdf.js standard_fonts: Liberation*.ttf, Foxit*.pfb) */
   standard?(file: string): Promise<Uint8Array>;
+  /** host setting: never use the non-embedded standard 14 fonts for new text */
+  alwaysEmbed?: boolean;
 }
 
 export interface FontSpec {
@@ -20,6 +25,8 @@ export interface FontSpec {
   family?: string;
   bold?: boolean;
   italic?: boolean;
+  /** never use the non-embedded standard 14 fonts: always embed (a subset of) a font file */
+  embed?: boolean;
 }
 
 const STANDARD: Record<string, [StandardFonts, StandardFonts, StandardFonts, StandardFonts]> = {
@@ -80,8 +87,10 @@ export async function resolveFont(doc: PDFDocument, fonts: FontProvider, spec: F
   };
 
   if (STANDARD[fam]) {
-    const std = await get(`std:${fam}:${vi}`, () => doc.embedFont(STANDARD[fam][vi]));
-    if (canEncode(std, text)) return std;
+    if (!spec.embed && !fonts.alwaysEmbed) {
+      const std = await get(`std:${fam}:${vi}`, () => doc.embedFont(STANDARD[fam][vi]));
+      if (canEncode(std, text)) return std;
+    }
   } else if (fonts.file && /\.(ttf|otf|ttc)$/i.test(family)) {
     doc.registerFontkit(fontkit as any);
     const bytes = await fonts.file(family);
@@ -89,7 +98,17 @@ export async function resolveFont(doc: PDFDocument, fonts: FontProvider, spec: F
   }
   doc.registerFontkit(fontkit as any);
   const key: UnicodeFontKey = (['regular', 'bold', 'italic', 'boldItalic'] as const)[vi];
-  return get(`uni:${key}`, async () => doc.embedFont(await fonts.unicode(key), { subset: true }));
+  const style = unicodeStyle(fam);
+  return get(`uni:${style}:${key}`, async () => doc.embedFont(await fonts.unicode(key, style), { subset: true }));
+}
+
+/** Bundled family closest to a requested one: serif for Times-like, mono for Courier-like. */
+export function unicodeStyle(family: string): UnicodeStyle {
+  const f = family.toLowerCase();
+  if (/sans/.test(f) && !/mono/.test(f)) return 'sans';
+  if (/times|serif|georgia|garamond|cambria|minion|antiqua|palatino|roman/.test(f)) return 'serif';
+  if (/courier|mono|consol|menlo|lucida ?console/.test(f)) return 'mono';
+  return 'sans';
 }
 
 /** Greedy word wrap using real glyph widths. Explicit newlines are kept. */

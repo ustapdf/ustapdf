@@ -15,4 +15,9 @@ mkdirSync(path.join(pub, 'fonts'), { recursive: true });
 for (const [dir, file] of [['400Regular', 'NotoSans_400Regular.ttf'], ['700Bold', 'NotoSans_700Bold.ttf'], ['400Regular_Italic', 'NotoSans_400Regular_Italic.ttf'], ['700Bold_Italic', 'NotoSans_700Bold_Italic.ttf']]) {
   cpSync(path.join(noto, dir, file), path.join(pub, 'fonts', file));
 }
+// Noto Serif and Noto Sans Mono: Turkish and other non-Latin-1 text in serif / monospace documents
+for (const [pkg, prefix, dirs] of [['noto-serif', 'NotoSerif', ['400Regular', '700Bold', '400Regular_Italic', '700Bold_Italic']], ['noto-sans-mono', 'NotoSansMono', ['400Regular', '700Bold']]]) {
+  const base = path.dirname(coreReq.resolve(`@expo-google-fonts/${pkg}/package.json`));
+  for (const dir of dirs) cpSync(path.join(base, dir, `${prefix}_${dir}.ttf`), path.join(pub, 'fonts', `${prefix}_${dir}.ttf`));
+}
 console.log('assets copied to', pub);

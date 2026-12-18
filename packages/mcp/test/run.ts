@@ -339,6 +339,34 @@ async function main() {
   const same = await call('compare_visual', { a: 'once.pdf', b: 'once.pdf' });
   check(/identical/.test(same.text), 'identical files compare equal');
 
+  // ---------------------------------------------------------------- fonts: serif / mono Turkish, always embed (#5, #6)
+  {
+    const { PDFDocument, PDFName, PDFDict } = await import('@cantoo/pdf-lib');
+    // BaseFont names of every font object (they may sit in compressed object streams)
+    const fontNames = async (b: Uint8Array) => {
+      const d = await PDFDocument.load(b);
+      const out: string[] = [];
+      for (const [, o] of d.context.enumerateIndirectObjects()) if (o instanceof PDFDict && o.get(PDFName.of('Type')) === PDFName.of('Font')) out.push(String(o.get(PDFName.of('BaseFont'))));
+      return out.join(' ');
+    };
+    await call('create_pdf', { name: 'fontlar.pdf' });
+    await call('add_text', { text: 'Çağrı Işık şöyle', x: 72, y: 72, font: { family: 'Times' } });
+    await call('add_text', { text: 'kod: ğüşİ', x: 72, y: 100, font: { family: 'Courier', bold: true } });
+    await call('add_text', { text: 'Plain Latin', x: 72, y: 130, font: { family: 'Helvetica', embed: true } });
+    await call('add_text', { text: 'Standard', x: 72, y: 160 });
+    const fb = await fontNames(ctx.ws.get().bytes);
+    check(/NotoSerif/.test(fb) && /NotoSansMono/.test(fb), `Turkish text in Times / Courier uses Noto Serif / Noto Sans Mono (${fb})`);
+    check(/\/Helvetica\b/.test(fb) && /NotoSans-Regular/.test(fb), 'embed=true embeds even plain Latin; the default keeps the standard font');
+    await call('text_to_pdf', { text: 'Times metni: tarih ve imza', name: 'serif-belge.pdf', family: 'Times' });
+    await call('replace_text', { find: 'tarih', replace: 'doğum tarihi' });
+    const sb = await fontNames(ctx.ws.get().bytes);
+    check(/NotoSerif/.test(sb), `replacing text in a serif document with Turkish letters stays serif (${sb})`);
+    const before = (await fontNames(ctx.ws.get().bytes)).split(' ').length;
+    await call('replace_text', { find: 'imza', replace: 'paraf', embedFont: true });
+    check((await fontNames(ctx.ws.get().bytes)).split(' ').length >= before, 'embedFont accepted');
+    await call('close_document'); await call('close_document');
+  }
+
   // ---------------------------------------------------------------- backup on overwrite (#3)
   await call('text_to_pdf', { text: 'ilk hali', name: 'yedek.pdf' });
   await call('save_pdf', { path: 'yedek.pdf', overwrite: true });

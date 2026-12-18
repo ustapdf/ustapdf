@@ -3,7 +3,7 @@ import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
-import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, toBase64 } from './util.js';
+import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, parsePages, toBase64 } from './util.js';
 import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Workflow, type WorkflowStore } from './workflows.js';
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
@@ -52,6 +52,11 @@ export interface ToolContext {
   workflows?: WorkflowStore;
   /** the user's own time-stamp server (and login), used when a call gives none */
   tsa?: { url?: string; username?: string; password?: string };
+  /**
+   * What an AI may read through this context (#12): only these pages, no page images, at most
+   * this many pages per call. Applies to the tools that return document content.
+   */
+  readScope?: ReadScope;
   /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
   backups?: boolean;
 }
@@ -1688,6 +1693,47 @@ export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 /* ================================================================== invocation */
 
 /** Validate arguments and run a tool, turning every failure into a readable error result. */
+export interface ReadScope {
+  /** page selection the AI may read, e.g. "1-3" (default all) */
+  pages?: string;
+  /** page images (render_page, rendered previews) allowed (default true) */
+  images?: boolean;
+  /** most pages one call may read (default unlimited) */
+  maxPages?: number;
+}
+
+/** Tools that hand document content to the caller, and the argument naming their pages. */
+const CONTENT_TOOLS: Record<string, 'pages' | 'page'> = {
+  get_text: 'pages', get_text_layout: 'page', render_page: 'page', search_text: 'pages', extract_tables: 'pages',
+  find_sensitive_data: 'pages', compare_visual: 'pages',
+};
+
+/** Apply ctx.readScope to a content tool call: returns an error, or the (narrowed) arguments. */
+function scopeArgs(name: string, args: any, ctx: ToolContext): { error?: PdfToolError; args?: any } {
+  const s = ctx.readScope;
+  const kind = CONTENT_TOOLS[name];
+  if (!s || !kind) return { args };
+  if (s.images === false && (name === 'render_page' || name === 'compare_visual')) {
+    return { error: new PdfToolError(`${name} is turned off: the user does not allow page images to be sent`, { next: 'work with get_text / search_text instead' }) };
+  }
+  let d: DocEntry;
+  try { d = ctx.ws.get(args.doc); } catch { return { args }; }
+  const allowed = s.pages ? new Set(parsePages(s.pages, d.pageCount)) : undefined;
+  const requested = kind === 'page' ? [Number(args.page) - 1] : parsePages(args.pages, d.pageCount);
+  const inScope = allowed ? requested.filter((p) => allowed.has(p)) : requested;
+  if (kind === 'page' && !inScope.length) {
+    return { error: new PdfToolError(`Page ${args.page} is outside what the user allows to be read (pages ${s.pages})`, { next: 'ask the user to allow it, or work with the allowed pages' }) };
+  }
+  if (!inScope.length) return { error: new PdfToolError(`None of the requested pages may be read (allowed: ${s.pages})`, { next: 'ask the user to allow them' }) };
+  if (s.maxPages && inScope.length > s.maxPages) {
+    return { error: new PdfToolError(`This would read ${inScope.length} pages; the user allows at most ${s.maxPages} per call`, { next: `give pages (at most ${s.maxPages}), or ask the user to read more` }) };
+  }
+  if (kind === 'pages' && allowed && (inScope.length !== requested.length || args.pages === undefined)) {
+    return { args: { ...args, pages: inScope.map((p) => p + 1).join(',') } };
+  }
+  return { args };
+}
+
 /** Files already backed up in this session (only the version before the first overwrite is kept). */
 const backedUp = new Set<string>();
 /** "a/sozlesme.pdf" → "a/sozlesme.bak.pdf" */
@@ -1709,7 +1755,10 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     const near = closestTool(name);
     return errorResult(new PdfToolError(`Unknown tool "${name}"`, { next: near ? `did you mean ${near}?` : 'list_documents, open_pdf, get_text, render_page and save_pdf are the basics; the tool list has the rest' }));
   }
-  const parsed = t.input.safeParse(rawArgs ?? {});
+  const parsed0 = t.input.safeParse(rawArgs ?? {});
+  const scoped = parsed0.success ? scopeArgs(name, parsed0.data, ctx) : {};
+  if (scoped.error) return errorResult(scoped.error);
+  const parsed = parsed0.success ? { success: true as const, data: scoped.args } : parsed0;
   if (!parsed.success) {
     return errorResult(new PdfToolError(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, { next: 'fix the listed arguments as the tool schema describes and call again' }));
   }
@@ -1717,6 +1766,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
     const r = await t.run(parsed.data, ctx);
+    if (ctx.readScope?.images === false && r.images?.length && CONTENT_TOOLS[name]) delete r.images;
     if (!r.isError) {
       for (const d of ctx.ws.list()) {
         const b = before.get(d.id);

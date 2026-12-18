@@ -174,6 +174,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_TSA_URL`, `USTAPDF_TSA_USER`, `USTAPDF_TSA_PASSWORD` | Kendi zaman damgası sunucunuz ve girişi (HTTP basic). Masaüstünde: Koruma → **Zaman damgası sunucusu**; şifre işletim sisteminin güvenli deposunda şifreli tutulur. |
 | | `USTAPDF_BACKUP=0` | `save_pdf` dosyanın üzerine yazarken `<ad>.bak.pdf` yedeğini almaz |
 | | `USTAPDF_EMBED_FONTS=1` | Yeni ve değiştirilen metinde yazı tipini her zaman gömer (standart Helvetica/Times/Courier kullanılmaz); tek çağrı için `font.embed` / `embedFont` |
+| | `USTAPDF_READ_PAGES`, `USTAPDF_READ_IMAGES=0`, `USTAPDF_READ_MAX_PAGES` | Yapay zekânın okuyabileceğini sınırlar: yalnızca bu sayfalar (örn. `1-3`), sayfa görüntüsü yok, bir çağrıda en fazla N sayfa. Editörde: AI Asistan → **Yapay zekâ neyi okuyabilir?** |
 
 ### veraPDF
 

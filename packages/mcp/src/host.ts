@@ -263,6 +263,12 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
     backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
+    // what the AI client may read (#12)
+    readScope: process.env.USTAPDF_READ_PAGES || process.env.USTAPDF_READ_IMAGES || process.env.USTAPDF_READ_MAX_PAGES ? {
+      pages: process.env.USTAPDF_READ_PAGES || undefined,
+      images: !/^(0|false|no)$/i.test(process.env.USTAPDF_READ_IMAGES ?? ''),
+      maxPages: Number(process.env.USTAPDF_READ_MAX_PAGES) || undefined,
+    } : undefined,
     tsa: process.env.USTAPDF_TSA_URL ? { url: process.env.USTAPDF_TSA_URL, username: process.env.USTAPDF_TSA_USER || undefined, password: process.env.USTAPDF_TSA_PASSWORD || undefined } : undefined,
     workflows: o.workflows ?? nodeWorkflows(),
     origin: o.origin ?? 'mcp',

@@ -377,6 +377,23 @@ async function main() {
     check(bad.isError && /Next: fix the listed arguments/.test(bad.text), 'invalid arguments say what to do');
   }
 
+  // ---------------------------------------------------------------- what the AI may read (#12)
+  {
+    await call('text_to_pdf', { text: Array.from({ length: 5 }, (_, i) => `Sayfa ${i + 1} gizli bilgi`).join('\f'), name: 'kapsam.pdf' });
+    const n = ctx.ws.get().pageCount;
+    if (n < 3) await call('insert_blank_pages', { after: 1, count: 3 });
+    ctx.readScope = { pages: '1-2', images: false, maxPages: 2 };
+    const gt = await callTool('get_text', {}, ctx);
+    check(!gt.isError && !/p(age)?\s*3\b/i.test(gt.text.replace(/Sayfa [12]/g, '')), 'get_text without pages reads only the allowed pages');
+    check((await callTool('render_page', { page: 1 }, ctx)).isError, 'page images can be turned off');
+    check((await callTool('get_text_layout', { page: 3 }, ctx)).isError, 'a page outside the scope is refused');
+    ctx.readScope = { maxPages: 1 };
+    const big = await callTool('get_text', { pages: '1-2' }, ctx);
+    check(big.isError && /at most 1/.test(big.text), 'too many pages in one call is refused');
+    ctx.readScope = undefined;
+    await call('close_document');
+  }
+
   // ---------------------------------------------------------------- backup on overwrite (#3)
   await call('text_to_pdf', { text: 'ilk hali', name: 'yedek.pdf' });
   await call('save_pdf', { path: 'yedek.pdf', overwrite: true });

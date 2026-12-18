@@ -1,8 +1,8 @@
-import { PDFName, degrees, rgb } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFName, PDFRef, degrees, rgb } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
-import { load, save } from './common.js';
+import { collectGarbage, load, pruneOrphanFields, save } from './common.js';
 
 function needEngine(engine?: Engine): Engine {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here');
@@ -154,9 +154,33 @@ export async function findSensitive(engine: Engine | undefined, bytes: Uint8Arra
 
 /* ------------------------------------------------------------------ raster replacement (redaction, compression) */
 
-async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions>): Promise<Uint8Array> {
+/**
+ * Text kept outside the page content that describes it: struct elements of the tagged-PDF tree
+ * whose page is one of `pages` lose their alternate / actual / expansion text and title.
+ */
+function scrubStructure(doc: Awaited<ReturnType<typeof load>>, pages: Set<string>) {
+  const root = doc.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict);
+  if (!root) return;
+  const seen = new Set<unknown>();
+  const visit = (o: unknown, depth: number) => {
+    if (depth > 256) return;
+    const d = o instanceof PDFRef ? doc.context.lookup(o) : o;
+    if (!(d instanceof PDFDict) && !(d instanceof PDFArray)) return;
+    if (seen.has(d)) return;
+    seen.add(d);
+    if (d instanceof PDFArray) { for (const v of d.asArray()) visit(v, depth + 1); return; }
+    const pg = d.get(PDFName.of('Pg'));
+    if (pg instanceof PDFRef && pages.has(pg.toString())) for (const k of ['Alt', 'ActualText', 'E', 'T']) d.delete(PDFName.of(k));
+    const kids = d.get(PDFName.of('K'));
+    if (kids) visit(kids, depth + 1);
+  };
+  visit(root.get(PDFName.of('K')), 0);
+}
+
+async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions>, o: { metadata?: boolean } = {}): Promise<Uint8Array> {
   const doc = await load(bytes);
   const ctx = doc.context;
+  const done = new Set<string>();
   for (const [i, ro] of pages) {
     const r = await engine.renderPage(bytes, i + 1, { annotations: true, ...ro });
     const img = r.mimeType === 'image/jpeg' ? await doc.embedJpg(r.data) : await doc.embedPng(r.data);
@@ -165,20 +189,33 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
     const W = +f.width.toFixed(3), H = +f.height.toFixed(3);
     // Keep the page object (so bookmarks/links pointing to it stay valid) but replace everything drawn on it.
     const node = page.node;
-    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'Thumb', 'PieceInfo', 'B']) node.delete(PDFName.of(k));
+    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'Thumb', 'PieceInfo', 'B', 'Metadata', 'StructParents', 'AA']) node.delete(PDFName.of(k));
     node.set(PDFName.of('MediaBox'), ctx.obj([0, 0, W, H]));
     node.set(PDFName.of('Resources'), ctx.obj({ XObject: { Im0: img.ref } }));
     node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`)));
+    done.add(page.ref.toString());
   }
+  // form fields whose widgets were on these pages (their values), text describing the old content
+  pruneOrphanFields(doc);
+  scrubStructure(doc, done);
+  if (o.metadata) {
+    const info = (doc as any).getInfoDict() as PDFDict;
+    for (const k of ['Title', 'Author', 'Subject', 'Keywords']) info.delete(PDFName.of(k));
+    doc.catalog.delete(PDFName.of('Metadata'));
+  }
+  // the old page streams, fonts and images are now unreferenced: drop them from the file
+  collectGarbage(doc);
   return save(doc);
 }
 
 /**
- * True redaction: the selected areas are painted black and the whole page is replaced by an image,
+ * True redaction: the selected areas are painted black and the whole page is replaced by an image;
+ * the old content, the form fields and tagged-PDF text of those pages are removed from the file,
  * so the hidden text, vectors and images can no longer be extracted. Pages become image-only
- * (run OCR afterwards if they must stay searchable).
+ * (run OCR afterwards if they must stay searchable). metadata (default true) also clears the
+ * document title, author, subject, keywords and XMP, which often repeat what was redacted.
  */
-export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: { page: number; rects: Rect[] }[], dpi = 200): Promise<{ bytes: Uint8Array; pages: number[] }> {
+export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: { page: number; rects: Rect[] }[], dpi = 200, o: { metadata?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: number[] }> {
   const e = needEngine(engine);
   const byPage = new Map<number, Rect[]>();
   const count = await e.pageCount(bytes);
@@ -188,7 +225,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
   }
   if (!byPage.size) throw new PdfToolError('Nothing to redact');
   const map = new Map<number, RenderOptions>([...byPage].map(([i, rects]) => [i, { dpi, redact: rects, format: 'png' }]));
-  return { bytes: await replaceWithRaster(bytes, e, map), pages: [...byPage.keys()].map((i) => i + 1).sort((a, b) => a - b) };
+  return { bytes: await replaceWithRaster(bytes, e, map, { metadata: o.metadata ?? true }), pages: [...byPage.keys()].map((i) => i + 1).sort((a, b) => a - b) };
 }
 
 /** Rasterise pages to JPEG (shrinks scanned / image-heavy files, removes all vector content). */

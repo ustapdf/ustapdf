@@ -3,7 +3,7 @@ import {
   decodePDFRawStream,
 } from '@cantoo/pdf-lib';
 import { pageFrame, parsePages, PdfToolError, round } from '../util.js';
-import { load, save } from './common.js';
+import { collectGarbage, load, save } from './common.js';
 
 const dec = (o: unknown) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : o instanceof PDFName ? o.decodeText() : undefined);
 
@@ -244,13 +244,21 @@ export async function removeAttachments(bytes: Uint8Array, names?: string[]): Pr
   const doc = await load(bytes);
   const namesDict = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
   if (!namesDict) return bytes;
+  const keep = names ? listEmbedded(doc).filter((e) => !names.includes(e.name)) : [];
   if (!names) namesDict.delete(PDFName.of('EmbeddedFiles'));
   else {
-    const keep = listEmbedded(doc).filter((e) => !names.includes(e.name));
     const arr: any[] = [];
     keep.forEach((e) => arr.push(PDFHexString.fromText(e.name), e.spec));
     namesDict.set(PDFName.of('EmbeddedFiles'), doc.context.obj({ Names: arr }));
   }
+  // the catalog's associated-files list (PDF/A-3) must not keep the removed files alive
+  const af = doc.catalog.lookupMaybe(PDFName.of('AF'), PDFArray);
+  if (af) {
+    const keepSpecs = new Set<unknown>(keep.map((e) => e.spec));
+    for (let i = af.size() - 1; i >= 0; i--) if (!keepSpecs.has(af.lookup(i))) af.remove(i);
+    if (!af.size()) doc.catalog.delete(PDFName.of('AF'));
+  }
+  collectGarbage(doc);
   return save(doc);
 }
 
@@ -328,6 +336,16 @@ export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javas
   if (opt.attachments) {
     const names = cat.lookupMaybe(PDFName.of('Names'), PDFDict);
     if (names?.has(PDFName.of('EmbeddedFiles'))) { names.delete(PDFName.of('EmbeddedFiles')); removed.push('attachments'); }
+    // associated files (PDF/A-3) and file-attachment annotations hold the same embedded files
+    if (cat.has(PDFName.of('AF'))) { cat.delete(PDFName.of('AF')); removed.push('attachments'); }
+    for (const p of doc.getPages()) {
+      const annots = p.node.Annots();
+      if (!annots) continue;
+      for (let i = annots.size() - 1; i >= 0; i--) {
+        const a = annots.lookup(i);
+        if (a instanceof PDFDict && a.get(PDFName.of('Subtype')) === PDFName.of('FileAttachment')) { annots.remove(i); removed.push('attachments'); }
+      }
+    }
   }
   if (opt.comments || opt.links) {
     for (const p of doc.getPages()) {
@@ -341,6 +359,8 @@ export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javas
       }
     }
   }
+  // removed attachments, XMP streams, scripts… must not survive as unreferenced objects
+  collectGarbage(doc);
   const out = await doc.save({ useObjectStreams: true });
   return { bytes: out, removed: [...new Set(removed)] };
 }
@@ -351,25 +371,6 @@ export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javas
  */
 export async function optimize(bytes: Uint8Array): Promise<Uint8Array> {
   const doc = await load(bytes);
-  const ctx = doc.context;
-  // mark & sweep from the trailer
-  const seen = new Set<string>();
-  const stack: unknown[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
-  while (stack.length) {
-    const o = stack.pop();
-    if (o instanceof PDFRef) {
-      const k = o.toString();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      stack.push(ctx.lookup(o));
-    } else if (o instanceof PDFDict) {
-      for (const [, v] of o.entries()) stack.push(v);
-    } else if (o instanceof PDFArray) {
-      for (const v of o.asArray()) stack.push(v);
-    } else if (o instanceof PDFStream) {
-      for (const [, v] of o.dict.entries()) stack.push(v);
-    }
-  }
-  for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) ctx.delete(ref);
+  collectGarbage(doc);
   return doc.save({ useObjectStreams: true });
 }

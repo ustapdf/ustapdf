@@ -138,6 +138,9 @@ async function main() {
   check(/Redacted pages/.test(red.text), 'redaction applied');
   const after = await call('search_text', { query: 'example.com' });
   check(((after.data as any)?.count ?? 1) === 0, 'redacted e-mail is gone from the text layer');
+  // the old page content must be gone from the file, not just unhooked: nothing left for optimize to drop
+  const leftover = await call('optimize');
+  check(Number(/\((-?\d+)% smaller\)/.exec(leftover.text)?.[1] ?? 100) <= 1, 'redaction leaves no unreferenced objects (old text, fonts) in the file');
   const r3 = await call('render_page', { page: 1, dpi: 60 });
   if (r3.images?.[0]) await fs.writeFile(path.join(out, 'redacted.png'), r3.images[0].data);
   await call('sanitize', { comments: true });

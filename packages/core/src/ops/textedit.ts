@@ -215,7 +215,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
   if (o.secure) {
     const byPage = new Map<number, Rect[]>();
     for (const j of jobs) byPage.set(j.page, [...(byPage.get(j.page) ?? []), j.rect]);
-    src = (await redact(e, src, [...byPage].map(([page, rects]) => ({ page, rects })), 200)).bytes;
+    src = (await redact(e, src, [...byPage].map(([page, rects]) => ({ page, rects })), 200, { metadata: false })).bytes;
   }
   const doc = await load(src);
   const report: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[] = [];

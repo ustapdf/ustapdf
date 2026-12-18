@@ -779,11 +779,12 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- security */
   tool({
     name: 'redact', title: 'Redact (permanently remove)', category: 'security', needsEngine: true,
-    description: 'TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images). Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
+    description: 'TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alternate text are removed from the file). Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
     input: z.object({
       doc, query: z.string().optional(), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
       sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
       areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
+      metadata: z.boolean().optional().describe('Clear title, author, subject, keywords and XMP metadata too (default true)'),
     }),
     annotations: { destructive: true },
     async run(a, ctx) {
@@ -794,11 +795,11 @@ export const tools: ToolDef[] = [
       if (!areas.length) return { text: 'Nothing matched — no changes made.' };
       let pagesDone: number[] = [];
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
-        const x = await eng.redact(ctx.engine, b, areas, a.dpi);
+        const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata });
         pagesDone = x.pages;
         return x.bytes;
       });
-      r.text += `\nRedacted pages: ${pagesDone.join(', ')} (now image-only; run ocr if they must stay searchable).`;
+      r.text += `\nRedacted pages: ${pagesDone.join(', ')} (now image-only; run ocr if they must stay searchable).${a.metadata === false ? '' : ' Document metadata cleared.'} Bookmark titles and attachments are not touched: use sanitize / set_outline if they hold the same data.`;
       return r;
     },
   }),

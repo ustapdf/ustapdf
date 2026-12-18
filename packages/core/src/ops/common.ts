@@ -1,4 +1,4 @@
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
 import { PdfToolError } from '../util.js';
 
 export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
@@ -18,6 +18,35 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
 export async function save(doc: PDFDocument): Promise<Uint8Array> {
   doc.setModificationDate(new Date());
   return doc.save({ useObjectStreams: true });
+}
+
+/**
+ * Delete every indirect object that can no longer be reached from the trailer (mark & sweep).
+ * pdf-lib writes all objects it holds, so content that was unhooked from the document (old page
+ * streams, fonts, removed attachments…) would otherwise stay in the saved file and be recoverable.
+ */
+export function collectGarbage(doc: PDFDocument): number {
+  const ctx = doc.context;
+  const seen = new Set<string>();
+  const stack: unknown[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
+  while (stack.length) {
+    const o = stack.pop();
+    if (o instanceof PDFRef) {
+      const k = o.toString();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      stack.push(ctx.lookup(o));
+    } else if (o instanceof PDFDict) {
+      for (const [, v] of o.entries()) stack.push(v);
+    } else if (o instanceof PDFArray) {
+      for (const v of o.asArray()) stack.push(v);
+    } else if (o instanceof PDFStream) {
+      for (const [, v] of o.dict.entries()) stack.push(v);
+    }
+  }
+  let n = 0;
+  for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) { ctx.delete(ref); n++; }
+  return n;
 }
 
 /** Open, mutate, save. */

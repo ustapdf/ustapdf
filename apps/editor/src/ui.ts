@@ -42,10 +42,21 @@ export async function run(name: string, args: Record<string, unknown>, o: { quie
     const r = await recorded(name, args, () => callTool(name, args, ctx));
     if (r.isError) toast(r.text, true);
     else if (!o.quiet) toast(r.text.split('\n')[0].replace(/^✓\s*/, '✓ '));
+    if (r.signaturesInvalidated) await signatureBroken();
     return r;
   } finally {
     busy(false);
   }
+}
+
+/** An edit rewrote a signed document: offer to undo it (#2). */
+export async function signatureBroken() {
+  let undo = false;
+  await modal(t.signedBroke, h('p', { style: { maxWidth: '420px' } }, t.signedBrokeQ), [
+    { label: t.keepChange },
+    { label: t.undo, primary: true, onClick: () => { undo = true; } },
+  ]);
+  if (undo) await callTool('undo', {}, ctx);
 }
 
 export function modal(title: string, body: HTMLElement, actions: { label: string; primary?: boolean; onClick?: () => boolean | void | Promise<boolean | void> }[]): Promise<void> {

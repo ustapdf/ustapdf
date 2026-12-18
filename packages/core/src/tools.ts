@@ -3,7 +3,7 @@ import { zipSync } from 'fflate';
 import type { Engine } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
-import { PdfToolError, fromBase64, isPdf, toBase64 } from './util.js';
+import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, toBase64 } from './util.js';
 import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Workflow, type WorkflowStore } from './workflows.js';
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
@@ -71,6 +71,10 @@ export interface ToolResult {
   data?: unknown;
   images?: ToolImage[];
   isError?: boolean;
+  /** things the user should know even though the call succeeded */
+  warnings?: string[];
+  /** digital signatures that this call made invalid (the document was rewritten) */
+  signaturesInvalidated?: number;
 }
 
 export interface ToolAnnotations { readOnly?: boolean; destructive?: boolean; idempotent?: boolean; openWorld?: boolean }
@@ -185,7 +189,7 @@ export const tools: ToolDef[] = [
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin });
       const info = await document.getInfo(d.bytes);
-      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}`, data: { ...ctx.ws.summary(d), info } };
+      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${countSignatures(d.bytes) ? `\nDigitally signed (${countSignatures(d.bytes)} signature${countSignatures(d.bytes) === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: countSignatures(d.bytes) } };
     },
   }),
   tool({
@@ -1620,6 +1624,9 @@ export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 /* ================================================================== invocation */
 
 /** Validate arguments and run a tool, turning every failure into a readable error result. */
+/** Byte arrays whose signatures an earlier edit already invalidated (undo brings the old array back). */
+const signaturesBroken = new WeakSet<Uint8Array>();
+
 export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<ToolResult> {
   const t = toolMap.get(name);
   if (!t) return { isError: true, text: `Unknown tool "${name}"` };
@@ -1627,8 +1634,26 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   if (!parsed.success) {
     return { isError: true, text: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
   }
+  // remember which documents were signed, to warn when an edit invalidates their signatures (#2)
+  const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
-    return await t.run(parsed.data, ctx);
+    const r = await t.run(parsed.data, ctx);
+    if (!r.isError) {
+      for (const d of ctx.ws.list()) {
+        const b = before.get(d.id);
+        if (!b || b.version === d.version) continue;
+        // signatures already broken by an earlier edit: no new warning
+        if (signaturesBroken.has(b.bytes)) { signaturesBroken.add(d.bytes); continue; }
+        const n = countSignatures(b.bytes);
+        if (!n || isIncrementalOf(b.bytes, d.bytes)) continue;
+        signaturesBroken.add(d.bytes);
+        const warning = `⚠ "${d.name}" had ${n} digital signature${n === 1 ? '' : 's'}; this change rewrote the file, so ${n === 1 ? 'it is' : 'they are'} no longer valid. Undo restores ${n === 1 ? 'it' : 'them'}; to keep a valid signature, make edits before signing (timestamp_pdf and add_ltv keep signatures).`;
+        r.text = `${r.text}\n${warning}`;
+        r.warnings = [...(r.warnings ?? []), warning];
+        r.signaturesInvalidated = (r.signaturesInvalidated ?? 0) + n;
+      }
+    }
+    return r;
   } catch (e: any) {
     return { isError: true, text: e instanceof PdfToolError ? e.message : `${name} failed: ${e?.message ?? e}` };
   }

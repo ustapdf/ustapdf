@@ -227,3 +227,27 @@ export function round(n: number, d = 1): number {
   const f = 10 ** d;
   return Math.round(n * f) / f;
 }
+
+const latin1 = new TextDecoder('latin1');
+const sigCache = new WeakMap<Uint8Array, number>();
+
+/**
+ * Number of digital signatures in a PDF (filled /ByteRange arrays), found by a byte scan so it
+ * is cheap enough to run around every edit. Cached per byte array.
+ */
+export function countSignatures(bytes: Uint8Array): number {
+  const hit = sigCache.get(bytes);
+  if (hit !== undefined) return hit;
+  const s = latin1.decode(bytes);
+  let n = 0;
+  for (const m of s.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)) if (Number(m[2]) > 0 && Number(m[4]) > 0) n++;
+  sigCache.set(bytes, n);
+  return n;
+}
+
+/** True when `after` keeps `before` byte for byte as its start (an incremental update). */
+export function isIncrementalOf(before: Uint8Array, after: Uint8Array): boolean {
+  if (after.byteLength < before.byteLength) return false;
+  for (let i = 0; i < before.byteLength; i++) if (before[i] !== after[i]) return false;
+  return true;
+}

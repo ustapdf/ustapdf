@@ -341,7 +341,8 @@ async function main() {
   await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'Onaylıyorum', location: 'İzmir', page: 1, x: 360, y: 720, width: 190, height: 60, imagePath: 'logo.png' });
   const v1 = await call('verify_signatures');
   check(/1 intact/.test(v1.text) && /Ayşe Yılmaz/.test(v1.text), 'signature verifies');
-  await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'İkinci onay' });
+  const sig2 = await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'İkinci onay' });
+  check(!sig2.signaturesInvalidated, 'a second signature does not warn (incremental)');
   const v2 = await call('verify_signatures');
   check(/2 signature\(s\): 2 intact/.test(v2.text), 'second (incremental) signature keeps the first valid');
   await call('save_pdf', { path: 'imzali.pdf' });
@@ -356,13 +357,22 @@ async function main() {
   check(/Time-stamped/.test(st.text), 'signature time-stamp from the TSA');
   const lt = await call('add_ltv', { timestamp: true, tsaUrl: 'http://tsa.invalid/' });
   check(/Validation data/.test(lt.text) && /certificate/.test(lt.text), 'LTV data embedded (DSS)');
-  await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });
+  const ts2 = await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });
+  check(!lt.signaturesInvalidated && !ts2.signaturesInvalidated && !lt.warnings, 'time stamp and LTV keep signatures, no warning');
   const vt = await call('verify_signatures');
   check(/1 signature\(s\): 1 intact/.test(vt.text) && /2 document time-stamp\(s\), valid/.test(vt.text), 'signature + 2 document time-stamps all intact');
   check(tsa.calls() === 3, 'only the TSA was contacted (3 requests)');
   ctx.http = undefined;
   await call('select_document', { doc: 'duzenle.pdf' });
-  await call('add_text', { text: 'sonradan eklendi', x: 50, y: 50 });
+  const reopened = await call('open_pdf', { path: 'imzali.pdf', name: 'imzali-kopya.pdf' });
+  check((reopened.data as any).signatures === 2 && /Digitally signed \(2 signatures\)/.test(reopened.text), 'open_pdf reports signatures');
+  await call('close_document');
+  await call('select_document', { doc: 'duzenle.pdf' });
+  const broke = await call('add_text', { text: 'sonradan eklendi', x: 50, y: 50 });
+  check(broke.signaturesInvalidated === 2 && /no longer valid/.test(broke.text), 'an edit that breaks signatures warns');
+  const again = await call('add_text', { text: 'bir daha', x: 50, y: 70 });
+  check(!again.signaturesInvalidated, 'only the first breaking edit warns');
+  await call('undo');
   const v3 = await call('verify_signatures');
   check(/not valid|broken|changed after/i.test(v3.text), 'editing after signing is detected');
 

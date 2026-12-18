@@ -164,6 +164,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
   if (r.isError) return toast(r.text, true);
+  const sigs = (r.data as { signatures?: number } | undefined)?.signatures;
+  if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   if (path) {
     const d = activeDoc();
     if (d) { d.path = path; d.dirty = false; renderTabs(); }

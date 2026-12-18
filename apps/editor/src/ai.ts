@@ -1,6 +1,7 @@
 /* In-app AI assistant: Claude drives the same PDF tools as the MCP server, locally in the browser. */
 import Anthropic from '@anthropic-ai/sdk';
 import { recorded } from './recorder';
+import { logged } from './activity';
 import { availableTools, callTool, toBase64, toolJsonSchema, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
@@ -204,7 +205,7 @@ export function mountAi(): HTMLElement {
               r = { text: e?.message ?? String(e), isError: true };
             }
           } else {
-            r = await recorded(block.name, (block.input ?? {}) as Record<string, unknown>, () => callTool(block.name, block.input ?? {}, ctx));
+            r = await recorded(block.name, (block.input ?? {}) as Record<string, unknown>, () => logged('ai', block.name, (block.input ?? {}) as Record<string, unknown>, () => callTool(block.name, block.input ?? {}, ctx)));
           }
           tb.textContent = `${r.isError ? '✗' : '✓'} ${toolTitle(block.name, block.name)} — ${r.text.split('\n')[0].slice(0, 160)}`;
           tb.classList.toggle('err', !!r.isError);

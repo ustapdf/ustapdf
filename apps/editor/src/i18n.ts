@@ -26,6 +26,7 @@ const tr = {
   allTools: 'Tüm araçlar', allToolsTip: 'Tüm araçları sağ panelde listeler', collapseRibbon: 'Şeridi daralt', expandRibbon: 'Şeridi aç', dblClickTip: 'ya da sekmeye çift tıklayın', toggleThumbs: 'Sayfa önizleme panelini aç/kapat', doneSaveHint: 'tamamlandı. Dosyaya yazmak için Kaydet (Ctrl+S).', attachedHint: 'Dosya PDF\'e eklendi; sağdaki Belge sekmesinde “Ekler” altında görünür. Dosyaya yazmak için Kaydet (Ctrl+S).', toggleSide: 'Sağ paneli (AI Asistan, Araçlar…) aç/kapat',
   signedOpen: 'Bu belge dijital olarak imzalı ({n} imza). Zaman damgası ve LTV dışındaki her değişiklik imzayı geçersiz kılar.', signedBroke: 'Bu değişiklik belgedeki dijital imzayı geçersiz kıldı.', signedBrokeQ: 'Değişikliği geri almak ister misiniz? İmzayı korumak için düzenlemeleri imzalamadan önce yapın.', keepChange: 'Değişikliği koru', backupMade: 'Önceki hali yedeklendi',
   tsaTitle: 'Zaman damgası sunucusu', tsaHint: 'İmza zaman damgası, LTV ve belge zaman damgası bu sunucuyu kullanır. Boş bırakılırsa ücretsiz genel sunucu kullanılır. Giriş isteyen sunucular için kullanıcı adı ve şifre girin; şifre işletim sisteminin güvenli deposunda şifrelenerek saklanır ve belgelere yazılmaz.', tsaUrl: 'Sunucu adresi', tsaUser: 'Kullanıcı adı', tsaPassword: 'Şifre', tsaKeep: '(kayıtlı şifre korunur)', tsaSaved: 'Zaman damgası sunucusu kaydedildi', tsaCleared: 'Varsayılan zaman damgası sunucusu kullanılacak',
+  activity: 'Günlük',
 };
 
 type Dict = typeof tr;
@@ -58,6 +59,7 @@ const en: Dict = {
   allTools: 'All tools', allToolsTip: 'Lists every tool in the side panel', collapseRibbon: 'Collapse toolbar', expandRibbon: 'Expand toolbar', dblClickTip: 'or double-click a tab', toggleThumbs: 'Show/hide the page thumbnails', doneSaveHint: 'done. Save (Ctrl+S) to write it to the file.', attachedHint: 'The file was attached to the PDF; it is listed under “Attachments” in the Document tab on the right. Save (Ctrl+S) to write it to the file.', toggleSide: 'Show/hide the side panel (AI Assistant, Tools…)',
   signedOpen: 'This document is digitally signed ({n} signature(s)). Any change except a time stamp or LTV data invalidates the signature.', signedBroke: 'This change invalidated the digital signature in the document.', signedBrokeQ: 'Undo the change? To keep a signature valid, edit before signing.', keepChange: 'Keep the change', backupMade: 'The previous version was backed up',
   tsaTitle: 'Time-stamp server', tsaHint: 'Signature time-stamps, LTV and document time-stamps use this server. Leave it empty to use the free public server. For servers that need a login enter a user name and password; the password is encrypted in the operating system key store and never written into documents.', tsaUrl: 'Server address', tsaUser: 'User name', tsaPassword: 'Password', tsaKeep: '(stored password is kept)', tsaSaved: 'Time-stamp server saved', tsaCleared: 'The default time-stamp server will be used',
+  activity: 'Log',
 };
 
 export const lang: 'tr' | 'en' = (localStorage.getItem('ustapdf.lang') as any) ?? (navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en');

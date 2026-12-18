@@ -8,14 +8,16 @@ import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
 import { recorder } from './recorder';
+import { activityPanel } from './activity';
 
-type Tab = 'ai' | 'tools' | 'flows' | 'doc' | 'form';
+type Tab = 'ai' | 'tools' | 'flows' | 'log' | 'doc' | 'form';
 let current: Tab = (localStorage.getItem('ustapdf.panel') as Tab) || 'ai';
 let body: HTMLElement;
 let tabsEl: HTMLElement;
 let aiEl: HTMLElement | undefined;
 let toolsEl: HTMLElement | undefined;
 let flowsEl: HTMLElement | undefined;
+let logEl: HTMLElement | undefined;
 let shownKey = '';
 
 export function mountPanels(el: HTMLElement) {
@@ -29,7 +31,7 @@ export function mountPanels(el: HTMLElement) {
 }
 
 function renderTabs() {
-  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['doc', t.props], ['form', t.forms]];
+  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['log', t.activity], ['doc', t.props], ['form', t.forms]];
   tabsEl.replaceChildren(...tabs.map(([k, label]) => h('button', {
     class: k === current ? 'active' : '',
     onclick: () => { current = k; localStorage.setItem('ustapdf.panel', k); renderTabs(); refresh(true); },
@@ -59,6 +61,10 @@ function refresh(force = false) {
     flowsEl ??= workflowsPanel();
     if (body.firstChild !== flowsEl) body.replaceChildren(flowsEl);
     if (force && !fresh) (flowsEl as any).reload?.();
+  } else if (current === 'log') {
+    logEl ??= activityPanel();
+    if (body.firstChild !== logEl) body.replaceChildren(logEl);
+    else (logEl as any).reload?.();
   } else if (current === 'doc') {
     void docPanel();
   } else {

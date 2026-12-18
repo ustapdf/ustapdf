@@ -101,6 +101,34 @@ require('./pkihttp.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 
+// Folders the user picked (or watches): the page may write output files only inside these.
+const allowedFolders = new Set();
+const allowed = (folder) => typeof folder === 'string' && allowedFolders.has(path.resolve(folder));
+ipcMain.handle('ustapdf:pick-folder', async (_e, title) => {
+  const r = await dialog.showOpenDialog(win, { title: typeof title === 'string' ? title : undefined, properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const f = path.resolve(r.filePaths[0]);
+  allowedFolders.add(f);
+  return f;
+});
+/** Write one file into a picked folder; an existing name gets " (2)", " (3)"… unless overwrite. */
+ipcMain.handle('ustapdf:write-in-folder', async (_e, folder, name, data, overwrite) => {
+  if (!allowed(folder)) throw new Error('This folder was not chosen in this session');
+  const dir = path.resolve(folder);
+  const base = path.basename(String(name)).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_') || 'output.pdf';
+  await fs.mkdir(dir, { recursive: true });
+  let target = path.join(dir, base);
+  if (!overwrite) {
+    const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+    for (let k = 2; await fs.access(target).then(() => true, () => false); k++) target = path.join(dir, `${stem} (${k})${ext}`);
+  }
+  const tmp = `${target}.ustapdf-tmp`;
+  await fs.writeFile(tmp, Buffer.from(data));
+  await fs.rename(tmp, target);
+  return target;
+});
+ipcMain.handle('ustapdf:show-folder', async (_e, folder) => { if (allowed(folder)) await shell.openPath(path.resolve(folder)); });
+
 // Saved workflows: one JSON file shared with the UstaPDF MCP server (same path, see packages/mcp/src/host.ts)
 const workflowsFile = () => process.env.USTAPDF_WORKFLOWS || path.join(app.getPath('appData'), 'UstaPDF', 'workflows.json');
 ipcMain.handle('ustapdf:workflows-read', async () => {

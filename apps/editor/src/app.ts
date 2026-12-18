@@ -74,5 +74,10 @@ export interface DesktopApi {
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;
   writeWorkflows?(text: string): Promise<void>;
+  /** choose a folder (it becomes writable for writeInFolder) */
+  pickFolder?(title?: string): Promise<string | null>;
+  /** write a file into a chosen folder; returns the path written (unique name unless overwrite) */
+  writeInFolder?(folder: string, name: string, data: Uint8Array, overwrite?: boolean): Promise<string>;
+  showFolder?(folder: string): Promise<void>;
 }
 export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;

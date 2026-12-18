@@ -235,6 +235,28 @@ async function main() {
   await call('delete_workflow', { name: 'Hatalı adım' }, true);
   check(JSON.parse(await fs.readFile(process.env.USTAPDF_WORKFLOWS!, 'utf8')).workflows.length === 1, 'deleted from the file');
 
+  // batch: a folder of PDFs (+ one non-PDF) through a saved workflow, then again (no overwrite), ZIP and plain steps
+  const inDir = path.join(out, 'toplu');
+  await fs.mkdir(inDir, { recursive: true });
+  const openCount = ctx.ws.list().length;
+  for (const n of ['a.pdf', 'b.pdf', 'c.PDF']) await fs.writeFile(path.join(inDir, n), ctx.ws.get('bos-sayfa.pdf').bytes);
+  await fs.writeFile(path.join(inDir, 'not.pdf'), 'hello');
+  await fs.writeFile(path.join(inDir, 'skip.txt'), 'x');
+  const b1 = await call('batch_process', { folder: 'toplu', workflow: 'Taslak hazırla', params: { etiket: 'TOPLU' }, naming: '{name}-{n}.pdf' });
+  check((b1.data as any)?.processed === 3 && (b1.data as any)?.failed === 1, 'batch: 3 PDFs processed, the non-PDF reported');
+  const outs = (await fs.readdir(path.join(inDir, 'ustapdf-out'))).sort();
+  check(outs.length === 3 && outs.includes('a-1.pdf'), `batch outputs named by pattern (${outs.join(', ')})`);
+  check(ctx.ws.list().length === openCount, 'batch does not touch the open documents');
+  await call('open_pdf', { path: 'toplu/ustapdf-out/a-1.pdf' });
+  check(((await call('search_text', { query: 'TOPLU' })).data as any)?.count >= 1, 'batch output carries the workflow change');
+  await call('close_document');
+  const b2 = await call('batch_process', { folder: 'toplu', workflow: 'Taslak hazırla', naming: '{name}-{n}.pdf' }, true);
+  check((b2.data as any)?.processed === 0 && /already exists/.test(b2.text), 'batch refuses to overwrite without overwrite=true');
+  const b3 = await call('batch_process', { paths: ['toplu/a.pdf', 'toplu/b.pdf', 'toplu/a.pdf'], steps: [{ tool: 'rotate_pages', args: { angle: 90 } }], zip: 'toplu.zip' });
+  check((b3.data as any)?.processed === 2 && (await fs.stat(path.join(out, 'toplu.zip'))).size > 500, 'batch with steps into one ZIP (duplicate path ignored)');
+  await call('batch_process', { folder: 'toplu', workflow: 'Yok' }, true);
+  await call('batch_process', { folder: 'toplu', pattern: '*.docx', steps: [{ tool: 'rotate_pages', args: { angle: 90 } }] }, true);
+
   // ---------------------------------------------------------------- tables, Office, export
   const html = `<html><head><title>Fiyat Listesi</title></head><body><h1>Fiyat Listesi</h1><p>Bu tablo <b>2026</b> fiyatlarını gösterir. Çok güzel ürünler.</p>
 <table border="1"><tr><th>Ürün</th><th>Adet</th><th>Fiyat</th></tr><tr><td>Kalem</td><td>10</td><td>12,50</td></tr><tr><td>Defter</td><td>4</td><td>45,00</td></tr><tr><td>Silgi</td><td>25</td><td>3,75</td></tr></table>

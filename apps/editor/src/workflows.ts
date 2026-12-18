@@ -1,6 +1,6 @@
 /* Workflows tab: saved workflows (shared with the MCP server on the desktop), recording, import / export. */
-import { parseWorkflowFile, serializeWorkflows, toolMap, type Workflow, type WorkflowStep } from '@ustapdf/core';
-import { activeDoc } from './app';
+import { parseWorkflowFile, resolveParams, runBatch, serializeWorkflows, substitute, toolMap, zipFiles, type BatchResult, type Workflow, type WorkflowStep } from '@ustapdf/core';
+import { activeDoc, desktop } from './app';
 import { ctx, download } from './host';
 import { lang, toolTitle } from './i18n';
 import { recorder } from './recorder';
@@ -18,6 +18,11 @@ const L = lang === 'tr' ? {
   exists: (n: string) => `"${n}" zaten var. Üzerine yazılsın mı?`, overwrite: 'Üzerine yaz',
   imported: (n: number) => `${n} iş akışı içe aktarıldı`, steps: 'adım', where: 'Konum',
   whereDesktop: 'Masaüstü uygulamasıyla Claude (MCP) aynı dosyayı kullanır.', whereBrowser: 'Bu tarayıcıda saklanır.',
+  batch: 'Çok dosyaya uygula…', batchTitle: (n: string) => `"${n}" — çok dosyaya uygula`,
+  batchProgress: (i: number, n: number, f: string) => `${i}/${n} işleniyor: ${f}`, batchDone: (ok: number, n: number) => `${ok}/${n} dosya işlendi`,
+  pickOut: 'Çıktı klasörünü seçin', saveTo: 'Klasöre kaydet…', downloadZip: 'ZIP olarak indir', download: 'İndir', openFolder: 'Klasörü aç',
+  savedTo: (n: number, f: string) => `${n} dosya kaydedildi: ${f}`, naming: 'Çıktı adı ({name}, {n}, {date})',
+  original: 'Orijinal dosyalara dokunulmaz; sonuçlar yeni dosyalara yazılır.',
 } : {
   tab: 'Workflows',
   intro: 'Record the steps you repeat once, then apply them to any document with one click. Claude (MCP) can use the same workflows.',
@@ -30,6 +35,11 @@ const L = lang === 'tr' ? {
   exists: (n: string) => `"${n}" already exists. Replace it?`, overwrite: 'Replace',
   imported: (n: number) => `${n} workflow(s) imported`, steps: 'steps', where: 'Location',
   whereDesktop: 'The desktop app and Claude (MCP) share one file.', whereBrowser: 'Stored in this browser.',
+  batch: 'Apply to many files…', batchTitle: (n: string) => `"${n}" — apply to many files`,
+  batchProgress: (i: number, n: number, f: string) => `Processing ${i}/${n}: ${f}`, batchDone: (ok: number, n: number) => `${ok}/${n} file(s) processed`,
+  pickOut: 'Choose the output folder', saveTo: 'Save to folder…', downloadZip: 'Download as ZIP', download: 'Download', openFolder: 'Open folder',
+  savedTo: (n: number, f: string) => `${n} file(s) saved to ${f}`, naming: 'Output name ({name}, {n}, {date})',
+  original: 'The original files are not changed; results go to new files.',
 };
 
 export const workflowsTabTitle = () => `${L.tab}${recorder.on ? ' ●' : ''}`;
@@ -82,15 +92,73 @@ function paramValue(raw: string, def: unknown): unknown {
   return raw;
 }
 
+/** Run a workflow on files the user picks; results go to a chosen folder (desktop) or a download. */
+async function batchDialog(w: Workflow, params: Record<string, unknown>) {
+  let steps: WorkflowStep[];
+  try { steps = substitute(w.steps, resolveParams(w, params)); } catch (e: any) { toast(e?.message ?? String(e), true); return; }
+  const picked = await pickFiles('.pdf,application/pdf', true);
+  if (!picked.length) return;
+  const naming = h('input', { value: '{name}.pdf', style: { width: '100%' } }) as HTMLInputElement;
+  const status = h('div', { class: 'desc' }, L.original);
+  const list = h('div', { style: { maxHeight: '260px', overflow: 'auto', fontSize: '12px', marginTop: '6px' } });
+  const body = h('div', { style: { display: 'grid', gap: '6px', width: '460px' } },
+    h('div', {}, picked.length === 1 ? picked[0].name : `${picked.length} PDF`), h('label', {}, L.naming, naming), status, list);
+  let results: BatchResult[] | undefined;
+  let busyRun = false;
+  const show = (rs: BatchResult[]) => list.replaceChildren(...rs.map((r) => h('div', { style: { color: r.ok ? '' : 'var(--danger, #c62828)' } }, `${r.ok ? '✓' : '✗'} ${r.source}${r.ok ? ` → ${r.name}` : `: ${r.error}`}`)));
+  const process = async () => {
+    if (busyRun) return false;
+    if (results) return true;
+    busyRun = true;
+    try {
+      const items = [];
+      for (const f of picked) items.push({ name: f.name, bytes: await fileBytes(f) });
+      results = await runBatch(ctx, items, {
+        steps, label: `workflow "${w.name}"`, workflow: w.name, naming: naming.value,
+        onProgress: (i, n, f) => { status.textContent = i < n ? L.batchProgress(i + 1, n, f) : ''; },
+      });
+      status.textContent = L.batchDone(results.filter((r) => r.ok).length, results.length);
+      show(results);
+    } finally { busyRun = false; }
+    return false; // keep the dialog open to save the results
+  };
+  const save = async () => {
+    if (!results) { await process(); return false; }
+    const ok = results.filter((r) => r.ok);
+    if (!ok.length) return true;
+    if (desktop?.pickFolder && desktop.writeInFolder) {
+      const folder = await desktop.pickFolder(L.pickOut);
+      if (!folder) return false;
+      for (const r of ok) r.output = await desktop.writeInFolder(folder, r.name!, r.bytes!);
+      toast(L.savedTo(ok.length, folder));
+      void desktop.showFolder?.(folder);
+    } else if (ok.length === 1) {
+      download(ok[0].name!, ok[0].bytes!);
+    } else {
+      download(`${w.name.replace(/[^\p{L}\p{N} ._-]+/gu, '_')}.zip`, zipFiles(Object.fromEntries(ok.map((r) => [r.name!, r.bytes!]))), 'application/zip');
+    }
+    return true;
+  };
+  await modal(L.batchTitle(w.name), body, [
+    { label: L.cancel },
+    { label: L.run, onClick: process },
+    { label: desktop?.pickFolder ? L.saveTo : picked.length > 1 ? L.downloadZip : L.download, primary: true, onClick: save },
+  ]);
+}
+
 function card(w: Workflow, refresh: () => void): HTMLElement {
   const fields = (w.params ?? []).map((p) => {
     const inp = h('input', { placeholder: p.description ?? '', value: p.default === undefined ? '' : typeof p.default === 'string' ? p.default : JSON.stringify(p.default) }) as HTMLInputElement;
     return { p, inp, el: h('label', { title: p.description ?? '' }, `${p.name}${p.default === undefined && p.required !== false ? ' *' : ''}`, inp) };
   });
-  const runBtn = h('button', { class: 'primary', onclick: async () => {
-    if (!activeDoc()) { toast(L.noDoc, true); return; }
+  const values = () => {
     const params: Record<string, unknown> = {};
     for (const f of fields) { const v = paramValue(f.inp.value, f.p.default); if (v !== undefined) params[f.p.name] = v; }
+    return params;
+  };
+  const runBtn = h('button', { class: 'primary', onclick: async () => {
+    if (!activeDoc()) { toast(L.noDoc, true); return; }
+    const params = values();
     runBtn.disabled = true;
     try { await run('run_workflow', { name: w.name, ...(Object.keys(params).length ? { params } : {}) }); } finally { runBtn.disabled = false; }
   } }, L.run) as HTMLButtonElement;
@@ -102,6 +170,7 @@ function card(w: Workflow, refresh: () => void): HTMLElement {
       ...fields.map((f) => f.el),
       h('div', { class: 'row', style: { gap: '6px' } },
         runBtn,
+        h('button', { onclick: () => batchDialog(w, values()) }, L.batch),
         h('button', { onclick: () => download(fileName(w.name), toBytes(serializeWorkflows([w])), 'application/json') }, L.exp),
         h('button', { onclick: async () => {
           if (!(await confirmBox(L.confirmDel(w.name), L.yes))) return;

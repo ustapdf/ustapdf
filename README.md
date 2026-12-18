@@ -197,6 +197,23 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
   - `build_bookmarks`: yer imi oluşturur
 - **Canlı editör köprüsü.** Editör açıkken Claude'un yaptığı her değişiklik editörde anında görünür. Sizin editörde yaptıklarınız da Claude'a yansır. `editor_status` aracı, ekranda hangi sayfanın açık olduğunu ve hangi metnin seçili olduğunu bildirir; bu sayede "bu sayfa" ve "seçili metin" gibi ifadeler anlaşılır. `show_in_editor` aracı sizi ilgili yere götürür, `open_editor` aracı editörü açar. Köprü yalnızca 127.0.0.1 üzerinde dinler ve başka web sitelerinden gelen bağlantıları reddeder.
 
+## Komut satırı
+
+`@ustapdf/mcp` paketi, MCP sunucusunun yanında `ustapdf` komutunu da kurar (`npm i -g @ustapdf/mcp` ya da `npx -p @ustapdf/mcp ustapdf …`). Komut, editör ya da yapay zekâ olmadan araçları ve kayıtlı iş akışlarını çalıştırır:
+
+```
+ustapdf run "Taslak hazırla" "gelen/*.pdf" --param etiket=KOPYA -o cikti   # iş akışını çok dosyaya uygula
+ustapdf rotate_pages sozlesme.pdf --pages 2 --angle 90 -o sozlesme-2.pdf    # tek araç (ya da: ustapdf tool rotate_pages …)
+ustapdf text_to_pdf --text "Merhaba" -o merhaba.pdf
+ustapdf watch gelen "Taslak hazırla"                                       # klasörü izle (Ctrl+C durdurur)
+ustapdf tools | ustapdf help add_watermark | ustapdf workflows [show|import|export|delete]
+```
+
+- **Çıktı:** Değişen belge `-o` ile ya da `--in-place` ile yazılır; ikisi de verilmezse hiçbir şey yazılmaz ve komut 1 ile çıkar.
+- **Değerler:** Araç şemasında metin olan bağımsız değişkenler metin kalır (`--pages 2`). Diğerleri JSON olarak okunur: sayılar, `true`/`false`, diziler. Karmaşık değerler için `--args '{…}'` kullanılabilir.
+- **Desenler:** Windows'ta `*.pdf` desenlerini komutun kendisi genişletir.
+- **Çıkış kodu:** Bir dosya bile başarısız olursa çıkış kodu 1'dir.
+
 ## Editör
 
 ```powershell

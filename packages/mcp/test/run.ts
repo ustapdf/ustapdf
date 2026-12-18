@@ -421,6 +421,25 @@ async function main() {
   }
   await call('close_document', { doc: 'bos-sayfa.pdf' });
 
+  // ---------------------------------------------------------------- command line (ustapdf)
+  const { execFile } = await import('node:child_process');
+  const cliPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')), '../src/ustapdf.ts');
+  const cli = (args: string[]) => new Promise<{ code: number; out: string; err: string }>((resolve) => {
+    execFile(process.execPath, ['--import', import.meta.resolve('tsx'), cliPath, ...args], { cwd: out, env: { ...process.env } }, (e, stdout, stderr) => resolve({ code: e ? (e as any).code ?? 1 : 0, out: stdout, err: stderr }));
+  });
+  await fs.mkdir(path.join(out, 'cli-in'), { recursive: true });
+  const c1 = await cli(['text_to_pdf', '--text', 'Komut satırı 2026', '-o', 'cli-in/k1.pdf']);
+  check(c1.code === 0 && (await fs.stat(path.join(out, 'cli-in/k1.pdf'))).size > 500, 'cli: a tool that makes a document writes it with -o');
+  const c2 = await cli(['tool', 'rotate_pages', 'cli-in/k1.pdf', '--pages', '1', '--angle', '-90', '-o', 'cli-in/k2.pdf']);
+  check(c2.code === 0 && /rot 270/.test((await cli(['get_info', 'cli-in/k2.pdf'])).out), 'cli: tool on a file, text and negative number arguments');
+  check((await cli(['rotate_pages', 'cli-in/k1.pdf', '--angle', '90'])).code === 1, 'cli: a changed document without -o is an error, nothing written');
+  const c3 = await cli(['run', 'Taslak hazırla', 'cli-in/*.pdf', '--param', 'etiket=CLI', '-o', 'cli-out']);
+  check(c3.code === 0 && (await fs.readdir(path.join(out, 'cli-out'))).length === 2, 'cli: run a saved workflow on a pattern');
+  check((await cli(['run', 'Yok', 'cli-in'])).code === 1, 'cli: unknown workflow exits 1');
+  const c4 = await cli(['workflows', 'export']);
+  check(c4.code === 0 && JSON.parse(c4.out).workflows.length >= 1, 'cli: workflows export');
+  check(/--angle/.test((await cli(['help', 'rotate_pages'])).out) && /batch_process/.test((await cli(['tools'])).out), 'cli: help and tools');
+
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');
   check(untested.length === 0, `all tools exercised${untested.length ? ` (missing: ${untested.join(', ')})` : ''}`);
   console.log(`\n${failures ? `${failures} FAILURE(S)` : 'ALL PASSED'} — ${tools.length} tools — output in ${out}`);

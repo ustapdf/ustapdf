@@ -2,9 +2,15 @@ import { PDFPage, rgb, RGB } from '@cantoo/pdf-lib';
 
 /** Error type whose message is safe and useful to show to an AI agent or a user. */
 export class PdfToolError extends Error {
-  constructor(message: string) {
+  /** likely reason, when it is not obvious from the message */
+  why?: string;
+  /** what the caller (often an AI agent) should do next */
+  next?: string;
+  constructor(message: string, o: { why?: string; next?: string } = {}) {
     super(message);
     this.name = 'PdfToolError';
+    this.why = o.why;
+    this.next = o.next;
   }
 }
 
@@ -26,7 +32,7 @@ export function parsePages(spec: string | number | number[] | undefined, pageCou
     tok = tok.trim().toLowerCase();
     if (tok === 'last' || tok === 'end') return pageCount;
     const n = Number(tok);
-    if (!Number.isInteger(n)) throw new PdfToolError(`Invalid page "${tok}"`);
+    if (!Number.isInteger(n)) throw new PdfToolError(`Invalid page "${tok}"`, { next: 'pages are 1-based: "3", "1-3", "2,4,7-9", "odd", "even", "last", "5-" or "all"' });
     return n;
   };
   for (const raw of String(spec).split(/[,;\s]+/).filter(Boolean)) {
@@ -52,7 +58,7 @@ export function parsePages(spec: string | number | number[] | undefined, pageCou
 
 function checkPage(p: number, pageCount: number): number {
   if (!Number.isInteger(p) || p < 1 || p > pageCount) {
-    throw new PdfToolError(`Page ${p} is out of range (document has ${pageCount} page${pageCount === 1 ? '' : 's'})`);
+    throw new PdfToolError(`Page ${p} is out of range (document has ${pageCount} page${pageCount === 1 ? '' : 's'})`, { next: 'pages are numbered from 1; check the active document with list_documents' });
   }
   return p;
 }

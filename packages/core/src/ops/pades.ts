@@ -306,12 +306,12 @@ export async function requestTimestamp(hash: string, o: TsaOptions): Promise<str
   }
   const resp = latin1(await (o.http ?? defaultHttp)(url, fromLatin1(der(req)), 'application/timestamp-query'));
   let root: Asn1;
-  try { root = fromDer(resp); } catch { throw new PdfToolError(`the time-stamp server did not return a time-stamp response (${o.url})`); }
+  try { root = fromDer(resp); } catch { throw new PdfToolError(`the time-stamp server did not return a time-stamp response (${o.url})`, { why: 'the address is not an RFC 3161 time-stamp service, or it needs a login', next: 'check tsaUrl (or leave it out for the default server); for a server with a login give tsaUsername / tsaPassword' }); }
   const status = kids(root)[0];
   const code = A.derToInteger(kids(status)[0].value as string);
   if (code !== 0 && code !== 1) {
     const text = kids(status)[1] ? kids(kids(status)[1]).map((x) => x.value).join(' ') : '';
-    throw new PdfToolError(`the time-stamp server refused the request (status ${code}${text ? `: ${text}` : ''})`);
+    throw new PdfToolError(`the time-stamp server refused the request (status ${code}${text ? `: ${text}` : ''})`, { next: 'try again later or another tsaUrl; to sign now, call sign_pdf without timestamp and add timestamp_pdf later' });
   }
   const token = kids(root)[1];
   if (!token) throw new PdfToolError('the time-stamp response has no token');

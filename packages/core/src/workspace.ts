@@ -151,7 +151,7 @@ export class Workspace {
       d.pageCount = h.pageCount;
       undone.push(h.label);
     }
-    if (!undone.length) throw new PdfToolError('Nothing to undo');
+    if (!undone.length) throw new PdfToolError('Nothing to undo', { why: 'the document has no earlier state in this session (history starts when it is opened)', next: 'if a saved file must be restored, open its <name>.bak.pdf backup' });
     d.version++;
     d.dirty = true;
     this.emit({ type: 'changed', doc: d, label: `undo: ${undone.join(', ')}`, origin });

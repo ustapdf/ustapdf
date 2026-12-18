@@ -98,7 +98,7 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
       try {
         return new Uint8Array(await fsp.readFile(r));
       } catch (e: any) {
-        if (e?.code === 'ENOENT') throw new PdfToolError(`File not found: ${r}`);
+        if (e?.code === 'ENOENT') throw new PdfToolError(`File not found: ${r}`, { next: `relative paths start at the working folder ${root}; give an absolute path or check the name` });
         throw new PdfToolError(`Cannot read ${r}: ${e?.message ?? e}`);
       }
     },

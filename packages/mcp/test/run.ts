@@ -367,6 +367,16 @@ async function main() {
     await call('close_document'); await call('close_document');
   }
 
+  // ---------------------------------------------------------------- errors say why and what next (#38)
+  {
+    const nf = await call('replace_text', { find: 'hiç-olmayan-metin', replace: 'x' }, true);
+    check(/\nWhy: .*scan/.test(nf.text) && /\nNext: .*search_text/.test(nf.text) && (nf.data as any)?.error?.next, 'not-found error explains why and the next step');
+    const typo = await callTool('rotate_page', {}, ctx);
+    check(typo.isError && /did you mean rotate_pages\?/.test(typo.text), 'unknown tool suggests the closest name');
+    const bad = await callTool('rotate_pages', { angle: 'yan' }, ctx);
+    check(bad.isError && /Next: fix the listed arguments/.test(bad.text), 'invalid arguments say what to do');
+  }
+
   // ---------------------------------------------------------------- backup on overwrite (#3)
   await call('text_to_pdf', { text: 'ilk hali', name: 'yedek.pdf' });
   await call('save_pdf', { path: 'yedek.pdf', overwrite: true });

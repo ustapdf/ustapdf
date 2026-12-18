@@ -179,7 +179,7 @@ function baseName(name: string) {
 }
 
 function needEngine(ctx: ToolContext): Engine {
-  if (!ctx.engine) throw new PdfToolError('Rendering engine not available');
+  if (!ctx.engine) throw new PdfToolError('Rendering engine not available', { next: 'use the UstaPDF MCP server or the editor, which include it' });
   return ctx.engine;
 }
 
@@ -1105,7 +1105,7 @@ export const tools: ToolDef[] = [
           if (a.engine === 'libreoffice' || !kind) throw new PdfToolError(`LibreOffice conversion failed: ${e?.message ?? e}`);
           warnings.push(`LibreOffice failed (${e?.message ?? e}); used the built-in converter`);
         }
-      } else if (a.engine === 'libreoffice') throw new PdfToolError('LibreOffice is not available here');
+      } else if (a.engine === 'libreoffice') throw new PdfToolError('LibreOffice is not available here', { next: 'leave engine out to use the built-in converter (docx, xlsx, pptx, html, md, txt), or install LibreOffice (USTAPDF_SOFFICE points to it)' });
       if (!pdf) {
         if (!kind) throw new PdfToolError(`Unsupported file type "${name}" for the built-in converter (supported: docx, xlsx, csv, pptx, html, md, txt; others need LibreOffice)`);
         const title = name.replace(/\.[^.]+$/, '');
@@ -1705,10 +1705,13 @@ const signaturesBroken = new WeakSet<Uint8Array>();
 
 export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<ToolResult> {
   const t = toolMap.get(name);
-  if (!t) return { isError: true, text: `Unknown tool "${name}"` };
+  if (!t) {
+    const near = closestTool(name);
+    return errorResult(new PdfToolError(`Unknown tool "${name}"`, { next: near ? `did you mean ${near}?` : 'list_documents, open_pdf, get_text, render_page and save_pdf are the basics; the tool list has the rest' }));
+  }
   const parsed = t.input.safeParse(rawArgs ?? {});
   if (!parsed.success) {
-    return { isError: true, text: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
+    return errorResult(new PdfToolError(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, { next: 'fix the listed arguments as the tool schema describes and call again' }));
   }
   // remember which documents were signed, to warn when an edit invalidates their signatures (#2)
   const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
@@ -1731,8 +1734,34 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     }
     return r;
   } catch (e: any) {
-    return { isError: true, text: e instanceof PdfToolError ? e.message : `${name} failed: ${e?.message ?? e}` };
+    if (e instanceof PdfToolError) return errorResult(e);
+    // an unexpected failure: usually a PDF construct the library does not handle
+    return errorResult(new PdfToolError(`${name} failed: ${e?.message ?? e}`, { why: 'an unexpected problem, often an unusual or damaged structure in this PDF', next: 'the document is unchanged; try the step on fewer pages, or optimize the document first and retry; if it keeps failing, report it with the file at github.com/ustapdf/ustapdf/issues' }));
   }
+}
+
+/** Error result: what failed, why (when known) and the next step, also as data.error. */
+function errorResult(e: PdfToolError): ToolResult {
+  return {
+    isError: true,
+    text: `${e.message}${e.why ? `\nWhy: ${e.why}` : ''}${e.next ? `\nNext: ${e.next}` : ''}`,
+    data: { error: { message: e.message, why: e.why, next: e.next } },
+  };
+}
+
+/** Nearest tool name to a mistyped one (edit distance ≤ 3, or a shared word). */
+function closestTool(name: string): string | undefined {
+  const dist = (a: string, b: string) => {
+    const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = d[0]; d[0] = i;
+      for (let j = 1; j <= b.length; j++) { const tmp = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = tmp; }
+    }
+    return d[b.length];
+  };
+  let best: string | undefined, bestD = 4;
+  for (const t of tools) { const x = dist(name.toLowerCase(), t.name); if (x < bestD) { best = t.name; bestD = x; } }
+  return best ?? tools.find((t) => name.toLowerCase().split(/[_\s-]+/).some((w) => w.length > 3 && t.name.includes(w)))?.name;
 }
 
 /** Tools usable in a given environment. */

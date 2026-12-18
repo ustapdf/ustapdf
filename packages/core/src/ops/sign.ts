@@ -44,7 +44,7 @@ export function readP12(p12: Uint8Array, password: string): { key: forge.pki.Pri
   }
   const keyBag = [...(parsed.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] ?? []), ...(parsed.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] ?? [])][0];
   const certs = (parsed.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []).map((b) => b.cert).filter(Boolean) as forge.pki.Certificate[];
-  if (!keyBag?.key) throw new PdfToolError('The certificate file has no private key (RSA keys are supported)');
+  if (!keyBag?.key) throw new PdfToolError('The certificate file has no private key (RSA keys are supported)', { why: 'a .cer/.crt holds only the public certificate; signing needs the .p12/.pfx export with the private key', next: 'export the certificate with its private key as .p12/.pfx, or for a test create one with create_certificate' });
   if (!certs.length) throw new PdfToolError('The certificate file has no certificate');
   const key = keyBag.key as forge.pki.rsa.PrivateKey;
   // the signing certificate is the one whose public key matches the private key
@@ -154,7 +154,7 @@ interface Placed { out: Uint8Array; cStart: number; cEnd: number; reserve: numbe
 /** Add a signature field + dictionary with placeholders, save, and patch the /ByteRange. */
 async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o: { reserve: number; fieldName?: string; defaultName: string; page?: number; rect?: SignOptions['rect']; appearance?: (doc: PDFDocument, w: number, h: number) => Promise<PDFRef> }): Promise<Placed> {
   const probe = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any);
-  if (probe.isEncrypted) throw new PdfToolError('Decrypt the document before signing it');
+  if (probe.isEncrypted) throw new PdfToolError('Decrypt the document before signing it', { next: 'call decrypt_pdf (with the password), sign, then save_pdf with userPassword if it must stay protected' });
   const incremental = existingSignatures(probe) > 0 || !!probe.catalog.get(PDFName.of('DSS'));
   const doc = incremental ? await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false } as any) : probe;
   const snapshot = incremental ? doc.takeSnapshot() : undefined;
@@ -250,7 +250,7 @@ function fill(p: Placed, derStr: string) {
 export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOptions): Promise<{ bytes: Uint8Array; field: string; signer: CertificateInfo; incremental: boolean; visible: boolean; format: string; timestamp?: { time: string; tsa?: string } }> {
   const { key, cert, chain } = readP12(o.p12, o.password);
   const now = new Date();
-  if (cert.validity.notAfter < now) throw new PdfToolError(`The certificate expired on ${cert.validity.notAfter.toISOString().slice(0, 10)}`);
+  if (cert.validity.notAfter < now) throw new PdfToolError(`The certificate expired on ${cert.validity.notAfter.toISOString().slice(0, 10)}`, { next: 'sign with a valid certificate; signatures made with an expired one are rejected by readers' });
   const pades = (o.format ?? 'pades') === 'pades';
   const cn = cert.subject.getField('CN') ? utf8(cert.subject.getField('CN').value) : 'Signer';
   const entries: Record<string, any> = {

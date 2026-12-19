@@ -69,7 +69,7 @@ export class EditorBridge {
       try {
         switch (m.type) {
           case 'open': {
-            const d = await ws_.add(fromBase64(m.data), m.name ?? 'document.pdf', { path: m.path, origin: cid });
+            const d = await ws_.add(fromBase64(m.data), m.name ?? 'document.pdf', { path: m.path, origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined }); // the editor says whether it was edited
             this.send(ws, { type: 'opened', requestId: m.requestId, id: d.id, name: d.name });
             break;
           }

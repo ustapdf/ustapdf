@@ -134,7 +134,8 @@ async function nodeOcr(image: Uint8Array, lang: string): Promise<OcrWord[]> {
   }
   const T = tesseract.default ?? tesseract;
   if (!workers.has(lang)) {
-    const cachePath = path.join(os.homedir(), '.ustapdf', 'tessdata');
+    // USTAPDF_TESSDATA: language data shipped with the install (Docker image); else the cache
+    const cachePath = process.env.USTAPDF_TESSDATA ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'tessdata');
     await fsp.mkdir(cachePath, { recursive: true });
     workers.set(lang, T.createWorker(lang.split('+'), 1, { cachePath, logger: () => {} }));
   }

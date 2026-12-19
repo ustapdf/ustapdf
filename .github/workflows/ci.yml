@@ -30,3 +30,25 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: node scripts/tools-doc.mjs --check
       - run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t ustapdf:ci .
+      - name: Smoke test (API key, REST, LibreOffice, OCR, veraPDF)
+        run: |
+          docker run -d --name u -p 7801:7801 -e USTAPDF_API_KEYS=ci-key ustapdf:ci
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7801/health && break; sleep 2; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:7801/api/v1/text_to_pdf)" = 401
+          H='Authorization: Bearer ci-key'
+          curl -sf -H "$H" -H 'Content-Type: application/json' -d '{"args":{"text":"Merhaba dünya ğüşıöç"}}' http://127.0.0.1:7801/api/v1/text_to_pdf | jq -r .document.pdf | base64 -d > a.pdf
+          head -c 5 a.pdf | grep -q '%PDF-'
+          printf '{\\rtf1\\ansi {\\b Merhaba} RTF\\par}' > t.rtf
+          curl -s -H "$H" -F file=@t.rtf -F 'args={"path":"t.rtf"}' http://127.0.0.1:7801/api/v1/convert_to_pdf | tee r.json | jq -e .ok || { cat r.json; exit 1; }
+          curl -sf -H "$H" -F file=@a.pdf -F 'args={"pages":"1","lang":"tur","force":true}' http://127.0.0.1:7801/api/v1/ocr | jq -e '.ok'
+          curl -sf -H "$H" -F file=@a.pdf -F 'args={"level":"2b"}' http://127.0.0.1:7801/api/v1/convert_to_pdfa | jq -e '.ok'
+      - if: failure()
+        run: docker logs u || true

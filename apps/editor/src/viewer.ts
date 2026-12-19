@@ -33,6 +33,7 @@ export function mountViewer(el: HTMLElement) {
     e.preventDefault();
     setZoom(app.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
   }, { passive: false });
+  pinchZoom(viewerEl);
   document.addEventListener('selectionchange', () => {
     clearTimeout(selTimer);
     selTimer = setTimeout(readSelection, 250);
@@ -61,16 +62,48 @@ export function mountViewer(el: HTMLElement) {
   app.refreshViewer = (force) => void build(force);
 }
 
+/** Two-finger pinch: scales the rendered pages while the fingers move, re-renders at the new zoom on release. */
+function pinchZoom(el: HTMLElement) {
+  const pts = new Map<number, { x: number; y: number }>();
+  let d0 = 0, ratio = 1;
+  const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const pagesEl = () => el.querySelector<HTMLElement>('.pages');
+  el.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) { d0 = dist(); ratio = 1; }
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size !== 2 || !d0) return;
+    ratio = Math.min(5 / app.zoom, Math.max(0.25 / app.zoom, dist() / d0));
+    const p = pagesEl();
+    if (p) { p.style.transformOrigin = 'top center'; p.style.transform = `scale(${ratio})`; }
+  });
+  const end = (e: PointerEvent) => {
+    if (!pts.delete(e.pointerId) || pts.size !== 1 || !d0) return;
+    d0 = 0;
+    const p = pagesEl();
+    if (p) p.style.transform = '';
+    if (Math.abs(ratio - 1) > 0.03) setZoom(app.zoom * ratio);
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}
+
 export function setZoom(z: number) {
   app.zoom = Math.min(5, Math.max(0.25, Math.round(z * 100) / 100));
   localStorage.setItem('ustapdf.zoom', String(app.zoom));
   void build(true);
 }
 
+const narrowScreen = () => matchMedia('(max-width: 760px)').matches;
+
 export function fitWidth() {
   const v = views[app.page - 1] ?? views[0];
   if (!v) return;
-  setZoom((viewerEl.clientWidth - 48) / v.w);
+  setZoom((viewerEl.clientWidth - (narrowScreen() ? 16 : 48)) / v.w);
 }
 
 /* ------------------------------------------------------------------ build */
@@ -129,7 +162,12 @@ async function build(force = false) {
   shown = { id: d.id, version: d.version, zoom: app.zoom };
   if (app.page > views.length) app.page = Math.max(1, views.length);
   if (sameDoc && views[anchorPage - 1]) viewerEl.scrollTop = views[anchorPage - 1].el.offsetTop + (zoomChanged ? 0 : anchorOffset);
-  else { app.page = 1; viewerEl.scrollTop = 0; }
+  else {
+    app.page = 1;
+    viewerEl.scrollTop = 0;
+    // on a phone a newly shown document starts at the screen width
+    if (narrowScreen() && views[0] && views[0].w * app.zoom > viewerEl.clientWidth) return fitWidth();
+  }
   void show3dBadges(d, seq);
   app.viewChanged();
 }

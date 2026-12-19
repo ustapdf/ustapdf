@@ -1,3 +1,4 @@
+import { isAndroid } from './android'; // first: sets window.ustapdfDesktop before ./app reads it
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
 import { callTool, fromBase64, toBase64, isPdf } from '@ustapdf/core';
@@ -53,11 +54,22 @@ const ribbon = h('div', { class: 'ribbon' });
 const viewer = h('div', { class: 'viewer' });
 const right = h('div', { class: 'rightpanel' });
 const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, thumbs, viewer, right);
+// on a phone the panels cover the page, so they start closed whatever was saved
+const narrow = matchMedia('(max-width: 760px)');
+if (narrow.matches) main.classList.add('noside', 'nothumbs');
 /** Show or hide a side panel; the button shows whether it is open. */
 function panelToggle(cls: string, key: string, tip: string, ic: string) {
   const b = h('button', { class: 'ptoggle', title: tip, 'aria-label': tip }, icon(ic)) as HTMLButtonElement;
   const sync = () => b.setAttribute('aria-pressed', String(!main.classList.contains(cls)));
-  b.onclick = () => { main.classList.toggle(cls); localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1'); sync(); };
+  b.onclick = () => {
+    main.classList.toggle(cls);
+    if (narrow.matches) { // one panel at a time on a phone
+      const other = cls === 'noside' ? 'nothumbs' : 'noside';
+      if (!main.classList.contains(cls)) main.classList.add(other);
+      thumbsBtn?.sync(); sideBtn?.sync();
+    } else localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1');
+    sync();
+  };
   sync();
   return Object.assign(b, { sync });
 }
@@ -70,6 +82,10 @@ const topbar = h('div', { class: 'topbar' },
   h('button', { title: t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, `＋ ${t.newDoc}`),
   h('button', { title: `${t.save} (Ctrl+S)`, onclick: () => app.save() }, `💾 ${t.save}`),
   h('button', { title: t.saveAs, onclick: () => app.save(true) }, '⋯'),
+  ...(isAndroid ? [h('button', {
+    title: lang === 'tr' ? 'Paylaş' : 'Share',
+    onclick: () => { const d = activeDoc(); if (d) void (window as any).ustapdfDesktop.share(d.name, d.bytes).catch((e: Error) => toast(e.message, true)); },
+  }, lang === 'tr' ? '📤 Paylaş' : '📤 Share')] : []),
   h('span', { class: 'sep' }),
   undoBtn, redoBtn,
   h('span', { class: 'spacer' }),
@@ -90,7 +106,11 @@ mountRibbon(ribbon, [
   h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
   zoomInd,
   h('button', { title: t.zoomIn, onclick: () => setZoom(app.zoom * 1.2) }, '+'),
-], () => { main.classList.remove('noside'); localStorage.setItem('ustapdf.side', '1'); sideBtn.sync(); });
+], () => {
+  main.classList.remove('noside');
+  if (narrow.matches) { main.classList.add('nothumbs'); thumbsBtn.sync(); } else localStorage.setItem('ustapdf.side', '1');
+  sideBtn.sync();
+});
 
 /* ------------------------------------------------------------------ tools */
 
@@ -204,7 +224,7 @@ app.save = async (saveAs = false) => {
     const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
+    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -305,7 +325,9 @@ window.addEventListener('beforeunload', (e) => {
 initWatchedFolders();
 watchBridge();
 initUpdates();
-startBridge((on) => {
+// the MCP bridge talks to a local UstaPDF MCP server; a phone has none
+if (isAndroid) bridgePill.remove();
+else startBridge((on) => {
   bridgePill.classList.toggle('on', on);
   bridgePill.lastChild!.textContent = on ? t.bridgeOn : t.bridgeOff;
 });

@@ -1,5 +1,5 @@
 /* Live link to the UstaPDF MCP server: Claude Desktop / Claude Code edit the documents open here. */
-import { fromBase64, toBase64, ValidationReport } from '@ustapdf/core';
+import { BUILD, BuildInfo, compareBuilds, fromBase64, toBase64, ValidationReport } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ws } from './host';
 import { t } from './i18n';
@@ -15,7 +15,9 @@ const pending = new Map<string, string>(); // requestId -> local id
 let seq = 0;
 let inbox: Promise<void> = Promise.resolve();
 let serverActive: string | undefined;
-let onStatus: (on: boolean) => void = () => {};
+/** how this editor's build compares with the server's: -1 the editor is older, 1 the server is older */
+export interface BridgeVersions { cmp: number; server?: BuildInfo }
+let onStatus: (on: boolean, v?: BridgeVersions) => void = () => {};
 const requests = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
 export const bridge = {
@@ -53,7 +55,7 @@ function send(m: unknown) {
   if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m));
 }
 
-export function startBridge(statusCb: (on: boolean) => void) {
+export function startBridge(statusCb: (on: boolean, v?: BridgeVersions) => void) {
   onStatus = statusCb;
   connect();
   ws.on((e) => {
@@ -131,7 +133,9 @@ async function handle(m: any) {
     case 'hello': {
       connected = true;
       serverActive = ws.list().length ? undefined : m.activeId;
-      onStatus(true);
+      // a server without a build is from before builds were compared: older than this editor
+      onStatus(true, { cmp: compareBuilds(BUILD, m.build), server: m.build });
+      send({ type: 'client', build: BUILD });
       const remote = new Map<string, any>((m.docs ?? []).map((d: any) => [d.id, d]));
       // keep pairs that still exist on the server (it may have restarted)
       for (const [local, id] of [...toRemote]) {

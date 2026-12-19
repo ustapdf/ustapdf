@@ -44,7 +44,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && node scripts/stamp-build.mjs",
     "test": "tsx test/run.ts"
   },
   "dependencies": {

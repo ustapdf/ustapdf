@@ -66,6 +66,8 @@ export interface DesktopApi {
   saveFile(o: { name: string; path?: string; data: Uint8Array; saveAs?: boolean; backup?: boolean; withBackup?: boolean }): Promise<string | { path: string; backup?: string } | null>;
   onOpenFile(fn: (f: { name: string; path: string; data: Uint8Array }) => void): void;
   readFile(path: string): Promise<Uint8Array>;
+  /** path on disk of a dropped File (Electron removed File.path) */
+  pathForFile?(file: File): string | undefined;
   /** bundled veraPDF (desktop builds that include vendor/) */
   validatorAvailable?(): Promise<boolean>;
   validate?(data: Uint8Array, profile: string): Promise<string>;

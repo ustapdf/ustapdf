@@ -76,7 +76,7 @@ const SHORT: Record<string, [string, string]> = {
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
-  ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ["Office'ten PDF", 'Office to PDF'],
+  ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
   compress_as_images: ['Sıkıştır', 'Compress'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
   check_pdfa: ['PDF/A denetle', 'Check PDF/A'], check_accessibility: ['Erişilebilirlik denetimi', 'Accessibility check'], auto_tag: ['Otomatik etiketle', 'Auto-tag'],

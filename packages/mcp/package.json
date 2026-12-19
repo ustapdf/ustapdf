@@ -61,7 +61,8 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "cfb": "^1.2.2"
   },
   "publishConfig": {
     "access": "public"

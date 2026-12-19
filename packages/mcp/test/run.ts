@@ -377,6 +377,72 @@ async function main() {
     check(bad.isError && /Next: fix the listed arguments/.test(bad.text), 'invalid arguments say what to do');
   }
 
+  // ---------------------------------------------------------------- e-mail and EPUB → PDF (#32)
+  {
+    const pdfAtt = Buffer.from((await callTool('text_to_pdf', { text: 'Ek dosya sayfası' }, ctx)).data ? (ctx.ws.get().bytes) : new Uint8Array());
+    await call('close_document');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+    const eml = [
+      'From: =?utf-8?B?QXnFn2UgWcSxbG1heg==?= <ayse@example.com>', 'To: Ali <ali@example.com>', 'Subject: =?iso-8859-9?Q?Teklif_g=FCncellemesi?=',
+      'Date: Tue, 1 Dec 2026 10:00:00 +0300', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="b1"', '',
+      '--b1', 'Content-Type: multipart/related; boundary="b2"', '',
+      '--b2', 'Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '',
+      '<html><body><p>Merhaba, g=C3=BCncel teklif ekte.</p><img src=3D"cid:logo1"></body></html>', '',
+      '--b2', 'Content-Type: image/png', 'Content-ID: <logo1>', 'Content-Transfer-Encoding: base64', '', png.toString('base64'), '--b2--', '',
+      '--b1', 'Content-Type: application/pdf; name="teklif.pdf"', 'Content-Disposition: attachment; filename="teklif.pdf"', 'Content-Transfer-Encoding: base64', '',
+      pdfAtt.toString('base64').replace(/(.{76})/g, '$1\r\n'), '--b1--', '',
+    ].join('\r\n');
+    const e1 = await callTool('convert_to_pdf', { base64: Buffer.from(eml).toString('base64'), name: 'teklif.eml' }, ctx);
+    check(!e1.isError && /Embedded attachments: teklif\.pdf/.test(e1.text), `.eml converts with its attachment embedded${e1.isError ? `: ${e1.text}` : ''}`);
+    const t1 = (await callTool('get_text', {}, ctx)).text;
+    check(/Teklif güncellemesi/.test(t1) && /Ayşe Yılmaz/.test(t1) && /güncel teklif ekte/.test(t1), '.eml header and body (encoded words, quoted-printable, charsets)');
+    check(/teklif\.pdf/.test((await callTool('list_attachments', {}, ctx)).text), '.eml attachment is a PDF attachment');
+    await call('close_document');
+    const e2 = await callTool('convert_to_pdf', { base64: Buffer.from(eml).toString('base64'), name: 'teklif.eml', attachments: 'append' }, ctx);
+    check(!e2.isError && ctx.ws.get().pageCount === 2 && /Ek dosya sayfası/.test((await callTool('get_text', { pages: '2' }, ctx)).text), 'attachments=append adds the PDF attachment as pages');
+    await call('close_document');
+
+    // Outlook .msg, built as a real compound file
+    const CFB = (await import('cfb')).default ?? (await import('cfb'));
+    const cfb = CFB.utils.cfb_new();
+    const u16 = (s: string) => Buffer.from(s + '\0', 'utf16le');
+    const add = (p: string, b: Buffer) => CFB.utils.cfb_add(cfb, p, b);
+    add('/__substg1.0_0037001F', u16('Toplantı notları'));
+    add('/__substg1.0_0C1A001F', u16('Çağrı Öztürk'));
+    add('/__substg1.0_5D01001F', u16('cagri@example.com'));
+    add('/__substg1.0_0E04001F', u16('Ekip'));
+    add('/__substg1.0_1000001F', u16('Yarın saat 10:00 şantiyede.\r\n\r\nİyi çalışmalar.'));
+    const props = Buffer.alloc(32 + 16);
+    props.writeUInt32LE(0x00390040, 32);
+    props.writeBigUInt64LE(BigInt(Date.UTC(2026, 11, 2, 9, 30)) * 10000n + 116444736000000000n, 40);
+    add('/__properties_version1.0', props);
+    add('/__attach_version1.0_#00000000/__substg1.0_3707001F', u16('kroki.png'));
+    add('/__attach_version1.0_#00000000/__substg1.0_370E001F', u16('image/png'));
+    add('/__attach_version1.0_#00000000/__substg1.0_37010102', png);
+    const msg = Buffer.from(CFB.write(cfb, { type: 'buffer' }) as Uint8Array);
+    const m1 = await callTool('convert_to_pdf', { base64: msg.toString('base64'), name: 'notlar.msg' }, ctx);
+    const t2 = m1.isError ? m1.text : (await callTool('get_text', {}, ctx)).text;
+    check(!m1.isError && /Toplantı notları/.test(t2) && /Çağrı Öztürk/.test(t2) && /şantiyede/.test(t2) && /2026/.test(t2), `.msg header, body and date${m1.isError ? `: ${m1.text}` : ''}`);
+    check(/kroki\.png/.test(m1.text), '.msg attachment');
+    await call('close_document');
+
+    // EPUB
+    const { zipSync, strToU8 } = await import('fflate');
+    const epub = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8('<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+      'OEBPS/content.opf': strToU8('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Küçük Kitap</dc:title><dc:creator>Yazar</dc:creator></metadata><manifest><item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/><item id="i" href="img/r.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>'),
+      'OEBPS/text/c1.xhtml': strToU8('<html xmlns="http://www.w3.org/1999/xhtml"><body><h2>Birinci Bölüm</h2><p>Ilık bir sabah.</p><img src="../img/r.png" width="40"/></body></html>'),
+      'OEBPS/text/c2.xhtml': strToU8('<html xmlns="http://www.w3.org/1999/xhtml"><body><h2>İkinci Bölüm</h2><p>Son.</p></body></html>'),
+      'OEBPS/img/r.png': new Uint8Array(png),
+    });
+    const b1 = await callTool('convert_to_pdf', { base64: Buffer.from(epub).toString('base64'), name: 'kitap.epub' }, ctx);
+    const d = b1.isError ? undefined : ctx.ws.get();
+    const p3 = d ? (await callTool('get_text', { pages: String(d.pageCount) }, ctx)).text : '';
+    check(!!d && d.pageCount >= 3 && /İkinci Bölüm/.test(p3) && /Birinci Bölüm/.test((await callTool('get_text', {}, ctx)).text), `EPUB chapters in order, each on a new page${b1.isError ? `: ${b1.text}` : ''}`);
+    await call('close_document');
+  }
+
   // ---------------------------------------------------------------- what the AI may read (#12)
   {
     await call('text_to_pdf', { text: Array.from({ length: 5 }, (_, i) => `Sayfa ${i + 1} gizli bilgi`).join('\f'), name: 'kapsam.pdf' });

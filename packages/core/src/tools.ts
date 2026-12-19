@@ -15,6 +15,7 @@ import * as eng from './ops/engineOps.js';
 import * as m3d from './ops/model3d.js';
 import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
+import * as mail from './ops/mail.js';
 import * as textedit from './ops/textedit.js';
 import * as sign from './ops/sign.js';
 import * as pdfa from './ops/pdfa.js';
@@ -1094,14 +1095,49 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'convert_to_pdf', title: 'Office / HTML to PDF', category: 'convert',
-    description: 'Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.',
-    input: z.object({ ...fileOrData('Source'), html: z.string().optional().describe('Inline HTML instead of a file'), name: z.string().optional().describe('Source file name incl. extension (needed with base64)'), engine: z.enum(['auto', 'builtin', 'libreoffice']).optional().describe('Default auto') }),
+    description: 'Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown, text, e-mail (.eml, Outlook .msg) or EPUB to a NEW PDF. E-mails get a header block (from, to, date, subject) and their attachments embedded as PDF attachments (attachments=append adds PDF and image attachments as pages instead). When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.',
+    input: z.object({ ...fileOrData('Source'), html: z.string().optional().describe('Inline HTML instead of a file'), name: z.string().optional().describe('Source file name incl. extension (needed with base64)'), engine: z.enum(['auto', 'builtin', 'libreoffice']).optional().describe('Default auto'), attachments: z.enum(['embed', 'append', 'none']).optional().describe('E-mail attachments: embed (default) as PDF attachments; append PDF/image attachments as pages (others are embedded); none') }),
     async run(a, ctx) {
       let bytes: Uint8Array, name: string;
       if (a.html !== undefined) { bytes = new TextEncoder().encode(a.html); name = a.name ?? 'page.html'; }
       else { bytes = await readInput(ctx, a, 'source file'); name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document'); }
-      const kind = office.officeKind(name, bytes);
       const outName = `${name.replace(/\.[^.]+$/, '')}.pdf`;
+      const ext = name.toLowerCase().split('.').pop();
+      const isMsg = ext === 'msg' || (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0 && ext !== 'doc' && ext !== 'xls' && ext !== 'ppt');
+      if (ext === 'eml' || isMsg || ext === 'epub') {
+        // e-mail and EPUB: always the built-in converter (LibreOffice does not read them)
+        const title = name.replace(/\.[^.]+$/, '');
+        let pdf: Uint8Array, notes: string[], extra = '';
+        if (ext === 'epub') {
+          const e = mail.epubToHtml(bytes);
+          ({ pdf, warnings: notes } = await office.htmlToPdf(e.html, ctx.fonts, { title: e.title, images: e.images }));
+        } else {
+          const m = isMsg ? mail.parseMsg(bytes) : mail.parseEml(bytes);
+          const r = mail.mailToHtml(m);
+          ({ pdf, warnings: notes } = await office.htmlToPdf(r.html, ctx.fonts, { title: m.subject || title }));
+          const mode = a.attachments ?? 'embed';
+          const appended: string[] = [], embedded: string[] = [];
+          for (const att of mode === 'none' ? [] : r.attachments) {
+            const attPdf = /pdf/i.test(att.mime) || /\.pdf$/i.test(att.name) || isPdf(att.data);
+            const isImg = /^image\/(png|jpe?g)$/i.test(att.mime) || /\.(png|jpe?g)$/i.test(att.name);
+            if (mode === 'append' && (attPdf || isImg)) {
+              try {
+                const more = attPdf ? att.data : await convert.imagesToPdf([att.data], { size: 'fit' });
+                pdf = await pages.merge([{ bytes: pdf }, { bytes: more }]);
+                appended.push(att.name);
+                continue;
+              } catch (e: any) { notes.push(`${att.name} could not be appended (${e?.message ?? e}); embedded instead`); }
+            }
+            pdf = await document.addAttachment(pdf, att.data, att.name, { mimeType: att.mime });
+            embedded.push(att.name);
+          }
+          if (appended.length) extra += `\nAppended as pages: ${appended.join(', ')}`;
+          if (embedded.length) extra += `\nEmbedded attachments: ${embedded.join(', ')}`;
+        }
+        const d = await ctx.ws.add(pdf, outName, { origin: ctx.origin });
+        return { text: `Converted ${name} with the built-in converter → ${describeDoc(ctx, d)}${extra}${notes.length ? `\nNotes: ${[...new Set(notes)].join('; ')}` : ''}`, data: { ...ctx.ws.summary(d), via: 'built-in converter', warnings: notes } };
+      }
+      const kind = office.officeKind(name, bytes);
       const warnings: string[] = [];
       let pdf: Uint8Array | undefined;
       let via = 'built-in converter';

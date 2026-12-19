@@ -51,7 +51,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Sayfaları resim olarak ya da metin olarak dışa aktarma
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
-  - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
+  - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. E-posta (.eml, Outlook .msg) başlık bilgisi ve gövdesiyle dönüştürülür; ekleri PDF eki olarak gömülür ya da (`attachments: "append"`) PDF ve resim ekleri sayfa olarak eklenir. EPUB kitaplar bölüm sırasıyla, her bölüm yeni sayfada başlayacak şekilde dönüştürülür. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
     - metin, stiller, listeler, tablolar ve resimler
     - **grafikler:** sütun, çubuk (yığılmış, %100), çizgi, alan, pasta, halka, dağılım
     - **üst ve alt bilgi:** Word'de ilk sayfa ve çift sayfalar için ayrı üst bilgi, `PAGE`/`NUMPAGES` alanları; Excel'de `&P`, `&N`, `&A`, `&D` kodları

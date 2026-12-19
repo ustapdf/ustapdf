@@ -773,6 +773,7 @@ export async function htmlToPdf(src: string, fonts: FontProvider, o: { title?: s
     for (const c of n.children) {
       if (c.tag === '#text' || !isBlock(c)) { pending.push(c); continue; }
       flush(n.tag === 'li' ? {} : { align: alignOf(n) });
+      if (/(?:page-)?break-before\s*:\s*(?:always|page)/i.test(c.attrs.style ?? '') && blocks.length) blocks.push({ type: 'pagebreak' });
       const hm = /^h([1-6])$/.exec(c.tag);
       if (hm) { flushInline(c.children, { heading: Number(hm[1]), align: alignOf(c) }); continue; }
       switch (c.tag) {

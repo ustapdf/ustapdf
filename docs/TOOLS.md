@@ -372,7 +372,7 @@ Convert the PDF to an editable format, rebuilding headings, paragraphs, lists an
 
 **Office / HTML to PDF**
 
-Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.
+Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown, text, e-mail (.eml, Outlook .msg) or EPUB to a NEW PDF. E-mails get a header block (from, to, date, subject) and their attachments embedded as PDF attachments (attachments=append adds PDF and image attachments as pages instead). When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -381,6 +381,7 @@ Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or
 | `html` | string |  | Inline HTML instead of a file |
 | `name` | string |  | Source file name incl. extension (needed with base64) |
 | `engine` | `"auto"` \\| `"builtin"` \\| `"libreoffice"` |  | Default auto |
+| `attachments` | `"embed"` \\| `"append"` \\| `"none"` |  | E-mail attachments: embed (default) as PDF attachments; append PDF/image attachments as pages (others are embedded); none |
 
 ### convert_to_pdfa
 

@@ -216,7 +216,7 @@
     "extract_3d_model": "3B modeli çıkar",
     "extract_tables": "Tabloları çıkar",
     "export_document": "PDF'yi Word / Excel / Markdown / HTML'e dönüştür",
-    "convert_to_pdf": "Office / HTML'den PDF",
+    "convert_to_pdf": "Office / e-posta / EPUB'tan PDF",
     "replace_text": "Metni değiştir (yerinde)",
     "compare_visual": "Görsel karşılaştırma",
     "create_certificate": "İmza sertifikası oluştur",

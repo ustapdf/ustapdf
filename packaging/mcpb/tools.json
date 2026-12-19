@@ -289,7 +289,7 @@
   },
   {
     "name": "convert_to_pdf",
-    "description": "Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout..."
+    "description": "Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown, text, e-mail (.eml, Outlook .msg) or EPUB to a NEW PDF. E-mails get a header b..."
   },
   {
     "name": "replace_text",

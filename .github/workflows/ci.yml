@@ -43,7 +43,7 @@ jobs:
         run: docker build -t ustapdf:ci .
       - name: Smoke test (API key, REST, LibreOffice, OCR, veraPDF)
         run: |
-          docker run -d --name u -p 7801:7801 -e USTAPDF_API_KEYS=ci-key ustapdf:ci
+          docker run -d --name ustapdf-ci -p 7801:7801 -e USTAPDF_API_KEYS=ci-key ustapdf:ci
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:7801/health && break; sleep 2; done
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:7801/api/v1/text_to_pdf)" = 401
           H='Authorization: Bearer ci-key'
@@ -54,4 +54,4 @@ jobs:
           curl -sf -H "$H" -F file=@a.pdf -F 'args={"pages":"1","lang":"tur","force":true}' http://127.0.0.1:7801/api/v1/ocr | jq -e '.ok'
           curl -sf -H "$H" -F file=@a.pdf -F 'args={"level":"2b"}' http://127.0.0.1:7801/api/v1/convert_to_pdfa | jq -e '.ok'
       - if: failure()
-        run: docker logs u || true
+        run: docker logs ustapdf-ci || true

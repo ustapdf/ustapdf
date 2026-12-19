@@ -245,6 +245,7 @@
     "overlay_pdf": "PDF bindir (antet / arka plan)",
     "suggest_file_name": "Dosya adı öner",
     "auto_rotate": "Sayfaları otomatik döndür",
-    "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast"
+    "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast",
+    "repair": "Bozuk PDF'i onar"
   }
 }

@@ -11,7 +11,7 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
         ? 'Wrong password for this encrypted PDF'
         : 'This PDF is encrypted: open it with its password');
     }
-    throw new PdfToolError(`Could not parse PDF: ${msg}`, { why: 'the file is damaged, incomplete (still downloading or copying) or not a PDF', next: 'check the file opens in another viewer; if it does, re-save or print it to a new PDF there and open that copy' });
+    throw new PdfToolError(`Could not parse PDF: ${msg}`, { why: 'the file is damaged, incomplete (still downloading or copying) or not a PDF', next: 'try the repair tool (repair with path); or check the file opens in another viewer, re-save or print it to a new PDF there and open that copy' });
   }
 }
 

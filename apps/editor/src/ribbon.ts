@@ -55,7 +55,7 @@ const CATS: Record<Cat, Item[]> = {
   ],
   convert: [
     { tool: 'ocr' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
-    { tool: 'extract_tables' }, { tool: 'compress_as_images' }, { tool: 'adjust_colors' }, { tool: 'optimize' }, { tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' },
+    { tool: 'extract_tables' }, { tool: 'compress_as_images' }, { tool: 'adjust_colors' }, { tool: 'optimize' }, { tool: 'repair' }, { tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' },
     { tool: 'check_accessibility' }, { tool: 'auto_tag' },
   ],
   model3d: [{ mode: 'model3d' }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }],
@@ -72,7 +72,7 @@ const SHORT: Record<string, [string, string]> = {
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
-  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], show_javascript: ['Betikleri göster', 'Show scripts'],
+  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], show_javascript: ['Betikleri göster', 'Show scripts'],
   create_form_field: ['Alan oluştur', 'Add field'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],

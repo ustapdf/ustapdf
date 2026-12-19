@@ -210,4 +210,41 @@ export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, o
     check((await call('adjust_colors', { contrast: 0.3, method: 'vector' }, true)).isError === true, 'contrast with method vector is refused');
     await call('close_document');
   }
+
+  // ---------------------------------------------------------------- #18 repair
+  {
+    const mk = async (objectStreams: boolean) => {
+      const d = await PDFDocument.create();
+      for (let i = 1; i <= 3; i++) d.addPage([300, 300]).drawText(`Onarim sayfa ${i}`, { x: 20, y: 200, size: 16 });
+      return Buffer.from(await d.save({ useObjectStreams: objectStreams }));
+    };
+    const plain = await mk(false);
+    const txt = plain.toString('latin1');
+    const write = (name: string, b: Buffer) => fs.writeFile(path.join(out, name), b);
+    // 1) xref and trailer cut away
+    await write('kesik-xref.pdf', Buffer.from(txt.slice(0, txt.lastIndexOf('xref')), 'latin1'));
+    // 2) page tree damaged
+    await write('agac.pdf', Buffer.from(txt.replace('/Kids [', '/Kidz ['), 'latin1'));
+    // 3) object streams, the cross-reference stream at the end cut off
+    const packed = await mk(true);
+    await write('paket-kesik.pdf', packed.subarray(0, packed.toString('latin1').lastIndexOf('/Type /XRef') - 30));
+    // 4) truncated at 70 %
+    await write('yarim.pdf', plain.subarray(0, Math.floor(plain.length * 0.7)));
+    // 5) not a PDF
+    await write('degil.pdf', Buffer.from('hello world'));
+    for (const [file, pagesWanted] of [['kesik-xref.pdf', 3], ['agac.pdf', 3], ['paket-kesik.pdf', 3]] as const) {
+      const r = await call('repair', { path: file });
+      const t = (await call('get_text')).text;
+      check(ctx.ws.get().pageCount === pagesWanted && /Onarim sayfa 1/.test(t) && /Onarim sayfa 3/.test(t), `${file}: ${ctx.ws.get().pageCount} page(s) with their text — ${r.text.split('\n')[1]}`);
+      await call('close_document');
+    }
+    const half = await call('repair', { path: 'yarim.pdf' });
+    check(!half.isError && ctx.ws.get().pageCount >= 1 && /Cut off|Lost|Rebuilt/.test(half.text), `truncated file: ${ctx.ws.get().pageCount} page(s) rescued; ${half.text.split('\n').slice(1, 3).join(' / ')}`);
+    await call('close_document');
+    check((await call('repair', { path: 'degil.pdf' }, true)).isError === true, 'a non-PDF is refused');
+    const err = await callTool2('open_pdf', { path: 'kesik-xref.pdf' });
+    check(!err.isError || /repair/.test(err.text), 'open_pdf failure points at repair');
+    if (!err.isError) await call('close_document');
+  }
+  async function callTool2(name: string, args: Record<string, unknown>) { const { callTool } = await import('@ustapdf/core'); return callTool(name, args, ctx); }
 }

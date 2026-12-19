@@ -30,6 +30,7 @@ import * as scan from './ops/scan.js';
 import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
 import * as colors from './ops/colors.js';
+import * as repairOps from './ops/repair.js';
 
 /* ================================================================== types */
 
@@ -1038,6 +1039,31 @@ export const tools: ToolDef[] = [
       });
       r.text += `\n${done.length} page(s) changed${raster ? ' — now images: text is no longer selectable (run ocr to restore search)' : '; text and vectors kept'}`;
       return r;
+    },
+  }),
+  tool({
+    name: 'repair', title: 'Repair damaged PDF', category: 'convert',
+    description: 'Rescue a damaged PDF that will not open or shows errors: broken cross-reference table, truncated (half-downloaded) file, missing trailer, lost catalog or page tree. The file is scanned object by object, a new structure is written and the repaired copy is opened as a NEW document; the report says what was rebuilt, cut off or lost. Give path for a file that cannot be opened, or doc for an open one.',
+    input: z.object({ path: z.string().optional().describe('File to repair (when it cannot be opened)'), doc, name: z.string().optional() }),
+    async run(a, ctx) {
+      let src: Uint8Array, srcName: string;
+      if (a.path) { src = await needFiles(ctx).read(a.path); srcName = a.path.split(/[\\/]/).pop()!; }
+      else { const d = ctx.ws.get(a.doc); src = d.bytes; srcName = d.name; }
+      const { bytes, report } = await repairOps.repairPdf(src);
+      // pages the viewer still cannot draw
+      const broken: number[] = [];
+      if (ctx.engine) for (let p = 1; p <= report.pages; p++) await ctx.engine.pageText(bytes, p).catch(() => broken.push(p));
+      const d = await ctx.ws.add(bytes, a.name ?? `${baseName(srcName)} (onarildi).pdf`, { origin: ctx.origin });
+      const lines = [
+        `Repaired → ${describeDoc(ctx, d)}`,
+        `${report.objects} object(s) recovered, ${report.pages} page(s). Rebuilt: ${report.rebuilt.join(', ')}.`,
+        report.truncated.length ? `Cut off (kept as far as the file goes): object(s) ${report.truncated.slice(0, 20).join(', ')}${report.truncated.length > 20 ? ' …' : ''}` : '',
+        report.dropped.length ? `Lost: object(s) ${report.dropped.slice(0, 20).join(', ')}${report.dropped.length > 20 ? ' …' : ''}` : '',
+        broken.length ? `Page(s) still not readable: ${broken.join(', ')}` : '',
+        ...report.notes,
+        'Check the pages with render_page, then save_pdf.',
+      ].filter(Boolean);
+      return { text: lines.join('\n'), data: { ...ctx.ws.summary(d), report: { ...report, unreadablePages: broken } } };
     },
   }),
   tool({

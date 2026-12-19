@@ -1,5 +1,5 @@
 // Exposes a minimal, file-dialog-only API to the editor page.
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('ustapdfDesktop', {
   openFiles: () => ipcRenderer.invoke('ustapdf:open-files'),
@@ -29,5 +29,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   watchJobDone: (jobId, res) => ipcRenderer.invoke('ustapdf:watch-job-done', jobId, res),
   onWatchJob: (fn) => ipcRenderer.on('ustapdf:watch-job', (_e, job) => fn(job)),
   onWatchEvent: (fn) => ipcRenderer.on('ustapdf:watch-event', (_e, ev) => fn(ev)),
+  // File.path was removed in Electron 32: the path of a dropped file comes from webUtils
+  pathForFile: (file) => { try { return webUtils.getPathForFile(file) || undefined; } catch { return undefined; } },
   onOpenFile: (fn) => ipcRenderer.on('ustapdf:open-file', (_e, f) => fn(f)),
 });

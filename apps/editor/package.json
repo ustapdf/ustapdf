@@ -67,6 +67,10 @@
       "executableName": "ustapdf",
       "maintainer": "UstaPDF <ustapdf@gmail.com>"
     },
+    "deb": {
+      "packageName": "ustapdf",
+      "artifactName": "ustapdf_${version}_${arch}.${ext}"
+    },
     "directories": {
       "output": "release",
       "buildResources": "build"

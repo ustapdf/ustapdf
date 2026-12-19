@@ -5,12 +5,13 @@
  *   categories, tools:    tool category and tool titles (English titles come from the registry)
  *   toolDescriptions:     tool descriptions by tool name (shown as tooltips and in tool dialogs)
  *   params:               parameter descriptions, keyed by the registry's English text
+ *   paramNames:           labels for tool form fields, by parameter name ("pages": "Sayfalar")
  * A new file here shows up in the language menu without code changes.
  */
 import en from './locales/en.json';
 
 type Dict = typeof en.ui;
-interface Locale { meta: { name: string; dir?: 'ltr' | 'rtl' }; ui: Partial<Dict>; categories?: Record<string, string>; tools?: Record<string, string>; toolDescriptions?: Record<string, string>; params?: Record<string, string> }
+interface Locale { meta: { name: string; dir?: 'ltr' | 'rtl' }; ui: Partial<Dict>; categories?: Record<string, string>; tools?: Record<string, string>; toolDescriptions?: Record<string, string>; params?: Record<string, string>; paramNames?: Record<string, string> }
 
 const files = import.meta.glob<Locale>('./locales/*.json', { eager: true, import: 'default' });
 export const languages: Record<string, Locale> = Object.fromEntries(Object.entries(files).map(([p, l]) => [p.replace(/^.*\/(.+)\.json$/, '$1'), l]));
@@ -53,4 +54,9 @@ export function toolDescription(name: string, fallback: string) {
 /** A tool parameter's description in the UI language, looked up by its English text. */
 export function paramDescription(english: string | undefined) {
   return english === undefined ? undefined : L.params?.[english] ?? english;
+}
+
+/** The label of a tool form field: the parameter name, translated when the language has it. */
+export function paramLabel(name: string) {
+  return L.paramNames?.[name] ?? name;
 }

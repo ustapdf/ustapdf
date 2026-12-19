@@ -7,9 +7,9 @@
 export interface BuildInfo {
   /** package version, e.g. "0.2.0" */
   version: string;
-  /** short git commit, "dev" when not stamped */
+  /** short hash of the newest commit that changed packages/core or packages/mcp; "dev" when not stamped */
   commit: string;
-  /** ISO time of the build */
+  /** ISO author time of that commit ("" when unknown) */
   time: string;
 }
 
@@ -37,6 +37,7 @@ export function compareBuilds(a: BuildInfo, b: BuildInfo | undefined | null): nu
   if (b.commit === 'dev') return 0;
   const v = semver(a.version, b.version);
   if (v) return v;
+  // the same shared code, or no way to tell which is newer (e.g. a Docker build without git)
   if (a.commit === b.commit || !a.time || !b.time) return 0;
   return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
 }

@@ -5,6 +5,7 @@ import os from 'node:os';
 import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
+import { roadmapTests } from './roadmap.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -713,6 +714,8 @@ async function main() {
   const c4 = await cli(['workflows', 'export']);
   check(c4.code === 0 && JSON.parse(c4.out).workflows.length >= 1, 'cli: workflows export');
   check(/--angle/.test((await cli(['help', 'rotate_pages'])).out) && /batch_process/.test((await cli(['tools'])).out), 'cli: help and tools');
+
+  await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');
   check(untested.length === 0, `all tools exercised${untested.length ? ` (missing: ${untested.join(', ')})` : ''}`);

@@ -1,4 +1,4 @@
-import { PDFDocument, PDFName, PDFPage, degrees } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDocument, PDFName, PDFPage, degrees } from '@cantoo/pdf-lib';
 
 /** pdf-lib cannot embed a page that has no content stream (e.g. a fresh blank page). */
 function ensureContents(doc: PDFDocument, pages: PDFPage[]) {
@@ -255,4 +255,113 @@ export async function reversePages(bytes: Uint8Array): Promise<Uint8Array> {
   const src = await load(bytes);
   const n = src.getPageCount();
   return reorderPages(bytes, Array.from({ length: n }, (_, i) => n - i));
+}
+
+/**
+ * Draw an embedded page into a box of an unrotated sheet, upright as the source page is displayed
+ * (pdf-lib's embedPage ignores /Rotate).
+ */
+function placeUpright(sheet: PDFPage, e: { width: number; height: number }, rotation: number, cell: { x: number; y: number; w: number; h: number }) {
+  const r = ((rotation % 360) + 360) % 360;
+  const vw = r % 180 ? e.height : e.width;
+  const vh = r % 180 ? e.width : e.height;
+  const s = Math.min(cell.w / vw, cell.h / vh);
+  const w = vw * s, h = vh * s;
+  const ox = cell.x + (cell.w - w) / 2, oy = cell.y + (cell.h - h) / 2;
+  const at = r === 90 ? { x: ox, y: oy + h } : r === 180 ? { x: ox + w, y: oy + h } : r === 270 ? { x: ox + w, y: oy } : { x: ox, y: oy };
+  sheet.drawPage(e as any, { ...at, width: e.width * s, height: e.height * s, rotate: degrees(-r) });
+}
+
+/**
+ * Booklet imposition for saddle stitching (#15): two pages per sheet side, ordered so that the
+ * printed sheets, folded and nested, read in order. Pages are padded with blanks to a multiple of
+ * four. sheetsPerSignature splits a long document into several folded sections. binding 'right'
+ * is for right-to-left documents. Output pages alternate front / back of each sheet: print
+ * double-sided, flipping on the short edge.
+ */
+export async function booklet(bytes: Uint8Array, o: { size?: string | [number, number]; binding?: 'left' | 'right'; sheetsPerSignature?: number; margin?: number } = {}): Promise<{ bytes: Uint8Array; sheets: number; blanks: number }> {
+  const src = await load(bytes);
+  const pages = src.getPages();
+  if (!pages.length) throw new PdfToolError('The document has no pages');
+  ensureContents(src, pages);
+  const out = await PDFDocument.create();
+  const embedded = await out.embedPages(pages);
+  // sheet size: two source pages side by side, unless given
+  const f = pageFrame(pages[0]);
+  let [W, H] = o.size ? resolvePageSize(o.size) : [f.width * 2, f.height];
+  if (H > W) [W, H] = [H, W];
+  const margin = o.margin ?? 0;
+  const per = o.sheetsPerSignature ? o.sheetsPerSignature * 4 : Math.ceil(pages.length / 4) * 4;
+  let sheets = 0, blanks = 0;
+  for (let start = 0; start < pages.length; start += per) {
+    const count = Math.min(per, Math.ceil((pages.length - start) / 4) * 4);
+    blanks += Math.max(0, start + count - pages.length);
+    const at = (k: number) => (start + k < pages.length ? start + k : -1);
+    for (let s = 0; s < count / 4; s++) {
+      const sides: [number, number][] = [
+        [at(count - 1 - 2 * s), at(2 * s)], // front: last … first
+        [at(2 * s + 1), at(count - 2 - 2 * s)], // back
+      ];
+      for (let [left, right] of sides) {
+        if (o.binding === 'right') [left, right] = [right, left];
+        const sheet = out.addPage([W, H]);
+        const cw = W / 2 - margin * 1.5;
+        if (left >= 0) placeUpright(sheet, embedded[left], pages[left].getRotation().angle, { x: margin, y: margin, w: cw, h: H - 2 * margin });
+        if (right >= 0) placeUpright(sheet, embedded[right], pages[right].getRotation().angle, { x: W / 2 + margin / 2, y: margin, w: cw, h: H - 2 * margin });
+      }
+      sheets++;
+    }
+  }
+  return { bytes: await save(out), sheets, blanks };
+}
+
+/**
+ * Overlay / underlay (#16): draw pages of another PDF over or under pages of this one, kept as
+ * vector form XObjects. mode 'repeat' puts one page (sourcePage) on every selected page,
+ * 'first' only on page 1, 'pages' matches page by page (page i of the other PDF on page i).
+ */
+export async function overlayPdf(bytes: Uint8Array, other: Uint8Array, o: { pages?: string; mode?: 'repeat' | 'first' | 'pages'; position?: 'over' | 'under'; sourcePage?: number; opacity?: number } = {}): Promise<{ bytes: Uint8Array; pages: number[] }> {
+  const doc = await load(bytes);
+  const ov = await load(other);
+  const ovPages = ov.getPages();
+  if (!ovPages.length) throw new PdfToolError('The overlay document has no pages');
+  ensureContents(ov, ovPages);
+  const targets = doc.getPages();
+  const mode = o.mode ?? 'repeat';
+  const idx = mode === 'first' ? [0] : parsePages(o.pages ?? 'all', targets.length);
+  const sp = (o.sourcePage ?? 1) - 1;
+  if (mode !== 'pages' && (sp < 0 || sp >= ovPages.length)) throw new PdfToolError(`The overlay document has ${ovPages.length} page(s); sourcePage ${sp + 1} does not exist`);
+  const cache = new Map<number, Awaited<ReturnType<PDFDocument['embedPage']>>>();
+  const done: number[] = [];
+  for (const i of idx) {
+    const k = mode === 'pages' ? i : sp;
+    if (k >= ovPages.length) continue;
+    if (!cache.has(k)) cache.set(k, await doc.embedPage(ovPages[k]));
+    const e = cache.get(k)!;
+    const page = targets[i];
+    const fr = pageFrame(page);
+    const r = fr.rotation;
+    const vw = ovPages[k].getRotation().angle % 180 ? e.height : e.width;
+    const vh = ovPages[k].getRotation().angle % 180 ? e.width : e.height;
+    // fit the overlay page into the page as displayed, centred
+    const s = Math.min(fr.width / vw, fr.height / vh);
+    const w = vw * s, h = vh * s;
+    const vx = (fr.width - w) / 2, vyb = (fr.height - h) / 2;
+    // upright on screen: undo the overlay page's own rotation, then follow the target page's
+    const orot = ((ovPages[k].getRotation().angle % 360) + 360) % 360;
+    const corner = orot === 90 ? { x: vx, y: vyb + h } : orot === 180 ? { x: vx + w, y: vyb + h } : orot === 270 ? { x: vx + w, y: vyb } : { x: vx, y: vyb };
+    const u = fr.toUser(corner.x, fr.height - corner.y);
+    page.drawPage(e, { x: u.x, y: u.y, width: e.width * s, height: e.height * s, rotate: degrees(r - orot), opacity: o.opacity });
+    if (o.position === 'under') {
+      const contents = page.node.Contents();
+      if (contents instanceof PDFArray && contents.size() > 1) {
+        const last = contents.get(contents.size() - 1);
+        contents.remove(contents.size() - 1);
+        contents.insert(0, last);
+      }
+    }
+    done.push(i + 1);
+  }
+  if (!done.length) throw new PdfToolError('No page received the overlay', { next: mode === 'pages' ? 'the overlay document has fewer pages than the selection' : 'check pages' });
+  return { bytes: await save(doc), pages: done };
 }

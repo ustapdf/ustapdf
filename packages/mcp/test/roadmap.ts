@@ -1,0 +1,103 @@
+/* Tests for the roadmap tools (#13–#22). Called from run.ts with its call/check helpers. */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { PDFDocument, PDFName, PDFString, PDFHexString, degrees, rgb } from '@cantoo/pdf-lib';
+import type { ToolContext, ToolResult } from '@ustapdf/core';
+
+type Call = (name: string, args?: Record<string, unknown>, expectError?: boolean) => Promise<ToolResult>;
+type Check = (cond: boolean, msg: string) => void;
+
+export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, out: string) {
+  // ---------------------------------------------------------------- #19 show_javascript
+  {
+    const d = await PDFDocument.create();
+    const p = d.addPage([300, 300]);
+    p.drawText('Betikli belge', { x: 20, y: 250, size: 14 });
+    const c = d.context;
+    const js = (src: string) => c.obj({ Type: 'Action', S: 'JavaScript', JS: PDFHexString.fromText(src) });
+    const named = c.obj({ Names: [PDFString.of('baslat'), c.register(js('app.alert("Merhaba");'))] });
+    d.catalog.set(PDFName.of('Names'), c.obj({ JavaScript: c.register(named) }));
+    d.catalog.set(PDFName.of('OpenAction'), c.register(js('this.print();')));
+    p.node.set(PDFName.of('AA'), c.obj({ O: c.register(js('console.println("sayfa");')) }));
+    const link = c.obj({ Type: 'Annot', Subtype: 'Link', Rect: [10, 10, 100, 40], A: c.obj({ S: 'Launch', F: PDFString.of('calc.exe') }) });
+    p.node.set(PDFName.of('Annots'), c.obj([c.register(link)]));
+    await fs.writeFile(path.join(out, 'betikli.pdf'), await d.save());
+    await call('open_pdf', { path: 'betikli.pdf' });
+    const r = await call('show_javascript');
+    const found = (r.data as any)?.scripts ?? [];
+    check(found.length === 4, `show_javascript finds named, open, page and launch actions (${found.length})`);
+    check(/named script 'baslat'/.test(r.text) && /app\.alert\("Merhaba"\)/.test(r.text), 'named script listed with its source');
+    check(/when the document opens/.test(r.text) && /when the page opens/.test(r.text) && /Launch — page 1, Link — when clicked\n\s+calc\.exe/.test(r.text), 'triggers and locations are named');
+    await call('sanitize', { javascript: true });
+    check(/no JavaScript/.test((await call('show_javascript')).text), 'nothing left after sanitize');
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- #13 remove_blank_pages
+  {
+    const d = await PDFDocument.create();
+    d.addPage([300, 400]).drawText('Birinci sayfa', { x: 20, y: 350, size: 14 });
+    d.addPage([300, 400]); // empty
+    const scan = d.addPage([300, 400]); // scanned look: grey paper and a speck of dust
+    scan.drawRectangle({ x: 0, y: 0, width: 300, height: 400, color: rgb(0.93, 0.92, 0.9) });
+    scan.drawCircle({ x: 150, y: 200, size: 0.6, color: rgb(0.3, 0.3, 0.3) });
+    d.addPage([300, 400]).drawRectangle({ x: 40, y: 80, width: 200, height: 150, borderColor: rgb(0, 0, 0), borderWidth: 2 }); // a drawing, no text
+    d.addPage([300, 400]).drawText('Son', { x: 20, y: 350, size: 14 });
+    await fs.writeFile(path.join(out, 'bosluklu.pdf'), await d.save());
+    await call('open_pdf', { path: 'bosluklu.pdf' });
+    const dry = await call('remove_blank_pages', { dryRun: true });
+    check(((dry.data as any)?.blank ?? []).map((b: any) => b.page).join() === '2,3' && ctx.ws.get().pageCount === 5, `dry run lists the empty and the grey scanned page only (${((dry.data as any)?.blank ?? []).map((b: any) => b.page)})`);
+    await call('remove_blank_pages');
+    check(ctx.ws.get().pageCount === 3, 'blank pages removed, drawing kept');
+    check(/No blank pages/.test((await call('remove_blank_pages')).text), 'second run finds none');
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- #15 booklet, #16 overlay_pdf
+  {
+    const d = await PDFDocument.create();
+    for (let i = 1; i <= 6; i++) d.addPage([300, 420]).drawText(`Sayfa ${i}`, { x: 100, y: 200, size: 20 });
+    d.getPage(4).setRotation(degrees(90)); // a rotated page must still come out upright
+    await fs.writeFile(path.join(out, 'kitap.pdf'), await d.save());
+    await call('open_pdf', { path: 'kitap.pdf' });
+    const b = await call('booklet');
+    check(/2 sheet\(s\)/.test(b.text) && /2 blank page/.test(b.text) && ctx.ws.get().pageCount === 4, 'booklet: 6 pages → 2 sheets (4 sides), 2 blanks');
+    const where = async (q: string) => { const h = ((await call('search_text', { query: q })).data as any).hits[0]; return h ? { page: h.page, x: h.rects[0].x } : undefined; };
+    const s1 = await where('Sayfa 1'), s2 = await where('Sayfa 2'), s3 = await where('Sayfa 3'), s6 = await where('Sayfa 6'), s4 = await where('Sayfa 4');
+    const half = (ctx.ws.get().bytes && 300); // sheet is 600 wide: left half < 300
+    check(s1?.page === 1 && s1.x > half && s2?.page === 2 && s2.x < half, 'sheet 1: page 1 on the front right, page 2 on the back left');
+    check(s6?.page === 3 && s6.x < half && s3?.page === 3 && s3.x > half && s4?.page === 4 && s4.x < half, 'sheet 2: 6 | 3 on the front, 4 | 5 on the back');
+    // page 5 is rotated 90°: shown with vertical text in a viewer, and so on its sheet
+    const r5 = ((await call('search_text', { query: 'Sayfa 5' })).data as any).hits[0]?.rects[0];
+    check(!!r5 && r5.height > r5.width * 2, `rotated page 5 keeps its displayed orientation on the sheet (${r5 && `${r5.width}x${r5.height}`})`);
+    await call('close_document'); await call('close_document');
+
+    // letterhead under every page, a stamp over page 2 only through page-by-page
+    const head = await PDFDocument.create();
+    const hp = head.addPage([300, 420]);
+    hp.drawRectangle({ x: 0, y: 380, width: 300, height: 40, color: rgb(0.1, 0.3, 0.7) });
+    hp.drawText('ANTET', { x: 20, y: 392, size: 16, color: rgb(1, 1, 1) });
+    await fs.writeFile(path.join(out, 'antet.pdf'), await head.save());
+    const body = await PDFDocument.create();
+    for (let i = 1; i <= 3; i++) { const p = body.addPage([300, 420]); p.drawRectangle({ x: 0, y: 0, width: 300, height: 420, color: rgb(1, 1, 1), opacity: 0 }); p.drawText(`Metin ${i}`, { x: 20, y: 200, size: 14 }); }
+    body.getPage(2).setRotation(degrees(90));
+    await fs.writeFile(path.join(out, 'govde.pdf'), await body.save());
+    await call('open_pdf', { path: 'govde.pdf' });
+    const ov = await call('overlay_pdf', { source: 'antet.pdf', position: 'under' });
+    check(/Under page\(s\) 1, 2, 3/.test(ov.text), 'letterhead underlaid on all pages');
+    const hit = ((await call('search_text', { query: 'ANTET' })).data as any);
+    check(hit.count === 3, 'letterhead text on every page');
+    // on the rotated page the letterhead must still be at the visual top
+    const h3 = hit.hits.find((h: any) => h.page === 3);
+    check(!!h3 && h3.rects[0].y < 80, `letterhead is at the top of the rotated page too (y=${h3?.rects[0].y})`);
+    // underlay: the page's own drawing comes after (above) the letterhead in the content
+    const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 });
+    const at = (x: number, y: number) => { const i = (y * px.width + x) * 4; return [px.data[i], px.data[i + 1], px.data[i + 2]]; };
+    const blue = at(200, 10);
+    check(blue[2] > 150 && blue[0] < 80, `letterhead colour visible (${blue})`);
+    check(/ANTET/.test((await call('get_text', { pages: '1' })).text), 'underlay keeps text extractable');
+    const bad = await call('overlay_pdf', { source: 'antet.pdf', sourcePage: 3 }, true);
+    check(/1 page/.test(bad.text), 'missing sourcePage is explained');
+    await call('close_document');
+  }
+}

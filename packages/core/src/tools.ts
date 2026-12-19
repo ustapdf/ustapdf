@@ -25,6 +25,8 @@ import * as pdfa from './ops/pdfa.js';
 import * as images from './ops/images.js';
 import * as validation from './ops/validate.js';
 import * as autotag from './ops/autotag.js';
+import * as scripts from './ops/scripts.js';
+import * as scan from './ops/scan.js';
 
 /* ================================================================== types */
 
@@ -517,6 +519,24 @@ export const tools: ToolDef[] = [
     run: (a, ctx) => change(ctx, a.doc, `delete pages ${a.pages}`, (b) => pages.deletePages(b, a.pages)),
   }),
   tool({
+    name: 'remove_blank_pages', title: 'Remove blank pages', category: 'pages', needsEngine: true,
+    description: 'Find and delete blank pages: no text and almost nothing drawn (scans with a grey background or dust count as blank). threshold = share of ink pixels in percent below which a page is blank (default 0.1). dryRun=true only lists them.',
+    input: z.object({ doc, pages: pagesSel(), threshold: z.number().min(0).max(10).optional(), dryRun: z.boolean().optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const { blank, checked } = await scan.findBlankPages(ctx.engine, d.bytes, { pages: a.pages, threshold: a.threshold });
+      const list = blank.map((b) => b.page).join(', ');
+      if (!blank.length) return { text: `No blank pages among ${checked} checked.`, data: { blank: [] } };
+      if (a.dryRun) return { text: `Blank pages (${blank.length} of ${checked}): ${list}\nNothing removed (dryRun). Check them with render_page if unsure.`, data: { blank } };
+      if (blank.length >= d.pageCount) throw new PdfToolError('Every page looks blank; a PDF needs at least one page', { next: 'lower the threshold or delete pages with delete_pages' });
+      const r = await change(ctx, a.doc, `remove ${blank.length} blank page(s)`, (b) => pages.deletePages(b, list.replace(/ /g, '')));
+      r.text += `\nRemoved pages ${list} (numbers before removal).`;
+      r.data = { ...(r.data as object), blank };
+      return r;
+    },
+  }),
+  tool({
     name: 'rotate_pages', title: 'Rotate pages', category: 'pages',
     description: 'Rotate pages by a multiple of 90° clockwise (negative = counter-clockwise). absolute=true sets the rotation instead of adding.',
     input: z.object({ doc, pages: pagesSel(), angle: z.number().int().describe('90, 180, 270, -90'), absolute: z.boolean().optional() }),
@@ -582,6 +602,30 @@ export const tools: ToolDef[] = [
       const src = ctx.ws.get(a.doc);
       const d = await ctx.ws.add(await pages.nUp(src.bytes, a.perSheet, (a.size as any) ?? (a.perSheet === 2 || a.perSheet === 8 ? 'A4-landscape' : 'A4')), a.name ?? `${baseName(src.name)} ${a.perSheet}-up.pdf`, { origin: ctx.origin });
       return { text: `Created ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+
+  tool({
+    name: 'booklet', title: 'Booklet (saddle stitch)', category: 'pages',
+    description: 'Create a NEW document laid out for booklet printing: two pages per sheet side, ordered so the printed sheets folded in the middle and nested read in order (saddle stitch). Pads with blank pages to a multiple of 4. Print double-sided, flipping on the short edge. size = sheet size (default: two pages side by side, e.g. A4 pages → A3 sheet; give "A4" to shrink onto A4). binding=right for right-to-left documents; sheetsPerSignature splits thick documents into several folded sections.',
+    input: z.object({ doc, size: pageSize.optional(), binding: z.enum(['left', 'right']).optional(), sheetsPerSignature: z.number().int().min(1).max(64).optional(), margin: z.number().min(0).max(72).optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const src = ctx.ws.get(a.doc);
+      const r = await pages.booklet(src.bytes, { size: a.size as any, binding: a.binding, sheetsPerSignature: a.sheetsPerSignature, margin: a.margin });
+      const d = await ctx.ws.add(r.bytes, a.name ?? `${baseName(src.name)} kitapcik.pdf`, { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)}\n${r.sheets} sheet(s), printed on both sides${r.blanks ? `; ${r.blanks} blank page(s) added at the end` : ''}. Print double-sided, flip on the short edge, fold and nest.`, data: { ...ctx.ws.summary(d), sheets: r.sheets, blanks: r.blanks } };
+    },
+  }),
+  tool({
+    name: 'overlay_pdf', title: 'Overlay / underlay PDF', category: 'pages',
+    description: 'Put pages of another PDF (open doc or path) over or under pages of this one, e.g. a letterhead or form background. Stays vector. mode: repeat = sourcePage (default 1) on every selected page; first = only on page 1; pages = page by page (its page i on page i). position: over (default) or under. The overlay page is fitted to each page, centred.',
+    input: z.object({ doc, source: z.string().describe('id, name or path of the PDF to overlay'), pages: pagesSel(), mode: z.enum(['repeat', 'first', 'pages']).optional(), position: z.enum(['over', 'under']).optional(), sourcePage: z.number().int().min(1).optional(), opacity: z.number().min(0).max(1).optional() }),
+    async run(a, ctx) {
+      const src = await pdfSource(ctx, a.source);
+      let done: number[] = [];
+      const r = await change(ctx, a.doc, `${a.position === 'under' ? 'underlay' : 'overlay'} ${src.name}`, async (b) => { const x = await pages.overlayPdf(b, src.bytes, a); done = x.pages; return x.bytes; });
+      r.text += `\n${a.position === 'under' ? 'Under' : 'Over'} page(s) ${done.length > 12 ? `${done.slice(0, 12).join(', ')} … (${done.length})` : done.join(', ')}`;
+      return r;
     },
   }),
 
@@ -897,6 +941,24 @@ export const tools: ToolDef[] = [
       const bytes = await document.decrypt(await readInput(ctx, a, 'PDF'), a.password);
       const d = await ctx.ws.add(bytes, a.name ?? (a.path ? `${baseName(ctx.files!.basename(a.path))} (unlocked).pdf` : 'unlocked.pdf'), { origin: ctx.origin });
       return { text: `Unlocked → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+  tool({
+    name: 'show_javascript', title: 'Show JavaScript', category: 'security',
+    description: 'List every script in the document with where and when it runs: named document scripts, open action, document/page/annotation/field actions (keystroke, format, validate, calculate), plus other risky actions (Launch, SubmitForm, ImportData). Read only: nothing is run or changed. Remove them with sanitize.',
+    input: z.object({ doc, maxChars: z.number().int().min(0).max(100000).optional().describe('Longest source shown per script (default 2000; 0 = locations only)') }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const found = await scripts.findScripts(d.bytes);
+      const max = a.maxChars ?? 2000;
+      if (!found.length) return { text: `${d.name}: no JavaScript or other risky actions.`, data: { scripts: [] } };
+      const body = found.map((f, i) => {
+        const src = max === 0 ? '' : f.source.length > max ? `${f.source.slice(0, max)}\n… (${f.source.length - max} more characters)` : f.source;
+        return `${i + 1}. ${f.type} — ${f.location} — ${f.trigger}${src ? `\n${src.split('\n').map((l) => `   ${l}`).join('\n')}` : ''}`;
+      }).join('\n');
+      const js = found.filter((f) => f.type === 'JavaScript').length;
+      return { text: `${d.name}: ${js} script(s)${found.length > js ? `, ${found.length - js} other risky action(s)` : ''}\n${body}\nTo remove them: sanitize (javascript: true).`, data: { scripts: found } };
     },
   }),
   tool({

@@ -41,7 +41,7 @@ const CATS: Record<Cat, Item[]> = {
       },
     },
     { act: 'ext', label: t.extract, icon: 'extract', run: () => run('extract_pages', { pages: sel() }) },
-    { tool: 'merge_documents' }, { tool: 'split_document' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'reverse_pages' }, { tool: 'n_up' },
+    { tool: 'merge_documents' }, { tool: 'split_document' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'reverse_pages' }, { tool: 'n_up' }, { tool: 'booklet' }, { tool: 'overlay_pdf' }, { tool: 'remove_blank_pages' },
   ],
   forms: [
     { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
@@ -49,7 +49,7 @@ const CATS: Record<Cat, Item[]> = {
   ],
   protect: [
     { mode: 'redact' },
-    { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'sanitize' },
+    { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'show_javascript' }, { tool: 'sanitize' },
     { tool: 'sign_pdf' }, { tool: 'list_signing_certificates' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
     ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
@@ -71,7 +71,8 @@ const SHORT: Record<string, [string, string]> = {
   add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'],
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
-  reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'],
+  reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
+  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], show_javascript: ['Betikleri göster', 'Show scripts'],
   create_form_field: ['Alan oluştur', 'Add field'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],

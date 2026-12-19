@@ -687,7 +687,10 @@ async function main() {
     await fs.writeFile(path.join(out, 'kesik.pdf'), whole.subarray(0, Math.floor(whole.length * 0.7)));
     const cut = await call('open_pdf', { path: 'kesik.pdf' });
     const cd = cut.data as any;
-    check(!cut.isError && /damaged or truncated/.test(cut.text) && cut.warnings?.length === 1 && !!cd.next && /Next:/.test(cut.text) && (cd.damaged.pdfjsError !== undefined || cd.damaged.pdfjsPages !== cd.pages), `a truncated file opens with a warning and a next step (${cd.pages} pages, pdf.js: ${cd.damaged?.pdfjsError ?? cd.damaged?.pdfjsPages})`);
+    check(!cut.isError && /damaged or truncated/.test(cut.text) && /repair with path "kesik\.pdf"/.test(cd.next) && cut.warnings?.length === 1 && !!cd.next && /Next:/.test(cut.text) && (cd.damaged.pdfjsError !== undefined || cd.damaged.pdfjsPages !== cd.pages), `a truncated file opens with a warning and a next step (${cd.pages} pages, pdf.js: ${cd.damaged?.pdfjsError ?? cd.damaged?.pdfjsPages})`);
+    const fixed = await call('repair', { path: 'kesik.pdf', name: 'kesik-onarim.pdf' });
+    check(!fixed.isError && ((fixed.data as any)?.pages ?? 0) >= 1, 'the suggested repair step works on the truncated file');
+    await call('close_document', { doc: 'kesik-onarim.pdf' });
     // a missing %%EOF alone loses nothing: both libraries agree, so no warning
     await fs.writeFile(path.join(out, 'eofsuz.pdf'), whole.subarray(0, whole.lastIndexOf('%%EOF')));
     const noeof = await call('open_pdf', { path: 'eofsuz.pdf' });

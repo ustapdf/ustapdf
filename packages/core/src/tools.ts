@@ -214,11 +214,11 @@ function clip(s: string, max: number) {
  * silently missing (a file cut at 70 % opened with 37 of 50 pages), while pdf.js refuses them.
  * A cheap look at the end of the file decides whether to cross-check the page count with pdf.js.
  */
-async function checkDamage(ctx: ToolContext, bytes: Uint8Array, pages: number): Promise<{ warning: string; next: string; problems: string[]; pdfjsPages?: number; pdfjsError?: string } | undefined> {
+async function checkDamage(ctx: ToolContext, bytes: Uint8Array, pages: number, path?: string): Promise<{ warning: string; next: string; problems: string[]; pdfjsPages?: number; pdfjsError?: string } | undefined> {
   const problems = tailProblems(bytes);
   if (!problems.length) return undefined;
   const next = tools.some((t) => t.name === 'repair')
-    ? 'run repair on this file to rebuild it and see what was lost; check the page count against the original before saving over it'
+    ? `run repair${path ? ` with path ${JSON.stringify(path)}` : ' on this document'} to rebuild it and see what was cut off or lost; check the page count before saving over the original`
     : 'get a complete copy of the file (it may still be downloading or copying), or open it in another PDF viewer and re-save or print it to a new PDF, then open that copy; check the page count before saving over the original';
   let pdfjsPages: number | undefined, pdfjsError: string | undefined;
   if (ctx.engine) {
@@ -255,7 +255,7 @@ export const tools: ToolDef[] = [
         if (probe.encrypted) throw new PdfToolError('Could not decrypt this PDF');
       }
       const info = probe.info;
-      const damage = await checkDamage(ctx, bytes, info.pageCount);
+      const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount });
       const sigs = countSignatures(d.bytes);

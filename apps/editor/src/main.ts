@@ -182,10 +182,9 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   if (r.isError) return toast(r.text, true);
   const sigs = (r.data as { signatures?: number } | undefined)?.signatures;
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
-  if (path) {
-    const d = activeDoc();
-    if (d) { d.path = path; d.dirty = false; renderTabs(); }
-  }
+  // opening a file is not a change: only edits make a document "unsaved"
+  const d = activeDoc();
+  if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
 }
 
 async function openDialog() {
@@ -293,7 +292,7 @@ document.addEventListener('dragover', (e) => {
 document.addEventListener('drop', async (e) => {
   if (!e.dataTransfer?.files.length) return;
   e.preventDefault();
-  for (const f of e.dataTransfer.files) await openBytes(await fileBytes(f), f.name, (f as any).path || undefined);
+  for (const f of e.dataTransfer.files) await openBytes(await fileBytes(f), f.name, desktop?.pathForFile?.(f));
 });
 
 window.addEventListener('beforeunload', (e) => {

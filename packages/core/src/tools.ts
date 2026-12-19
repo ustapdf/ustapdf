@@ -257,7 +257,7 @@ export const tools: ToolDef[] = [
       const info = probe.info;
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
-      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount });
+      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
       if (damage) {

@@ -62,7 +62,7 @@ export function startBridge(statusCb: (on: boolean) => void) {
       case 'opened': {
         const requestId = `r${++seq}`;
         pending.set(requestId, e.doc.id);
-        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, data: toBase64(e.doc.bytes) });
+        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, dirty: e.doc.dirty, data: toBase64(e.doc.bytes) });
         break;
       }
       case 'changed': {
@@ -145,7 +145,7 @@ async function handle(m: any) {
         if (toRemote.has(d.id)) continue;
         const requestId = `r${++seq}`;
         pending.set(requestId, d.id);
-        send({ type: 'open', requestId, name: d.name, path: d.path, data: toBase64(d.bytes) });
+        send({ type: 'open', requestId, name: d.name, path: d.path, dirty: d.dirty, data: toBase64(d.bytes) });
       }
       sendView();
       break;

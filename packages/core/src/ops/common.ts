@@ -1,5 +1,5 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
-import { PdfToolError } from '../util.js';
+import { PdfToolError, notePageCount } from '../util.js';
 
 export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
   try {
@@ -17,7 +17,9 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
 
 export async function save(doc: PDFDocument): Promise<Uint8Array> {
   doc.setModificationDate(new Date());
-  return doc.save({ useObjectStreams: true });
+  const out = await doc.save({ useObjectStreams: true });
+  notePageCount(out, doc.getPageCount());
+  return out;
 }
 
 /**

@@ -641,6 +641,83 @@ async function main() {
   const v3 = await call('verify_signatures');
   check(/not valid|broken|changed after/i.test(v3.text), 'editing after signing is detected');
 
+  // ---------------------------------------------------------------- native hashing, truncated files, undo memory
+  {
+    const blob = new Uint8Array(3 * 1024 * 1024 + 17).map((_, i) => (i * 2654435761) >>> 24);
+    const parts = [blob.subarray(0, 1000), blob.subarray(5000)];
+    const oids = [pades.OID.sha1, pades.OID.sha256, pades.OID.sha384, pades.OID.sha512];
+    const native = await Promise.all(oids.map((o) => pades.digestBytes(o, parts)));
+    const nativeStr = oids.map((o) => pades.digest(o, pades.latin1(blob.subarray(0, 4096))));
+    pades.setNativeHashing(false);
+    const forgeHash = await Promise.all(oids.map((o) => pades.digestBytes(o, parts)));
+    const forgeStr = oids.map((o) => pades.digest(o, pades.latin1(blob.subarray(0, 4096))));
+    check(native.every((h, i) => h === forgeHash[i] && h.length >= 20) && nativeStr.every((h, i) => h === forgeStr[i]), 'native hashing gives the same digests as node-forge (SHA-1/256/384/512)');
+    // the same SignedData, byte for byte, from a native digest and from forge over the content
+    const cert = forge.pki.createCertificate();
+    const keys = forge.pki.rsa.generateKeyPair({ bits: 1024 });
+    cert.publicKey = keys.publicKey; cert.serialNumber = '01';
+    cert.validity.notBefore = new Date(Date.now() - 86400e3); cert.validity.notAfter = new Date(Date.now() + 86400e3);
+    cert.setSubject([{ name: 'commonName', value: 'Hash' }]); cert.setIssuer([{ name: 'commonName', value: 'Hash' }]);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    const sdForge = pades.buildSignedData({ key: keys.privateKey, cert, content: pades.latin1(blob.subarray(0, 1000)) + pades.latin1(blob.subarray(5000)), pades: true });
+    pades.setNativeHashing(true);
+    const sdNative = pades.buildSignedData({ key: keys.privateKey, cert, contentDigest: await pades.digestBytes(pades.OID.sha256, parts), pades: true });
+    check(sdForge.der === sdNative.der, 'signature output is identical with native hashing');
+    // signed with node-forge hashing, verified with native hashing, and the other way round
+    await call('open_pdf', { path: 'duzenle-once.pdf', name: 'hash-forge.pdf' });
+    pades.setNativeHashing(false);
+    await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234' });
+    pades.setNativeHashing(true);
+    check(/1 intact/.test((await call('verify_signatures')).text), 'a forge-hashed signature verifies with native hashing');
+    await call('open_pdf', { path: 'duzenle-once.pdf', name: 'hash-native.pdf' });
+    await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234' });
+    pades.setNativeHashing(false);
+    const vfn = await call('verify_signatures');
+    pades.setNativeHashing(true);
+    check(/1 intact/.test(vfn.text), 'a natively hashed signature verifies with node-forge hashing');
+    await call('close_document', { doc: 'hash-forge.pdf' });
+    await call('close_document', { doc: 'hash-native.pdf' });
+
+    // a file cut at 70 %: pdf-lib opens it with pages missing, so open_pdf must warn (#bench)
+    await call('text_to_pdf', { name: 'uzun.pdf', text: Array.from({ length: 50 }, (_, i) => `# Sayfa ${i + 1}\n\n${'Uzun belge metni. '.repeat(80)}`).join('\n\n<<<pagebreak>>>\n') });
+    await call('save_pdf', { path: 'uzun.pdf' });
+    const whole = await fs.readFile(path.join(out, 'uzun.pdf'));
+    const intact = await call('open_pdf', { path: 'uzun.pdf', name: 'uzun-tam.pdf' });
+    check(!intact.warnings && !(intact.data as any).damaged, 'an intact file opens without a damage warning');
+    await fs.writeFile(path.join(out, 'kesik.pdf'), whole.subarray(0, Math.floor(whole.length * 0.7)));
+    const cut = await call('open_pdf', { path: 'kesik.pdf' });
+    const cd = cut.data as any;
+    check(!cut.isError && /damaged or truncated/.test(cut.text) && /repair with path "kesik\.pdf"/.test(cd.next) && cut.warnings?.length === 1 && !!cd.next && /Next:/.test(cut.text) && (cd.damaged.pdfjsError !== undefined || cd.damaged.pdfjsPages !== cd.pages), `a truncated file opens with a warning and a next step (${cd.pages} pages, pdf.js: ${cd.damaged?.pdfjsError ?? cd.damaged?.pdfjsPages})`);
+    const fixed = await call('repair', { path: 'kesik.pdf', name: 'kesik-onarim.pdf' });
+    check(!fixed.isError && ((fixed.data as any)?.pages ?? 0) >= 1, 'the suggested repair step works on the truncated file');
+    await call('close_document', { doc: 'kesik-onarim.pdf' });
+    // a missing %%EOF alone loses nothing: both libraries agree, so no warning
+    await fs.writeFile(path.join(out, 'eofsuz.pdf'), whole.subarray(0, whole.lastIndexOf('%%EOF')));
+    const noeof = await call('open_pdf', { path: 'eofsuz.pdf' });
+    check(!noeof.warnings && (noeof.data as any).pages === 50, 'a file without %%EOF but with all pages opens without a warning');
+    for (const n of ['kesik.pdf', 'eofsuz.pdf', 'uzun-tam.pdf']) await call('close_document', { doc: n });
+
+    // undo history is capped by bytes: oldest steps go first, and the result says so
+    await call('select_document', { doc: 'uzun.pdf' });
+    const doc = ctx.ws.get();
+    const savedCap = ctx.ws.maxHistoryBytes;
+    ctx.ws.maxHistoryBytes = Math.floor(doc.bytes.byteLength * 2.5);
+    let trimmedMsg = '';
+    for (let i = 0; i < 5; i++) {
+      const r = await call('rotate_pages', { pages: '1', angle: 90 });
+      if (/oldest step/.test(r.text)) trimmedMsg = r.text;
+    }
+    const held = doc.history.reduce((n, h) => n + h.bytes.byteLength, 0);
+    check(doc.history.length >= 1 && doc.history.length < 5 && held <= ctx.ws.maxHistoryBytes, `undo history capped by size (${doc.history.length} steps, ${held} bytes)`);
+    check(/Undo history of "uzun\.pdf" is over its/.test(trimmedMsg), 'the result says when undo steps were dropped for size');
+    ctx.ws.maxHistoryBytes = 1;
+    await call('rotate_pages', { pages: '1', angle: 90 });
+    check(doc.history.length === 1, 'the most recent undo step is always kept');
+    ctx.ws.maxHistoryBytes = savedCap;
+    await call('close_document', { doc: 'uzun.pdf' });
+    await call('select_document', { doc: 'duzenle.pdf' });
+  }
+
   // ---------------------------------------------------------------- PDF/A & accessibility
   await call('create_pdf', { name: 'arsiv.pdf' });
   await call('add_text', { text: 'Helvetica text', x: 72, y: 72 });

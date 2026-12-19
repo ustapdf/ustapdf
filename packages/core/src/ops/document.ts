@@ -38,7 +38,25 @@ function safe<T>(fn: () => T): T | undefined {
 }
 
 export async function getInfo(bytes: Uint8Array): Promise<DocInfo> {
-  const doc = await load(bytes);
+  return infoOf(await load(bytes), bytes);
+}
+
+/**
+ * One parse for open_pdf: whether the file is encrypted and, when it is not, its info.
+ * (It used to be parsed separately for isEncrypted, the page count and getInfo.)
+ */
+export async function inspect(bytes: Uint8Array): Promise<{ encrypted: true } | { encrypted: false; info: DocInfo }> {
+  let doc: PDFDocument;
+  try {
+    doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  } catch {
+    return { encrypted: false, info: await getInfo(bytes) }; // load() turns the failure into a clear error
+  }
+  if (doc.isEncrypted) return { encrypted: true };
+  return { encrypted: false, info: infoOf(doc, bytes) };
+}
+
+function infoOf(doc: PDFDocument, bytes: Uint8Array): DocInfo {
   const header = new TextDecoder().decode(bytes.subarray(0, 16));
   let fieldCount = 0;
   try { fieldCount = doc.getForm().getFields().length; } catch { /* none */ }

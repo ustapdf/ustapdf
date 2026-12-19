@@ -1,5 +1,5 @@
 import { PDFDocument } from '@cantoo/pdf-lib';
-import { PdfToolError } from './util.js';
+import { PdfToolError, knownPageCount } from './util.js';
 
 export interface HistoryEntry { label: string; at: number; bytes: Uint8Array; pageCount: number }
 
@@ -17,6 +17,8 @@ export interface DocEntry {
   future: HistoryEntry[];
   createdAt: number;
   updatedAt: number;
+  /** undo steps the last change dropped to stay under Workspace.maxHistoryBytes */
+  trimmedForSize?: number;
 }
 
 export type WorkspaceEvent =
@@ -29,12 +31,20 @@ export type WorkspaceEvent =
 export interface DocSummary { id: string; name: string; path?: string; pages: number; version: number; unsaved: boolean; active: boolean; canUndo: boolean; canRedo: boolean; sizeKB: number }
 
 async function countPages(bytes: Uint8Array): Promise<number> {
+  // bytes written by ops/common save() carry their page count: no second full parse
+  const known = knownPageCount(bytes);
+  if (known !== undefined) return known;
   try {
     const d = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
     return d.getPageCount();
   } catch {
     return 0;
   }
+}
+
+function defaultUndoBytes(): number {
+  const mb = Number((globalThis as any).process?.env?.USTAPDF_UNDO_MB);
+  return (Number.isFinite(mb) && mb > 0 ? mb : 512) * 1024 * 1024;
 }
 
 /**
@@ -47,6 +57,12 @@ export class Workspace {
   private seq = 0;
   activeId?: string;
   maxHistory = 40;
+  /**
+   * Undo memory limit per document, in bytes (default 512 MB, or USTAPDF_UNDO_MB). Every undo step
+   * is a full copy of the file, so on large files the oldest steps are dropped first; the most
+   * recent step is always kept.
+   */
+  maxHistoryBytes = defaultUndoBytes();
   private listeners = new Set<(e: WorkspaceEvent) => void>();
 
   on(fn: (e: WorkspaceEvent) => void): () => void {
@@ -82,12 +98,13 @@ export class Workspace {
     }
   }
 
-  async add(bytes: Uint8Array, name: string, o: { path?: string; activate?: boolean; dirty?: boolean; id?: string; origin?: string } = {}): Promise<DocEntry> {
+  /** `pageCount`: when the caller already parsed the file, so it is not parsed again. */
+  async add(bytes: Uint8Array, name: string, o: { path?: string; activate?: boolean; dirty?: boolean; id?: string; origin?: string; pageCount?: number } = {}): Promise<DocEntry> {
     const id = o.id ?? `d${++this.seq}`;
     const now = Date.now();
     const entry: DocEntry = {
       id, name: this.uniqueName(name.endsWith('.pdf') || name.endsWith('.PDF') ? name : `${name}.pdf`), path: o.path, bytes,
-      pageCount: await countPages(bytes), version: 1, dirty: o.dirty ?? !o.path, history: [], future: [], createdAt: now, updatedAt: now,
+      pageCount: o.pageCount ?? await countPages(bytes), version: 1, dirty: o.dirty ?? !o.path, history: [], future: [], createdAt: now, updatedAt: now,
     };
     this.docs.set(id, entry);
     if (o.activate !== false || !this.activeId) this.activeId = id;
@@ -131,6 +148,7 @@ export class Workspace {
   async commit(d: DocEntry, next: Uint8Array, label: string, origin?: string): Promise<DocEntry> {
     d.history.push({ label, at: Date.now(), bytes: d.bytes, pageCount: d.pageCount });
     if (d.history.length > this.maxHistory) d.history.shift();
+    d.trimmedForSize = this.trimHistory(d);
     d.future = [];
     d.bytes = next;
     d.pageCount = await countPages(next);
@@ -139,6 +157,26 @@ export class Workspace {
     d.updatedAt = Date.now();
     this.emit({ type: 'changed', doc: d, label, origin });
     return d;
+  }
+
+  /** Bytes held by a document's undo and redo steps. */
+  historyBytes(d: DocEntry): number {
+    let n = 0;
+    for (const h of d.history) n += h.bytes.byteLength;
+    for (const f of d.future) n += f.bytes.byteLength;
+    return n;
+  }
+
+  /** Drop the oldest undo steps while they hold more than maxHistoryBytes (keeps at least one). */
+  private trimHistory(d: DocEntry): number {
+    let total = 0;
+    for (const h of d.history) total += h.bytes.byteLength;
+    let dropped = 0;
+    while (d.history.length > 1 && total > this.maxHistoryBytes) {
+      total -= d.history.shift()!.bytes.byteLength;
+      dropped++;
+    }
+    return dropped;
   }
 
   undo(ref?: string, steps = 1, origin?: string): { doc: DocEntry; undone: string[] } {

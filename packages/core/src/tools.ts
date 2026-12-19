@@ -3,7 +3,7 @@ import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
-import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, parsePages, toBase64 } from './util.js';
+import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, parsePages, tailProblems, toBase64 } from './util.js';
 import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Workflow, type WorkflowStore } from './workflows.js';
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
@@ -209,6 +209,31 @@ function clip(s: string, max: number) {
   return s.length > max ? `${s.slice(0, max)}\n… [truncated ${s.length - max} characters — request fewer pages or raise maxChars]` : s;
 }
 
+/**
+ * Truncated or broken files: pdf-lib reads them front to back and may open them with pages
+ * silently missing (a file cut at 70 % opened with 37 of 50 pages), while pdf.js refuses them.
+ * A cheap look at the end of the file decides whether to cross-check the page count with pdf.js.
+ */
+async function checkDamage(ctx: ToolContext, bytes: Uint8Array, pages: number, path?: string): Promise<{ warning: string; next: string; problems: string[]; pdfjsPages?: number; pdfjsError?: string } | undefined> {
+  const problems = tailProblems(bytes);
+  if (!problems.length) return undefined;
+  const next = tools.some((t) => t.name === 'repair')
+    ? `run repair${path ? ` with path ${JSON.stringify(path)}` : ' on this document'} to rebuild it and see what was cut off or lost; check the page count before saving over the original`
+    : 'get a complete copy of the file (it may still be downloading or copying), or open it in another PDF viewer and re-save or print it to a new PDF, then open that copy; check the page count before saving over the original';
+  let pdfjsPages: number | undefined, pdfjsError: string | undefined;
+  if (ctx.engine) {
+    try { pdfjsPages = await ctx.engine.pageCount(bytes); } catch (e: any) { pdfjsError = String(e?.message ?? e); }
+    if (pdfjsPages === pages) return undefined; // both libraries agree: the damage did not lose pages (wrong startxref, missing %%EOF)
+  }
+  const what = problems.join('; ');
+  const warning = pdfjsError !== undefined
+    ? `This PDF looks damaged or truncated (${what}). It opened with ${pages} page${pages === 1 ? '' : 's'}, but the reader engine cannot read it at all (${pdfjsError}): pages may be missing, and text, search, render_page and redact will fail. Saving it would keep only these ${pages} pages.`
+    : pdfjsPages !== undefined
+      ? `This PDF looks damaged or truncated (${what}). It opened with ${pages} page${pages === 1 ? '' : 's'}, but the reader engine finds ${pdfjsPages}: pages may be missing or misread. Saving it could lose pages.`
+      : `This PDF looks damaged or truncated (${what}). It opened with ${pages} page${pages === 1 ? '' : 's'}, but pages may be missing; saving it could lose them.`;
+  return { warning, next, problems, pdfjsPages, pdfjsError };
+}
+
 /* ================================================================== tools */
 
 export const tools: ToolDef[] = [
@@ -221,14 +246,26 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       let bytes = await readInput(ctx, a, 'PDF');
       if (!isPdf(bytes)) throw new PdfToolError('That file is not a PDF');
-      if (await document.isEncrypted(bytes)) {
+      // one pdf-lib parse gives the encryption flag, the page count and the info
+      let probe = await document.inspect(bytes);
+      if (probe.encrypted) {
         if (!a.password) throw new PdfToolError('This PDF is password protected: call open_pdf again with password');
         bytes = await document.decrypt(bytes, a.password);
+        probe = await document.inspect(bytes);
+        if (probe.encrypted) throw new PdfToolError('Could not decrypt this PDF');
       }
+      const info = probe.info;
+      const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
-      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin });
-      const info = await document.getInfo(d.bytes);
-      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${countSignatures(d.bytes) ? `\nDigitally signed (${countSignatures(d.bytes)} signature${countSignatures(d.bytes) === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: countSignatures(d.bytes) } };
+      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount });
+      const sigs = countSignatures(d.bytes);
+      const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
+      if (damage) {
+        r.text += `\n⚠ ${damage.warning}\nNext: ${damage.next}`;
+        r.warnings = [damage.warning];
+        r.data = { ...(r.data as object), damaged: { problems: damage.problems, pdfjsPages: damage.pdfjsPages, pdfjsError: damage.pdfjsError }, next: damage.next };
+      }
+      return r;
     },
   }),
   tool({
@@ -2088,6 +2125,16 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
         r.text = `${r.text}\n${warning}`;
         r.warnings = [...(r.warnings ?? []), warning];
         r.signaturesInvalidated = (r.signaturesInvalidated ?? 0) + n;
+      }
+      // undo memory limit: say so when this call pushed old undo steps out
+      for (const d of ctx.ws.list()) {
+        const b = before.get(d.id);
+        if (!b || b.version === d.version || !d.trimmedForSize) continue;
+        const mb = Math.round(ctx.ws.maxHistoryBytes / 1048576);
+        const warning = `Undo history of "${d.name}" is over its ${mb} MB memory limit, so the ${d.trimmedForSize} oldest step${d.trimmedForSize === 1 ? ' was' : 's were'} dropped; ${d.history.length} undo step${d.history.length === 1 ? '' : 's'} remain. Set USTAPDF_UNDO_MB to keep more.`;
+        d.trimmedForSize = 0;
+        r.text = `${r.text}\n${warning}`;
+        r.warnings = [...(r.warnings ?? []), warning];
       }
     }
     return r;

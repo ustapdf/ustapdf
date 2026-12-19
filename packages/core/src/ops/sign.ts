@@ -235,15 +235,15 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
     out = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   }
 
-  const s = latin1(out);
+  // search the bytes: a latin1 string of a 100 MB file alone took ~3 s
   const ph = `<${'0'.repeat(reserve * 2)}>`;
-  const cStart = s.lastIndexOf(ph);
+  const cStart = lastIndexOfBytes(out, ph, out.length - ph.length);
   if (cStart < 0) throw new PdfToolError('Internal error: signature placeholder not found');
   const cEnd = cStart + ph.length;
-  const a1 = s.lastIndexOf('[ 0 /USTAPDF_BR_PLACEHOLDER_0', cStart), a2 = s.lastIndexOf('[0 /USTAPDF_BR_PLACEHOLDER_0', cStart);
+  const a1 = lastIndexOfBytes(out, '[ 0 /USTAPDF_BR_PLACEHOLDER_0', cStart), a2 = lastIndexOfBytes(out, '[0 /USTAPDF_BR_PLACEHOLDER_0', cStart);
   const brStart = Math.max(a1, a2);
   if (brStart < 0) throw new PdfToolError('Internal error: byte range placeholder not found');
-  const brEnd = s.indexOf(']', brStart) + 1;
+  const brEnd = out.indexOf(0x5d, brStart) + 1;
   const range = [0, cStart, cEnd, out.length - cEnd];
   const brText = `[${range.join(' ')}]`;
   if (brText.length > brEnd - brStart) throw new PdfToolError('Internal error: byte range does not fit');
@@ -251,7 +251,19 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
   return { out, cStart, cEnd, reserve, fieldName, incremental };
 }
 
-const signedBytes = (p: Placed) => latin1(p.out.subarray(0, p.cStart)) + latin1(p.out.subarray(p.cEnd));
+/** Last position at or before `from` where the ASCII string `needle` occurs in `hay`, or -1. */
+function lastIndexOfBytes(hay: Uint8Array, needle: string, from = hay.length - needle.length): number {
+  const n = fromLatin1(needle);
+  for (let i = hay.lastIndexOf(n[0], Math.min(from, hay.length - n.length)); i >= 0; i = i > 0 ? hay.lastIndexOf(n[0], i - 1) : -1) {
+    let k = 1;
+    while (k < n.length && hay[i + k] === n[k]) k++;
+    if (k === n.length) return i;
+  }
+  return -1;
+}
+
+/** The signed byte ranges (everything but the /Contents hole), hashed natively without joining them. */
+const signedParts = (p: Placed) => [p.out.subarray(0, p.cStart), p.out.subarray(p.cEnd)];
 
 function fill(p: Placed, derStr: string) {
   const hex = forge.util.bytesToHex(derStr);
@@ -291,7 +303,7 @@ export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOpt
       return appearance(doc, fonts, w, h, lines, o.image);
     },
   });
-  const sdOpts = { cert, chain, content: signedBytes(placed), pades, signingTime: now };
+  const sdOpts = { cert, chain, contentDigest: await cms.digestBytes(cms.OID.sha256, signedParts(placed)), pades, signingTime: now };
   const built = o.external ? await cms.buildSignedDataExternal(sdOpts, (d, oid) => o.external!.signHash(d, oid)) : cms.buildSignedData({ ...sdOpts, key: key as forge.pki.rsa.PrivateKey });
   let derStr = built.der;
   let timestamp: { time: string; tsa?: string } | undefined;
@@ -310,7 +322,7 @@ export async function timestampPdf(bytes: Uint8Array, o: { tsa: TsaOptions; http
   const placed = await placeSignature(bytes, { Type: 'DocTimeStamp', Filter: 'Adobe.PPKLite', SubFilter: 'ETSI.RFC3161', Prop_Build: { App: { Name: 'UstaPDF' } } }, {
     reserve: Math.max(4096, o.reserve ?? 20000), fieldName: o.fieldName, defaultName: 'DocTimeStamp',
   });
-  const hash = cms.digest(cms.OID.sha256, signedBytes(placed));
+  const hash = await cms.digestBytes(cms.OID.sha256, signedParts(placed));
   const token = await cms.requestTimestamp(hash, { http: o.http, ...o.tsa });
   const info = cms.checkTimestamp(token, { hash });
   fill(placed, token);
@@ -580,8 +592,8 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
     if (!(br instanceof PDFArray) || !(contents instanceof PDFHexString || contents instanceof PDFString)) { problems.push('malformed signature dictionary'); reports.push(rep); continue; }
     const range = br.asArray().map((n) => (n as PDFNumber).asNumber());
     if (range.length % 2 || range.some((n) => !Number.isFinite(n) || n < 0) || range[range.length - 2] + range[range.length - 1] > bytes.length) { problems.push('invalid byte range'); reports.push(rep); continue; }
-    let signed = '';
-    for (let i = 0; i < range.length; i += 2) signed += latin1(bytes.subarray(range[i], range[i] + range[i + 1]));
+    const parts: Uint8Array[] = [];
+    for (let i = 0; i < range.length; i += 2) parts.push(bytes.subarray(range[i], range[i] + range[i + 1]));
     const end = range[range.length - 2] + range[range.length - 1];
     sigEndByField.set(f.getName(), end);
     rep.coversWholeDocument = end === bytes.length;
@@ -596,7 +608,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
     try {
       const der = stripDer(raw);
       if (kind === 'timestamp') {
-        const ts = cms.checkTimestamp(der, { content: signed });
+        const ts = cms.checkTimestamp(der, await (async () => { const mi = cms.timestampImprintOid(der); return cms.DIGESTS[mi] ? { hash: await cms.digestBytes(mi, parts) } : { hash: '' }; })());
         rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
         rep.signedAt = ts.time.toISOString();
         rep.signer = ts.tsa;
@@ -616,7 +628,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
       const sd = cms.parseSignedData(der);
       const si = sd.signers[0];
       if (!si) { problems.push('no signer information'); reports.push(rep); continue; }
-      const r = cms.verifySignerInfo(si, sd.certs, signed);
+      const r = cms.verifySignerInfo(si, sd.certs, cms.DIGESTS[si.digestOid] ? { digest: await cms.digestBytes(si.digestOid, parts) } : '');
       problems.push(...r.problems);
       if (!r.cert) { reports.push(rep); continue; }
       const cert = r.cert;

@@ -177,13 +177,21 @@ function scrubStructure(doc: Awaited<ReturnType<typeof load>>, pages: Set<string
   visit(root.get(PDFName.of('K')), 0);
 }
 
-async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions>, o: { metadata?: boolean } = {}): Promise<Uint8Array> {
+async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions & { adjust?: (px: Uint8ClampedArray) => void }>, o: { metadata?: boolean } = {}): Promise<Uint8Array> {
   const doc = await load(bytes);
   const ctx = doc.context;
   const done = new Set<string>();
   for (const [i, ro] of pages) {
-    const r = await engine.renderPage(bytes, i + 1, { annotations: true, ...ro });
-    const img = r.mimeType === 'image/jpeg' ? await doc.embedJpg(r.data) : await doc.embedPng(r.data);
+    let img;
+    if (ro.adjust && engine.renderPixels && engine.encodePixels) {
+      // pixel changes (colour adjustments) between rendering and encoding
+      const px = await engine.renderPixels(bytes, i + 1, { dpi: ro.dpi, annotations: true, maxPixels: 6000 });
+      ro.adjust(px.data);
+      img = await doc.embedJpg(await engine.encodePixels(px, 'image/jpeg'));
+    } else {
+      const r = await engine.renderPage(bytes, i + 1, { annotations: true, ...ro });
+      img = r.mimeType === 'image/jpeg' ? await doc.embedJpg(r.data) : await doc.embedPng(r.data);
+    }
     const page = doc.getPage(i);
     const f = pageFrame(page);
     const W = +f.width.toFixed(3), H = +f.height.toFixed(3);
@@ -416,4 +424,28 @@ export async function compareText(engine: Engine | undefined, a: Uint8Array, b: 
     else { added++; changes.push({ op: '+', text: x.text, page: `B:${lb[ib]?.p}` }); ib++; }
   }
   return { added, removed, unchanged, changes: changes.slice(0, 400) };
+}
+
+export interface ColorAdjust { grayscale?: boolean; invert?: boolean; brightness?: number; contrast?: number }
+
+/** Change every pixel: grayscale, brightness (-1…1), contrast (-1…1), invert, in that order. */
+export function adjustPixels(d: Uint8ClampedArray, a: ColorAdjust) {
+  const b = (a.brightness ?? 0) * 255;
+  const c = a.contrast ?? 0;
+  const f = c >= 0 ? 1 / Math.max(0.01, 1 - c) : 1 + c; // contrast factor around mid grey
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i], g = d[i + 1], bl = d[i + 2];
+    if (a.grayscale) r = g = bl = 0.299 * r + 0.587 * g + 0.114 * bl;
+    if (b || c) { r = (r - 128) * f + 128 + b; g = (g - 128) * f + 128 + b; bl = (bl - 128) * f + 128 + b; }
+    if (a.invert) { r = 255 - r; g = 255 - g; bl = 255 - bl; }
+    d[i] = r; d[i + 1] = g; d[i + 2] = bl;
+  }
+}
+
+/** Colour changes by re-drawing pages as images (text becomes part of the picture). */
+export async function adjustColorsRaster(engine: Engine | undefined, bytes: Uint8Array, pages: string | undefined, a: ColorAdjust, dpi = 150): Promise<{ bytes: Uint8Array; pages: number[] }> {
+  const e = needEngine(engine);
+  const idx = parsePages(pages ?? 'all', await e.pageCount(bytes));
+  const map = new Map(idx.map((i) => [i, { dpi, adjust: (d: Uint8ClampedArray) => adjustPixels(d, a) }]));
+  return { bytes: await replaceWithRaster(bytes, e, map), pages: idx.map((i) => i + 1) };
 }

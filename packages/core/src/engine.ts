@@ -58,7 +58,9 @@ export interface Engine {
   /** Render to raw RGBA pixels (for comparisons and colour sampling) */
   renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number }): Promise<PagePixels>;
   /** Encode raw RGBA pixels as PNG/JPEG */
-  encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg'): Promise<Uint8Array>;
+  encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg' | 'image/webp'): Promise<Uint8Array>;
+  /** Decode an image file the host understands (WEBP, GIF, AVIF…) to RGBA pixels */
+  decodeImage?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
   /** fonts=true also resolves real font names (bold/italic detection), at the cost of parsing the page */
   pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean }): Promise<PageText>;
   /** Relative advance width of a string (any unit); used to locate characters inside a text run */
@@ -69,7 +71,9 @@ export interface Engine {
 
 export interface CanvasHost {
   create(width: number, height: number): { canvas: any; context: any };
-  encode(canvas: any, mime: 'image/png' | 'image/jpeg', quality?: number): Promise<Uint8Array>;
+  encode(canvas: any, mime: 'image/png' | 'image/jpeg' | 'image/webp', quality?: number): Promise<Uint8Array>;
+  /** decode an image file to RGBA (optional: WEBP, GIF, AVIF in images_to_pdf) */
+  decode?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
 }
 
 export interface PdfjsEngineOptions {
@@ -223,6 +227,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       context.putImageData(img, 0, 0);
       return host.encode(canvas, mime, 0.88);
     },
+    ...(host.decode ? { decodeImage: (b: Uint8Array) => host.decode!(b) } : {}),
 
     async pageText(bytes, n, po = {}) {
       const page = await getPage(bytes, n);

@@ -1,6 +1,8 @@
 import { PDFDocument, PDFFont, PDFPage } from '@cantoo/pdf-lib';
 import { FontProvider, resolveFont, wrapText } from '../fonts.js';
-import { detectImage, parseColor, PdfToolError, resolvePageSize } from '../util.js';
+import { parseColor, PdfToolError, resolvePageSize } from '../util.js';
+import type { Engine } from '../engine.js';
+import * as codec from './imagecodec.js';
 import { save } from './common.js';
 
 export async function createBlank(pages = 1, size: string | [number, number] = 'A4'): Promise<Uint8Array> {
@@ -13,25 +15,38 @@ export async function createBlank(pages = 1, size: string | [number, number] = '
 }
 
 /** One image per page. size "fit" makes each page exactly the image size (at `dpi`). */
-export async function imagesToPdf(images: Uint8Array[], o: { size?: string | [number, number] | 'fit'; margin?: number; dpi?: number } = {}): Promise<Uint8Array> {
+export async function imagesToPdf(images: Uint8Array[], o: { size?: string | [number, number] | 'fit'; margin?: number; dpi?: number } = {}, decodeImage?: Engine['decodeImage']): Promise<Uint8Array> {
   if (!images.length) throw new PdfToolError('No images given');
   const doc = await PDFDocument.create();
-  for (const bytes of images) {
-    const img = detectImage(bytes) === 'png' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-    const scale = 72 / (o.dpi ?? 96);
-    const iw = img.width * scale, ih = img.height * scale;
-    if (!o.size || o.size === 'fit') {
-      const p = doc.addPage([iw, ih]);
-      p.drawImage(img, { x: 0, y: 0, width: iw, height: ih });
-      continue;
-    }
+  const place = (width: number, height: number, dpiX?: number, dpiY?: number) => {
+    // the file's own resolution wins over the default (scans: 300 dpi → real paper size)
+    const iw = (width * 72) / (o.dpi ?? dpiX ?? 96), ih = (height * 72) / (o.dpi ?? dpiY ?? dpiX ?? 96);
+    if (!o.size || o.size === 'fit') return { page: doc.addPage([iw, ih]), box: { x: 0, y: 0, width: iw, height: ih } };
     let [W, H] = resolvePageSize(o.size as any);
     if ((iw > ih) !== (W > H)) [W, H] = [H, W]; // auto orientation
     const m = o.margin ?? 24;
-    const s = Math.min((W - 2 * m) / iw, (H - 2 * m) / ih, 1 / scale);
+    const s = Math.min((W - 2 * m) / iw, (H - 2 * m) / ih, (o.dpi ?? dpiX ?? 96) / 72);
     const w = iw * s, h = ih * s;
-    const p = doc.addPage([W, H]);
-    p.drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+    return { page: doc.addPage([W, H]), box: { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h } };
+  };
+  for (const [i, bytes] of images.entries()) {
+    const kind = codec.sniffImage(bytes);
+    if (kind === 'png' || kind === 'jpeg') {
+      const img = kind === 'png' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+      const { page, box } = place(img.width, img.height);
+      page.drawImage(img, box);
+      continue;
+    }
+    let decoded: codec.DecodedImage[];
+    if (kind === 'tiff') decoded = codec.decodeTiff(bytes);
+    else if (kind === 'bmp') decoded = [codec.decodeBmp(bytes)];
+    else if (kind && decodeImage) {
+      try { decoded = [codec.fromRgba(await decodeImage(bytes))]; } catch (e: any) { throw new PdfToolError(`Image ${i + 1} (${kind}) could not be read: ${e?.message ?? e}`); }
+    } else throw new PdfToolError(`Image ${i + 1} is not a supported image (${kind ?? 'unknown format'})`, { next: 'use PNG, JPEG, TIFF, BMP, WEBP or GIF' });
+    for (const d of decoded) {
+      const { page, box } = place(d.width, d.height, d.dpiX, d.dpiY);
+      codec.drawDecoded(doc, page, d, box);
+    }
   }
   doc.setProducer('UstaPDF');
   return save(doc);

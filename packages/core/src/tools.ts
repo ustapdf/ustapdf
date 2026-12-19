@@ -25,6 +25,12 @@ import * as pdfa from './ops/pdfa.js';
 import * as images from './ops/images.js';
 import * as validation from './ops/validate.js';
 import * as autotag from './ops/autotag.js';
+import * as scripts from './ops/scripts.js';
+import * as scan from './ops/scan.js';
+import * as codec from './ops/imagecodec.js';
+import * as naming from './ops/naming.js';
+import * as colors from './ops/colors.js';
+import * as repairOps from './ops/repair.js';
 
 /* ================================================================== types */
 
@@ -246,13 +252,14 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'images_to_pdf', title: 'Images to PDF', category: 'convert', needsFiles: true,
-    description: 'Build a PDF from PNG/JPEG images, one per page (e.g. scans or photos).',
+    description: 'Build a PDF from images, one per page (scans, photos): PNG, JPEG, TIFF (every page; fax/CCITT and JPEG TIFFs are kept as they are, no quality loss), BMP, WEBP, GIF (first frame). "fit" uses the file\'s own resolution when it has one, so a 300 dpi scan becomes its real paper size.',
     input: z.object({ paths: z.array(z.string()).min(1), size: z.union([z.literal('fit'), pageSize]).optional().describe('"fit" = page matches image (default), or a paper size'), margin: z.number().optional(), name: z.string().optional() }),
     async run(a, ctx) {
       const f = needFiles(ctx);
       const imgs = await Promise.all(a.paths.map((p) => f.read(p)));
-      const d = await ctx.ws.add(await convert.imagesToPdf(imgs, { size: a.size as any, margin: a.margin }), a.name ?? 'images.pdf', { origin: ctx.origin });
-      return { text: `Created ${describeDoc(ctx, d)} from ${imgs.length} image(s)`, data: ctx.ws.summary(d) };
+      const decode = ctx.engine?.decodeImage?.bind(ctx.engine);
+      const d = await ctx.ws.add(await convert.imagesToPdf(imgs, { size: a.size as any, margin: a.margin }, decode), a.name ?? 'images.pdf', { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)} from ${imgs.length} image file(s)`, data: ctx.ws.summary(d) };
     },
   }),
   tool({
@@ -326,6 +333,22 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const d = ctx.ws.rename(a.doc, a.name);
       return { text: `Renamed → ${describeDoc(ctx, d)}` };
+    },
+  }),
+  tool({
+    name: 'suggest_file_name', title: 'Suggest file name', category: 'document',
+    description: 'Suggest a file name from the document itself: document type and date found on page 1 (invoice, lease agreement, bank statement… in Turkish or English), the metadata title or the largest heading, e.g. "2026-12-19 Kira Sözleşmesi.pdf". Turkish letters are kept unless ascii=true. apply=true renames the open document to the first suggestion (save_pdf then uses it).',
+    input: z.object({ doc, lang: z.enum(['tr', 'en']).optional().describe('Language of the type names (default tr)'), ascii: z.boolean().optional(), apply: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const list = await naming.suggestFileName(ctx.engine, d.bytes, { lang: a.lang, ascii: a.ascii });
+      if (!list.length) return { text: `No name found in ${d.name}: no document type, date, title or heading on page 1 (scanned? run ocr first).`, data: { suggestions: [] } };
+      const lines = list.map((s, i) => `${i + 1}. ${s.name} — from ${s.source}`).join('\n');
+      if (a.apply) {
+        const r = ctx.ws.rename(d.id, list[0].name);
+        return { text: `Renamed → ${describeDoc(ctx, r)}\n${lines}`, data: { suggestions: list, applied: list[0].name } };
+      }
+      return { text: `Suggested names for ${d.name}:\n${lines}\nUse apply=true or rename_document to take one.`, data: { suggestions: list } };
     },
   }),
   tool({
@@ -517,6 +540,50 @@ export const tools: ToolDef[] = [
     run: (a, ctx) => change(ctx, a.doc, `delete pages ${a.pages}`, (b) => pages.deletePages(b, a.pages)),
   }),
   tool({
+    name: 'remove_blank_pages', title: 'Remove blank pages', category: 'pages', needsEngine: true,
+    description: 'Find and delete blank pages: no text and almost nothing drawn (scans with a grey background or dust count as blank). threshold = share of ink pixels in percent below which a page is blank (default 0.1). dryRun=true only lists them.',
+    input: z.object({ doc, pages: pagesSel(), threshold: z.number().min(0).max(10).optional(), dryRun: z.boolean().optional() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const { blank, checked } = await scan.findBlankPages(ctx.engine, d.bytes, { pages: a.pages, threshold: a.threshold });
+      const list = blank.map((b) => b.page).join(', ');
+      if (!blank.length) return { text: `No blank pages among ${checked} checked.`, data: { blank: [] } };
+      if (a.dryRun) return { text: `Blank pages (${blank.length} of ${checked}): ${list}\nNothing removed (dryRun). Check them with render_page if unsure.`, data: { blank } };
+      if (blank.length >= d.pageCount) throw new PdfToolError('Every page looks blank; a PDF needs at least one page', { next: 'lower the threshold or delete pages with delete_pages' });
+      const r = await change(ctx, a.doc, `remove ${blank.length} blank page(s)`, (b) => pages.deletePages(b, list.replace(/ /g, '')));
+      r.text += `\nRemoved pages ${list} (numbers before removal).`;
+      r.data = { ...(r.data as object), blank };
+      return r;
+    },
+  }),
+  tool({
+    name: 'auto_rotate', title: 'Auto-rotate pages', category: 'pages', needsEngine: true,
+    description: 'Turn sideways or upside-down scanned pages upright. The direction of the text lines narrows each page to two candidates and OCR decides (readable words only come out upright). Pages it is not sure about are left alone and listed. Slow on long documents (OCR, about 2–5 s per page); skipText=true skips pages that already have a real text layer. dryRun=true only reports.',
+    input: z.object({ doc, pages: pagesSel(), lang: z.string().optional().describe('OCR languages, default "tur+eng"'), skipText: z.boolean().optional(), dryRun: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const found = await scan.detectOrientation(ctx.engine, d.bytes, { pages: a.pages, lang: a.lang, onlyWithoutText: a.skipText });
+      const turn = found.filter((f) => f.sure && f.rotate);
+      const unsure = found.filter((f) => !f.sure);
+      const report = [
+        turn.length ? `Needs turning: ${turn.map((f) => `p${f.page} ${f.rotate}°`).join(', ')}` : 'All checked pages are upright.',
+        unsure.length ? `Not sure (left as is, check with render_page): ${unsure.map((f) => `p${f.page}`).join(', ')}` : '',
+      ].filter(Boolean).join('\n');
+      if (!turn.length || a.dryRun) return { text: `${report}${a.dryRun && turn.length ? '\nNothing changed (dryRun).' : ''}`, data: { pages: found } };
+      const r = await change(ctx, a.doc, `auto-rotate ${turn.length} page(s)`, async (b) => {
+        for (const ang of [90, 180, 270]) {
+          const sel = turn.filter((f) => f.rotate === ang).map((f) => f.page).join(',');
+          if (sel) b = await pages.rotatePages(b, sel, ang);
+        }
+        return b;
+      });
+      r.text += `\n${report}`;
+      r.data = { ...(r.data as object), pages: found };
+      return r;
+    },
+  }),
+  tool({
     name: 'rotate_pages', title: 'Rotate pages', category: 'pages',
     description: 'Rotate pages by a multiple of 90° clockwise (negative = counter-clockwise). absolute=true sets the rotation instead of adding.',
     input: z.object({ doc, pages: pagesSel(), angle: z.number().int().describe('90, 180, 270, -90'), absolute: z.boolean().optional() }),
@@ -582,6 +649,30 @@ export const tools: ToolDef[] = [
       const src = ctx.ws.get(a.doc);
       const d = await ctx.ws.add(await pages.nUp(src.bytes, a.perSheet, (a.size as any) ?? (a.perSheet === 2 || a.perSheet === 8 ? 'A4-landscape' : 'A4')), a.name ?? `${baseName(src.name)} ${a.perSheet}-up.pdf`, { origin: ctx.origin });
       return { text: `Created ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+    },
+  }),
+
+  tool({
+    name: 'booklet', title: 'Booklet (saddle stitch)', category: 'pages',
+    description: 'Create a NEW document laid out for booklet printing: two pages per sheet side, ordered so the printed sheets folded in the middle and nested read in order (saddle stitch). Pads with blank pages to a multiple of 4. Print double-sided, flipping on the short edge. size = sheet size (default: two pages side by side, e.g. A4 pages → A3 sheet; give "A4" to shrink onto A4). binding=right for right-to-left documents; sheetsPerSignature splits thick documents into several folded sections.',
+    input: z.object({ doc, size: pageSize.optional(), binding: z.enum(['left', 'right']).optional(), sheetsPerSignature: z.number().int().min(1).max(64).optional(), margin: z.number().min(0).max(72).optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const src = ctx.ws.get(a.doc);
+      const r = await pages.booklet(src.bytes, { size: a.size as any, binding: a.binding, sheetsPerSignature: a.sheetsPerSignature, margin: a.margin });
+      const d = await ctx.ws.add(r.bytes, a.name ?? `${baseName(src.name)} kitapcik.pdf`, { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)}\n${r.sheets} sheet(s), printed on both sides${r.blanks ? `; ${r.blanks} blank page(s) added at the end` : ''}. Print double-sided, flip on the short edge, fold and nest.`, data: { ...ctx.ws.summary(d), sheets: r.sheets, blanks: r.blanks } };
+    },
+  }),
+  tool({
+    name: 'overlay_pdf', title: 'Overlay / underlay PDF', category: 'pages',
+    description: 'Put pages of another PDF (open doc or path) over or under pages of this one, e.g. a letterhead or form background. Stays vector. mode: repeat = sourcePage (default 1) on every selected page; first = only on page 1; pages = page by page (its page i on page i). position: over (default) or under. The overlay page is fitted to each page, centred.',
+    input: z.object({ doc, source: z.string().describe('id, name or path of the PDF to overlay'), pages: pagesSel(), mode: z.enum(['repeat', 'first', 'pages']).optional(), position: z.enum(['over', 'under']).optional(), sourcePage: z.number().int().min(1).optional(), opacity: z.number().min(0).max(1).optional() }),
+    async run(a, ctx) {
+      const src = await pdfSource(ctx, a.source);
+      let done: number[] = [];
+      const r = await change(ctx, a.doc, `${a.position === 'under' ? 'underlay' : 'overlay'} ${src.name}`, async (b) => { const x = await pages.overlayPdf(b, src.bytes, a); done = x.pages; return x.bytes; });
+      r.text += `\n${a.position === 'under' ? 'Under' : 'Over'} page(s) ${done.length > 12 ? `${done.slice(0, 12).join(', ')} … (${done.length})` : done.join(', ')}`;
+      return r;
     },
   }),
 
@@ -900,6 +991,24 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'show_javascript', title: 'Show JavaScript', category: 'security',
+    description: 'List every script in the document with where and when it runs: named document scripts, open action, document/page/annotation/field actions (keystroke, format, validate, calculate), plus other risky actions (Launch, SubmitForm, ImportData). Read only: nothing is run or changed. Remove them with sanitize.',
+    input: z.object({ doc, maxChars: z.number().int().min(0).max(100000).optional().describe('Longest source shown per script (default 2000; 0 = locations only)') }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const found = await scripts.findScripts(d.bytes);
+      const max = a.maxChars ?? 2000;
+      if (!found.length) return { text: `${d.name}: no JavaScript or other risky actions.`, data: { scripts: [] } };
+      const body = found.map((f, i) => {
+        const src = max === 0 ? '' : f.source.length > max ? `${f.source.slice(0, max)}\n… (${f.source.length - max} more characters)` : f.source;
+        return `${i + 1}. ${f.type} — ${f.location} — ${f.trigger}${src ? `\n${src.split('\n').map((l) => `   ${l}`).join('\n')}` : ''}`;
+      }).join('\n');
+      const js = found.filter((f) => f.type === 'JavaScript').length;
+      return { text: `${d.name}: ${js} script(s)${found.length > js ? `, ${found.length - js} other risky action(s)` : ''}\n${body}\nTo remove them: sanitize (javascript: true).`, data: { scripts: found } };
+    },
+  }),
+  tool({
     name: 'sanitize', title: 'Sanitize', category: 'security',
     description: 'Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links.',
     input: z.object({ doc, metadata: z.boolean().optional(), javascript: z.boolean().optional(), attachments: z.boolean().optional(), comments: z.boolean().optional(), links: z.boolean().optional() }),
@@ -913,6 +1022,83 @@ export const tools: ToolDef[] = [
   }),
 
   /* -------------------------------------------------------------- optimise / convert */
+  tool({
+    name: 'adjust_colors', title: 'Grayscale / invert / brightness / contrast', category: 'convert', needsEngine: true,
+    description: 'Change how pages look: grayscale (e.g. for black-and-white printing), invert (dark pages, negatives), brightness and contrast (-1…1, e.g. 0.2). method "vector" (default when possible) keeps text selectable and vectors sharp by blending a full-page layer over the page (comments and form fields are not changed; flatten first to include them); method "raster" redraws the pages as images with the change applied to every pixel (needed for contrast; text becomes part of the picture, run ocr afterwards to search it).',
+    input: z.object({ doc, pages: pagesSel(), grayscale: z.boolean().optional(), invert: z.boolean().optional(), brightness: z.number().min(-1).max(1).optional(), contrast: z.number().min(-1).max(1).optional(), method: z.enum(['auto', 'vector', 'raster']).optional(), dpi: z.number().min(72).max(400).optional() }),
+    async run(a, ctx) {
+      const adj = { grayscale: a.grayscale, invert: a.invert, brightness: a.brightness, contrast: a.contrast };
+      if (!a.grayscale && !a.invert && !a.brightness && !a.contrast) throw new PdfToolError('Nothing to change', { next: 'set grayscale, invert, brightness or contrast' });
+      const raster = a.method === 'raster' || ((a.method ?? 'auto') === 'auto' && !!a.contrast);
+      const what = [a.grayscale && 'grayscale', a.invert && 'invert', a.brightness && `brightness ${a.brightness}`, a.contrast && `contrast ${a.contrast}`].filter(Boolean).join(', ');
+      let done: number[] = [];
+      const r = await change(ctx, a.doc, `${what}${raster ? ' (as images)' : ''}`, async (b) => {
+        const x = raster ? await eng.adjustColorsRaster(ctx.engine, b, a.pages, adj, a.dpi ?? 150) : await colors.adjustColorsVector(b, a.pages, adj);
+        done = x.pages;
+        return x.bytes;
+      });
+      r.text += `\n${done.length} page(s) changed${raster ? ' — now images: text is no longer selectable (run ocr to restore search)' : '; text and vectors kept'}`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'split_scanned_photos', title: 'Split scanned photos', category: 'convert', needsEngine: true,
+    description: 'Several photos scanned together on one page (on the plain scanner background): find each one, cut it out and straighten it (tilts up to 20°). output "pdf" (default) creates a NEW document with one photo per page; "images" writes JPEG files. minSize = smallest photo as a share of the page (default 0.02); tolerance = how different from the background a pixel must be (default 28; raise it for noisy scans, lower it for pale photos).',
+    input: z.object({ doc, pages: pagesSel(), output: z.enum(['pdf', 'images']).optional(), dpi: z.number().min(72).max(600).optional(), minSize: z.number().min(0.001).max(0.9).optional(), tolerance: z.number().min(5).max(120).optional(), outputDir: z.string().optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      if (!e.encodePixels) throw new PdfToolError('This host cannot encode images');
+      const dpi = a.dpi ?? 200;
+      const photos = await scan.findPhotos(e, d.bytes, { pages: a.pages, dpi, minSize: a.minSize, tolerance: a.tolerance });
+      if (!photos.length) return { text: 'No separate photos found (is the background plain? try a lower tolerance or minSize).', data: { photos: [] } };
+      const list = photos.map((p) => `p${p.page} #${p.index}: ${p.width}×${p.height} px, straightened ${p.angle > 0 ? '+' : ''}${p.angle}°`).join('\n');
+      const meta = photos.map(({ pixels: _p, ...rest }) => rest);
+      if (a.output === 'images') {
+        const f = needFiles(ctx);
+        const files: string[] = [];
+        for (const p of photos) {
+          const name = `${baseName(d.name)}-foto-p${p.page}-${p.index}.jpg`;
+          files.push(await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, await e.encodePixels(p.pixels, 'image/jpeg')));
+        }
+        return { text: `${photos.length} photo(s):\n${list}\nWrote:\n${files.join('\n')}`, data: { photos: meta, files } };
+      }
+      const { PDFDocument } = await import('@cantoo/pdf-lib');
+      const out = await PDFDocument.create();
+      for (const p of photos) {
+        const img = await out.embedJpg(await e.encodePixels(p.pixels, 'image/jpeg'));
+        const w = (p.width * 72) / dpi, h = (p.height * 72) / dpi;
+        out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+      }
+      const nd = await ctx.ws.add(await out.save(), a.name ?? `${baseName(d.name)} fotograflar.pdf`, { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, nd)} — ${photos.length} photo(s):\n${list}`, data: { ...ctx.ws.summary(nd), photos: meta } };
+    },
+  }),
+  tool({
+    name: 'repair', title: 'Repair damaged PDF', category: 'convert',
+    description: 'Rescue a damaged PDF that will not open or shows errors: broken cross-reference table, truncated (half-downloaded) file, missing trailer, lost catalog or page tree. The file is scanned object by object, a new structure is written and the repaired copy is opened as a NEW document; the report says what was rebuilt, cut off or lost. Give path for a file that cannot be opened, or doc for an open one.',
+    input: z.object({ path: z.string().optional().describe('File to repair (when it cannot be opened)'), doc, name: z.string().optional() }),
+    async run(a, ctx) {
+      let src: Uint8Array, srcName: string;
+      if (a.path) { src = await needFiles(ctx).read(a.path); srcName = a.path.split(/[\\/]/).pop()!; }
+      else { const d = ctx.ws.get(a.doc); src = d.bytes; srcName = d.name; }
+      const { bytes, report } = await repairOps.repairPdf(src);
+      // pages the viewer still cannot draw
+      const broken: number[] = [];
+      if (ctx.engine) for (let p = 1; p <= report.pages; p++) await ctx.engine.pageText(bytes, p).catch(() => broken.push(p));
+      const d = await ctx.ws.add(bytes, a.name ?? `${baseName(srcName)} (onarildi).pdf`, { origin: ctx.origin });
+      const lines = [
+        `Repaired → ${describeDoc(ctx, d)}`,
+        `${report.objects} object(s) recovered, ${report.pages} page(s). Rebuilt: ${report.rebuilt.join(', ')}.`,
+        report.truncated.length ? `Cut off (kept as far as the file goes): object(s) ${report.truncated.slice(0, 20).join(', ')}${report.truncated.length > 20 ? ' …' : ''}` : '',
+        report.dropped.length ? `Lost: object(s) ${report.dropped.slice(0, 20).join(', ')}${report.dropped.length > 20 ? ' …' : ''}` : '',
+        broken.length ? `Page(s) still not readable: ${broken.join(', ')}` : '',
+        ...report.notes,
+        'Check the pages with render_page, then save_pdf.',
+      ].filter(Boolean);
+      return { text: lines.join('\n'), data: { ...ctx.ws.summary(d), report: { ...report, unreadablePages: broken } } };
+    },
+  }),
   tool({
     name: 'optimize', title: 'Optimize (lossless)', category: 'convert',
     description: 'Shrink the file without quality loss: compressed object streams and removal of unused objects.',
@@ -952,20 +1138,37 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true,
-    description: 'Save pages as PNG or JPEG files (thumbnails, slides, social posts).',
-    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg']).optional(), outputDir: z.string().optional().describe('Default: working folder') }),
+    description: 'Save pages as image files (thumbnails, slides, social posts, archiving): PNG, JPEG, WEBP or TIFF. TIFF writes ONE multi-page file unless multipage=false.',
+    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg', 'webp', 'tiff']).optional(), multipage: z.boolean().optional().describe('TIFF only: all pages in one file (default true)'), outputDir: z.string().optional().describe('Default: working folder') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const e = needEngine(ctx);
       const f = needFiles(ctx);
       const { parsePages } = await import('./util.js');
+      const fmt = a.format ?? 'png';
+      const dpi = a.dpi ?? 150;
+      const dir = (name: string) => (a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name);
+      const ext = { png: 'png', jpeg: 'jpg', webp: 'webp', tiff: 'tif' }[fmt];
       const out: string[] = [];
-      for (const i of parsePages(a.pages, d.pageCount)) {
-        const r = await e.renderPage(d.bytes, i + 1, { dpi: a.dpi ?? 150, format: a.format ?? 'png', maxPixels: 12000 });
-        const name = `${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${a.format === 'jpeg' ? 'jpg' : 'png'}`;
-        out.push(await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, r.data));
+      const idx = parsePages(a.pages, d.pageCount);
+      if (fmt === 'png' || fmt === 'jpeg') {
+        for (const i of idx) {
+          const r = await e.renderPage(d.bytes, i + 1, { dpi, format: fmt, maxPixels: 12000 });
+          out.push(await f.write(dir(`${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${ext}`), r.data));
+        }
+      } else {
+        if (!e.renderPixels || !e.encodePixels) throw new PdfToolError('This host cannot write WEBP/TIFF images');
+        const tiffPages: { width: number; height: number; data: Uint8ClampedArray; dpi: number }[] = [];
+        for (const i of idx) {
+          const px = await e.renderPixels(d.bytes, i + 1, { dpi, maxPixels: 12000 });
+          const name = dir(`${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${ext}`);
+          if (fmt === 'webp') out.push(await f.write(name, await e.encodePixels(px, 'image/webp')));
+          else if (a.multipage === false) out.push(await f.write(name, codec.encodeTiff([{ ...px, dpi: dpi * (px.width / (px.pageWidth * dpi / 72)) }])));
+          else tiffPages.push({ ...px, dpi: dpi * (px.width / (px.pageWidth * dpi / 72)) });
+        }
+        if (tiffPages.length) out.push(await f.write(dir(`${baseName(d.name)}.tif`), codec.encodeTiff(tiffPages)));
       }
-      return { text: `Wrote ${out.length} image(s):\n${out.join('\n')}`, data: { files: out } };
+      return { text: `Wrote ${out.length} image file(s):\n${out.join('\n')}`, data: { files: out } };
     },
   }),
   tool({

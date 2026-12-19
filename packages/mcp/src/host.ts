@@ -165,8 +165,18 @@ export async function nodeEngine(): Promise<Engine> {
       return { canvas, context: canvas.getContext('2d') };
     },
     async encode(canvas, mime, quality) {
-      const buf = mime === 'image/jpeg' ? await canvas.encode('jpeg', Math.round((quality ?? 0.85) * 100)) : await canvas.encode('png');
+      const q = Math.round((quality ?? 0.85) * 100);
+      const buf = mime === 'image/jpeg' ? await canvas.encode('jpeg', q) : mime === 'image/webp' ? await canvas.encode('webp', q) : await canvas.encode('png');
       return new Uint8Array(buf);
+    },
+    async decode(bytes) {
+      const img = new canvasMod.Image();
+      img.src = Buffer.from(bytes);
+      if (!img.width) throw new Error('This image format cannot be read here');
+      const canvas = canvasMod.createCanvas(img.width, img.height);
+      const c = canvas.getContext('2d');
+      c.drawImage(img, 0, 0);
+      return c.getImageData(0, 0, img.width, img.height);
     },
   }, {
     standardFontDataUrl: slash(path.join(dir, 'standard_fonts')),

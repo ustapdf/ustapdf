@@ -1,0 +1,230 @@
+/*
+ * Page analysis on rendered pixels: blank pages (#13), page orientation (#14) and photos scanned
+ * together on one page (#20).
+ */
+import type { Engine, PagePixels } from '../engine.js';
+import { PdfToolError, parsePages } from '../util.js';
+
+function needEngine(engine?: Engine): Engine & { renderPixels: NonNullable<Engine['renderPixels']> } {
+  if (!engine?.renderPixels) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
+  return engine as any;
+}
+
+const lum = (d: Uint8ClampedArray, i: number) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+
+/** Background luminance: the most common brightness (scans are rarely pure white). */
+function background(px: PagePixels): number {
+  const hist = new Uint32Array(256);
+  const d = px.data;
+  for (let i = 0; i < d.length; i += 4) hist[Math.round(lum(d, i))]++;
+  let best = 255;
+  for (let v = 0; v < 256; v++) if (hist[v] > hist[best]) best = v;
+  return best;
+}
+
+/** Share of pixels that differ clearly from the background, ignoring a thin border (scanner edges). */
+export function inkRatio(px: PagePixels, tolerance = 48): number {
+  const { width: w, height: h, data: d } = px;
+  const bg = background(px);
+  const mx = Math.floor(w * 0.03), my = Math.floor(h * 0.03);
+  let ink = 0, total = 0;
+  for (let y = my; y < h - my; y++) {
+    for (let x = mx; x < w - mx; x++) {
+      const i = (y * w + x) * 4;
+      total++;
+      if (Math.abs(lum(d, i) - bg) > tolerance) ink++;
+    }
+  }
+  return total ? ink / total : 0;
+}
+
+export interface BlankPage { page: number; ink: number; text: boolean }
+
+/**
+ * Pages with no text and (almost) nothing drawn. `threshold` is the share of "ink" pixels, in
+ * percent, below which a page counts as blank (default 0.1%: scanner dust passes, a short line
+ * of handwriting does not).
+ */
+export async function findBlankPages(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; threshold?: number } = {}): Promise<{ blank: BlankPage[]; checked: number }> {
+  const e = needEngine(engine);
+  const count = await e.pageCount(bytes);
+  const idx = parsePages(o.pages ?? 'all', count);
+  const limit = (o.threshold ?? 0.1) / 100;
+  const blank: BlankPage[] = [];
+  for (const i of idx) {
+    const pt = await e.pageText(bytes, i + 1);
+    const hasText = /\S/.test(pt.text);
+    if (hasText) continue;
+    const px = await e.renderPixels(bytes, i + 1, { dpi: 36, annotations: true, maxPixels: 600 });
+    const ink = inkRatio(px);
+    if (ink <= limit) blank.push({ page: i + 1, ink: Math.round(ink * 1e5) / 1e3, text: false });
+  }
+  return { blank, checked: idx.length };
+}
+
+/* --------------------------------------------------------------------- #14 page orientation */
+
+/** Rotate RGBA pixels clockwise by k quarter turns. */
+export function rotatePixels(px: { width: number; height: number; data: Uint8ClampedArray }, k: number): { width: number; height: number; data: Uint8ClampedArray } {
+  k = ((k % 4) + 4) % 4;
+  if (!k) return px;
+  const { width: w, height: h, data: d } = px;
+  const W = k % 2 ? h : w, H = k % 2 ? w : h;
+  const out = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const [X, Y] = k === 1 ? [h - 1 - y, x] : k === 2 ? [w - 1 - x, h - 1 - y] : [y, w - 1 - x];
+      const s = (y * w + x) * 4, t = (Y * W + X) * 4;
+      out[t] = d[s]; out[t + 1] = d[s + 1]; out[t + 2] = d[s + 2]; out[t + 3] = d[s + 3];
+    }
+  }
+  return { width: W, height: H, data: out };
+}
+
+/**
+ * Are the text lines horizontal? Text lines make the row profile of dark pixels alternate (lines /
+ * gaps) far more than the column profile. >1: horizontal, <1: vertical.
+ */
+export function lineDirection(px: PagePixels): number {
+  const { width: w, height: h, data: d } = px;
+  const bg = background(px);
+  const rows = new Float64Array(h), cols = new Float64Array(w);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (bg - lum(d, (y * w + x) * 4) > 60) { rows[y]++; cols[x]++; }
+  const variance = (a: Float64Array, n: number) => {
+    // differences between neighbours: high for alternating lines and gaps, low for smooth margins
+    let s = 0; for (let i = 1; i < a.length; i++) s += (a[i] - a[i - 1]) ** 2;
+    return s / Math.max(1, a.length) / Math.max(1, n * n);
+  };
+  const vr = variance(rows, w), vc = variance(cols, h);
+  return vc ? vr / vc : vr ? Infinity : 1;
+}
+
+export interface Orientation { page: number; rotate: 0 | 90 | 180 | 270; sure: boolean; scores: Record<number, number> }
+
+/**
+ * Find how far each page must be turned (clockwise) to stand upright: the line direction narrows
+ * it to two candidates, OCR decides between them (recognisable words only come out upright).
+ */
+export async function detectOrientation(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; lang?: string; onlyWithoutText?: boolean } = {}): Promise<Orientation[]> {
+  const e = needEngine(engine);
+  if (!e.ocr || !e.encodePixels) throw new PdfToolError('Finding the page direction needs OCR, which is not available here', { next: 'use the UstaPDF MCP server or the desktop editor' });
+  const count = await e.pageCount(bytes);
+  const out: Orientation[] = [];
+  for (const i of parsePages(o.pages ?? 'all', count)) {
+    if (o.onlyWithoutText) {
+      const pt = await e.pageText(bytes, i + 1);
+      if (pt.text.replace(/\s/g, '').length > 40) continue;
+    }
+    const px = await e.renderPixels(bytes, i + 1, { dpi: 150, maxPixels: 2000, annotations: false });
+    if (inkRatio(px) < 0.002) { out.push({ page: i + 1, rotate: 0, sure: true, scores: {} }); continue; } // blank
+    const dir = lineDirection(await e.renderPixels(bytes, i + 1, { dpi: 40, maxPixels: 600, annotations: false }));
+    const order: number[] = dir >= 1 ? [0, 2, 1, 3] : [1, 3, 0, 2];
+    const scores: Record<number, number> = {};
+    const score = async (k: number) => {
+      const png = await e.encodePixels!(rotatePixels(px, k), 'image/png');
+      const words = await e.ocr!(png, o.lang ?? 'tur+eng');
+      // words that look like words, weighted by confidence
+      return words.filter((w) => w.confidence >= 55 && /\p{L}{2,}/u.test(w.text)).reduce((s, w) => s + w.confidence / 100, 0);
+    };
+    for (const k of order.slice(0, 2)) scores[k * 90] = Math.round((await score(k)) * 10) / 10;
+    // nothing readable along this axis: the line direction was wrong, try the other two
+    if (Math.max(...Object.values(scores)) < 3) for (const k of order.slice(2)) scores[k * 90] = Math.round((await score(k)) * 10) / 10;
+    const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+    const [best, second] = ranked;
+    const sure = best[1] >= 3 && best[1] >= (second?.[1] ?? 0) * 1.6 + 1;
+    out.push({ page: i + 1, rotate: (sure ? Number(best[0]) : 0) as Orientation['rotate'], sure, scores });
+  }
+  return out;
+}
+
+/* --------------------------------------------------------------------- #20 photos on one scan */
+
+export interface FoundPhoto { page: number; index: number; angle: number; width: number; height: number; pixels: { width: number; height: number; data: Uint8ClampedArray } }
+
+/**
+ * Find photos scanned together on one page (rectangles on the plain scanner background), and cut
+ * each one out straightened. Works on a low-resolution mask: pixels clearly unlike the background,
+ * closed with a small dilation, then connected areas; the tilt is the angle whose bounding box
+ * around the area is smallest.
+ */
+export async function findPhotos(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; dpi?: number; minSize?: number; tolerance?: number } = {}): Promise<FoundPhoto[]> {
+  const e = needEngine(engine);
+  const count = await e.pageCount(bytes);
+  const out: FoundPhoto[] = [];
+  for (const pi of parsePages(o.pages ?? 'all', count)) {
+    const full = await e.renderPixels(bytes, pi + 1, { dpi: o.dpi ?? 200, annotations: false, maxPixels: 5000 });
+    // detection on a small copy (~1/6)
+    const f = Math.max(1, Math.round(full.width / 400));
+    const w = Math.floor(full.width / f), h = Math.floor(full.height / f);
+    const bgPx = { ...full };
+    const bgL = background(bgPx);
+    // background colour: average of pixels near the background brightness
+    let br = 0, bgc = 0, bb = 0, n = 0;
+    for (let i = 0; i < full.data.length; i += 4 * 97) if (Math.abs(lum(full.data, i) - bgL) < 6) { br += full.data[i]; bgc += full.data[i + 1]; bb += full.data[i + 2]; n++; }
+    const bg = n ? [br / n, bgc / n, bb / n] : [bgL, bgL, bgL];
+    const tol = o.tolerance ?? 28;
+    const mask = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      // a cell is "photo" when any of a few samples in it differs from the background
+      let hit = 0;
+      for (const [dx, dy] of [[0, 0], [f >> 1, f >> 1], [f - 1, 0], [0, f - 1]]) {
+        const i = ((y * f + dy) * full.width + x * f + dx) * 4;
+        if (Math.abs(full.data[i] - bg[0]) + Math.abs(full.data[i + 1] - bg[1]) + Math.abs(full.data[i + 2] - bg[2]) > tol * 3) hit++;
+      }
+      mask[y * w + x] = hit ? 1 : 0;
+    }
+    // close small holes (white areas inside photos) with a dilation of 2 cells
+    const dil = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h) dil[Y * w + X] = 1; }
+    }
+    // connected areas
+    const label = new Int32Array(w * h);
+    let next = 0;
+    const minArea = (o.minSize ?? 0.02) * w * h;
+    for (let s = 0; s < w * h; s++) {
+      if (!dil[s] || label[s]) continue;
+      next++;
+      const stack = [s];
+      label[s] = next;
+      const pts: number[] = [];
+      while (stack.length) {
+        const p = stack.pop()!;
+        pts.push(p);
+        const x = p % w, y = (p / w) | 0;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) if (q >= 0 && dil[q] && !label[q]) { label[q] = next; stack.push(q); }
+      }
+      if (pts.length < minArea) continue;
+      // smallest bounding box over tilt angles −20…20° (the dilation adds 2 cells all round)
+      let best = { area: Infinity, a: 0, minU: 0, maxU: 0, minV: 0, maxV: 0 };
+      for (let deg = -20; deg <= 20; deg += 0.5) {
+        const r = (deg * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
+        let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+        for (const p of pts) { const x = p % w, y = (p / w) | 0; const u = x * c + y * sn, v = -x * sn + y * c; if (u < minU) minU = u; if (u > maxU) maxU = u; if (v < minV) minV = v; if (v > maxV) maxV = v; }
+        const area = (maxU - minU) * (maxV - minV);
+        if (area < best.area - 1e-6) best = { area, a: deg, minU, maxU, minV, maxV };
+      }
+      // back to full resolution, without the dilation margin, plus a small inset
+      const r = (best.a * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
+      const inset = 2.5;
+      const u0 = (best.minU + inset) * f, u1 = (best.maxU + 1 - inset) * f, v0 = (best.minV + inset) * f, v1 = (best.maxV + 1 - inset) * f;
+      const W = Math.max(1, Math.round(u1 - u0)), H = Math.max(1, Math.round(v1 - v0));
+      const data = new Uint8ClampedArray(W * H * 4);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const u = u0 + x + 0.5, v = v0 + y + 0.5;
+        // inverse rotation, bilinear
+        const sx = u * c - v * sn - 0.5, sy = u * sn + v * c - 0.5;
+        const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+        const t = (y * W + x) * 4;
+        for (let ch = 0; ch < 3; ch++) {
+          const px = (X: number, Y: number) => full.data[(Math.min(full.height - 1, Math.max(0, Y)) * full.width + Math.min(full.width - 1, Math.max(0, X))) * 4 + ch];
+          data[t + ch] = px(x0, y0) * (1 - fx) * (1 - fy) + px(x0 + 1, y0) * fx * (1 - fy) + px(x0, y0 + 1) * (1 - fx) * fy + px(x0 + 1, y0 + 1) * fx * fy;
+        }
+        data[t + 3] = 255;
+      }
+      out.push({ page: pi + 1, index: out.filter((p) => p.page === pi + 1).length + 1, angle: best.a, width: W, height: H, pixels: { width: W, height: H, data } });
+    }
+  }
+  return out;
+}

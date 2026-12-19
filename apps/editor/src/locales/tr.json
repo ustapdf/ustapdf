@@ -238,6 +238,15 @@
     "delete_workflow": "İş akışını sil",
     "batch_process": "Çok dosyayı işle (toplu)",
     "convert_to_pdfx": "PDF/X'e dönüştür (baskı)",
-    "list_signing_certificates": "İmza sertifikaları (akıllı kart)"
+    "list_signing_certificates": "İmza sertifikaları (akıllı kart)",
+    "show_javascript": "JavaScript'i göster",
+    "remove_blank_pages": "Boş sayfaları kaldır",
+    "booklet": "Kitapçık dizimi",
+    "overlay_pdf": "PDF bindir (antet / arka plan)",
+    "suggest_file_name": "Dosya adı öner",
+    "auto_rotate": "Sayfaları otomatik döndür",
+    "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast",
+    "repair": "Bozuk PDF'i onar",
+    "split_scanned_photos": "Taranmış fotoğrafları ayır"
   }
 }

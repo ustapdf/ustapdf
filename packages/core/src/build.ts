@@ -41,3 +41,31 @@ export function compareBuilds(a: BuildInfo, b: BuildInfo | undefined | null): nu
   if (a.commit === b.commit || !a.time || !b.time) return 0;
   return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
 }
+
+/** The MCP client that started the server, as it introduced itself (MCP initialize → clientInfo). */
+export interface McpClientInfo {
+  name: string;
+  version?: string;
+  title?: string;
+}
+
+/** A short, familiar name for an MCP client ("Claude", "Codex", "Cursor"…); undefined when unknown. */
+export function clientDisplayName(c: McpClientInfo | undefined | null): string | undefined {
+  if (!c?.name) return undefined;
+  const n = `${c.name} ${c.title ?? ''}`.toLowerCase();
+  if (n.includes('claude-code') || n.includes('claude code')) return 'Claude Code';
+  if (n.includes('claude')) return 'Claude';
+  if (n.includes('codex')) return 'Codex';
+  if (n.includes('chatgpt') || n.includes('openai')) return 'ChatGPT';
+  if (n.includes('cursor')) return 'Cursor';
+  if (n.includes('visual studio code') || n.includes('vscode')) return 'VS Code';
+  if (n.includes('gemini')) return 'Gemini CLI';
+  if (n.includes('windsurf')) return 'Windsurf';
+  return c.title || c.name;
+}
+
+/** Claude Desktop, which can update UstaPDF by installing a new .mcpb extension. */
+export function isClaudeDesktop(c: McpClientInfo | undefined | null): boolean {
+  // Claude Desktop introduces itself as "claude-ai"
+  return c?.name?.toLowerCase() === 'claude-ai' || /claude desktop/i.test(c?.title ?? '');
+}

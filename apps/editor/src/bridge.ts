@@ -1,5 +1,5 @@
 /* Live link to the UstaPDF MCP server: Claude Desktop / Claude Code edit the documents open here. */
-import { BUILD, BuildInfo, compareBuilds, fromBase64, toBase64, ValidationReport } from '@ustapdf/core';
+import { BUILD, BuildInfo, compareBuilds, fromBase64, McpClientInfo, toBase64, ValidationReport } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ws } from './host';
 import { t } from './i18n';
@@ -16,8 +16,14 @@ let seq = 0;
 let inbox: Promise<void> = Promise.resolve();
 let serverActive: string | undefined;
 /** how this editor's build compares with the server's: -1 the editor is older, 1 the server is older */
-export interface BridgeVersions { cmp: number; server?: BuildInfo }
+export interface BridgeVersions { cmp: number; server?: BuildInfo; client?: McpClientInfo }
 let onStatus: (on: boolean, v?: BridgeVersions) => void = () => {};
+let versions: BridgeVersions | undefined;
+
+/** The link as last reported: connected, the server's build compared with this editor's, the AI app. */
+export function bridgeState() {
+  return { connected, versions };
+}
 const requests = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
 export const bridge = {
@@ -116,6 +122,7 @@ function connect() {
     requests.clear();
     if (connected) toast(t.bridgeOff);
     connected = false;
+    versions = undefined;
     onStatus(false);
     retry = setTimeout(connect, 4000);
   };
@@ -130,11 +137,17 @@ function connect() {
 
 async function handle(m: any) {
   switch (m.type) {
+    case 'mcpclient': {
+      // the AI app (Claude, Codex, Cursor…) introduced itself to the server after we connected
+      if (versions) { versions = { ...versions, client: m.client }; onStatus(true, versions); }
+      break;
+    }
     case 'hello': {
       connected = true;
       serverActive = ws.list().length ? undefined : m.activeId;
       // a server without a build is from before builds were compared: older than this editor
-      onStatus(true, { cmp: compareBuilds(BUILD, m.build), server: m.build });
+      versions = { cmp: compareBuilds(BUILD, m.build), server: m.build, client: m.client };
+      onStatus(true, versions);
       send({ type: 'client', build: BUILD });
       const remote = new Map<string, any>((m.docs ?? []).map((d: any) => [d.id, d]));
       // keep pairs that still exist on the server (it may have restarted)

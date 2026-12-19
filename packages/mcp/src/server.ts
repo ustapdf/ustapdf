@@ -47,6 +47,12 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
     { instructions: SERVER_INSTRUCTIONS, capabilities: { logging: {}, resources: { listChanged: true }, tools: { listChanged: false }, prompts: {} } },
   );
 
+  // the editor shows which AI app is connected (Claude, Codex, Cursor…)
+  if (o.bridge) {
+    const bridge = o.bridge;
+    server.server.oninitialized = () => bridge.setMcpClient(server.server.getClientVersion());
+  }
+
   /* ---------------------------------------------------------------- tools */
   const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const list = availableTools({ files: !!ctx.files, engine: !!ctx.engine, ocr: !!ctx.engine?.ocr })

@@ -1,6 +1,6 @@
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { BUILD, callTool, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
@@ -306,11 +306,13 @@ watchBridge();
 initUpdates();
 let versionWarned = false;
 startBridge((on, v) => {
-  // after an update Claude may still run the old MCP server (it starts it and keeps it until it restarts)
-  const warn = on && v && v.cmp !== 0 ? (v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld).replace('{server}', v.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD)) : '';
+  // after an update the AI app may still run the old MCP server (it starts it and keeps it until it restarts)
+  const client = clientDisplayName(v?.client) ?? t.aiClient;
+  const fill = (s: string) => s.replace(/\{client\}/g, client).replace('{server}', v?.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD));
+  const warn = on && v && v.cmp !== 0 ? fill(v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld) : '';
   bridgePill.classList.toggle('on', on && !warn);
   bridgePill.classList.toggle('warn', !!warn);
-  bridgePill.lastChild!.textContent = warn ? t.bridgeOnOld : on ? t.bridgeOn : t.bridgeOff;
+  bridgePill.lastChild!.textContent = warn ? fill(t.bridgeOnOld) : on ? fill(t.bridgeOn) : t.bridgeOff;
   bridgePill.title = warn || t.bridgeTip;
   if (warn && !versionWarned) { versionWarned = true; toast(`⚠ ${warn}`, true, 15000); }
 });

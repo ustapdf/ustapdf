@@ -3,7 +3,7 @@ import { availableTools, ToolDef } from '@ustapdf/core';
 import { app, desktop, ToolName } from './app';
 import { ctx } from './host';
 import { files } from './host';
-import { lang, t, toolTitle } from './i18n';
+import { categoryTitles, lang, t, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
@@ -62,7 +62,7 @@ const CATS: Record<Cat, Item[]> = {
 };
 
 const CAT_TITLES: Record<Cat, string> = {
-  edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: '3B',
+  edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: categoryTitles.model3d,
 };
 
 /** Short toolbar labels; the dialog title keeps the full tool name. */

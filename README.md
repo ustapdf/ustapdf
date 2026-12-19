@@ -312,6 +312,10 @@ npm test
 
 Testler her aracı uçtan uca çalıştırır ve sonuçları doğrular. Çıktılar geçici klasörde `ustapdf-test` altına yazılır (`USTAPDF_TEST_OUT` ile değiştirilebilir). OCR testini de çalıştırmak için `USTAPDF_TEST_OCR=1` ortam değişkenini ayarlayın.
 
+## Çeviri
+
+Arayüz Türkçe ve İngilizce. Yeni bir dil eklemek için tek bir JSON dosyası yeterli; kod değişikliği gerekmez. Ayrıntılar [docs/TRANSLATING.md](docs/TRANSLATING.md) dosyasında.
+
 ## Lisans
 
 UstaPDF **MIT** lisansı ile dağıtılır: ücretsiz kullanabilir, değiştirebilir ve dağıtabilirsiniz (ticari kullanım dahil). Kullanılan kütüphanelerin hepsi bu kullanıma izin verir:

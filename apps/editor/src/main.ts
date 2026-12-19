@@ -3,7 +3,7 @@ import './style.css';
 import { callTool, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
-import { lang, t } from './i18n';
+import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
@@ -66,7 +66,8 @@ const topbar = h('div', { class: 'topbar' },
   searchInput,
   bridgePill,
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
-  h('button', { title: 'TR / EN', onclick: () => { localStorage.setItem('ustapdf.lang', lang === 'tr' ? 'en' : 'tr'); location.reload(); } }, lang.toUpperCase()),
+  h('select', { class: 'langsel', title: lang === 'tr' ? 'Dil' : 'Language', 'aria-label': 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
+    ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
   thumbsBtn, sideBtn);
 
 root.replaceChildren(topbar, ribbon, tabs, main);

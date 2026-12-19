@@ -2,7 +2,7 @@
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ctx, download, files } from './host';
-import { categoryTitles, lang, t, toolTitle } from './i18n';
+import { categoryTitles, lang, paramDescription, t, toolDescription, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
@@ -104,7 +104,7 @@ function toolForms(): HTMLElement {
 
 function toolForm(tl: ToolDef): HTMLElement {
   const title = toolTitle(tl.name, tl.title);
-  const det = h('details', { class: 'tool', 'data-search': `${title} ${tl.title} ${tl.name} ${tl.description}`.toLocaleLowerCase(lang) }) as HTMLDetailsElement;
+  const det = h('details', { class: 'tool', 'data-search': `${title} ${tl.title} ${tl.name} ${toolDescription(tl.name, tl.description)} ${tl.description}`.toLocaleLowerCase(lang) }) as HTMLDetailsElement;
   det.append(h('summary', {}, title));
   det.addEventListener('toggle', () => {
     if (!det.open || det.querySelector('.tform')) return;
@@ -129,7 +129,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   const props: Record<string, any> = schema.properties ?? {};
   const required = new Set<string>(schema.required ?? []);
   const form = h('form', { class: 'tform' }) as HTMLFormElement;
-  form.append(h('div', { class: 'desc' }, tl.description));
+  form.append(h('div', { class: 'desc' }, toolDescription(tl.name, tl.description)));
   const getters: Record<string, () => unknown> = {};
   // files still being read: Apply waits for them
   const reading = new Set<Promise<void>>();
@@ -137,7 +137,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   for (const [key, p] of Object.entries(props)) {
     if (HIDDEN.has(key)) continue;
     const label = `${key}${required.has(key) ? ' *' : ''}`;
-    const desc = p.description as string | undefined;
+    const desc = paramDescription(p.description as string | undefined);
     const type = p.type ?? (p.anyOf ? 'union' : undefined);
     if (key === 'storeCertificate') {
       // smart cards / Windows store: pick from the list (desktop app on Windows)

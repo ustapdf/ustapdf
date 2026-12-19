@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 96 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 105 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -19,7 +19,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
 
 ## Özellikler
 
-- **Sayfalar:** birleştirme, bölme, ayıklama, silme, döndürme, sıralama (sürükle-bırak), çoğaltma, boş sayfa ekleme, başka PDF ekleme, kırpma, sayfa boyutu değiştirme, N-up
+- **Sayfalar:** birleştirme, bölme, ayıklama, silme, döndürme, sıralama (sürükle-bırak), çoğaltma, boş sayfa ekleme, başka PDF ekleme, kırpma, sayfa boyutu değiştirme, N-up, kitapçık dizimi (tel dikiş baskı için), başka bir PDF'i sayfaların üstüne ya da altına bindirme (antet, form arka planı), boş sayfaları bulup silme, taranmış sayfaları OCR ile otomatik düz çevirme
 - **İçerik:**
   - Metin ekleme (Türkçe dahil tüm Unicode karakterler; gerekli fontlar gömülür)
   - Resim ve imza ekleme; imza ekranda çizilebilir
@@ -45,10 +45,16 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
     - LTV verisinin bulunup bulunmadığı
     - Sonraki revizyonlar: yalnızca doğrulama verisi mi eklenmiş, yoksa içerik mi değişmiş?
   - Test ve kurum içi kullanım için kendinden imzalı sertifika oluşturma
+  - Belgedeki JavaScript'i ve riskli eylemleri (dosya çalıştırma, form gönderme) yerleri ve tetikleyicileriyle listeleme
   - Temizleme: meta veri, JavaScript ve gömülü dosyalar
 - **Dönüştürme:**
-  - Metin veya Markdown'dan PDF (başlık, liste, alıntı ve tablo), resimlerden PDF
-  - Sayfaları resim olarak ya da metin olarak dışa aktarma
+  - Metin veya Markdown'dan PDF (başlık, liste, alıntı ve tablo)
+  - **Resimlerden PDF:** PNG, JPEG, TIFF (çok sayfalı; faks/CCITT ve JPEG sıkıştırmalı TIFF'ler yeniden sıkıştırılmadan gömülür), BMP, WEBP, GIF. Dosyanın kendi çözünürlüğü kullanılır: 300 dpi bir tarama gerçek kâğıt boyutunda çıkar.
+  - Sayfaları resim (PNG, JPEG, WEBP, çok sayfalı TIFF) ya da metin olarak dışa aktarma
+  - Tek sayfada birlikte taranmış fotoğrafları bulup ayırma ve eğikliklerini düzeltme
+  - Gri ton, renkleri ters çevirme, parlaklık (metin seçilebilir kalır) ve kontrast
+  - **Bozuk PDF onarma:** bozuk çapraz başvuru tablosu, yarım inmiş dosya, kayıp katalog ya da sayfa ağacı; neyin kurtarıldığı ve neyin kaybolduğu raporlanır
+  - Belgenin içeriğinden dosya adı önerme (örn. `2026-12-19 Kira Sözleşmesi.pdf`)
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
   - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
@@ -190,7 +196,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **99 araç** (96 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **108 araç** (105 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -349,7 +355,7 @@ Uygulamayı dağıtırken bu kütüphanelerin lisans metinlerini de eklemeniz ge
 
 ## English summary
 
-UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server. Claude, or any other MCP client, can use it to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag and compare PDFs, and to embed 3D models, using 92 tools.
+UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server. Claude, or any other MCP client, can use it to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag, compare and repair PDFs, and to embed 3D models, using 108 tools.
 
 - **Live bridge:** while the editor is open, the AI's edits appear in it immediately, and the editor reports what the user is looking at and what they have selected.
 - **Built-in assistant:** the editor includes its own Claude assistant. It uses the user's own API key, defaults to Claude Opus 5.5, and has server-side refusal fallback enabled.

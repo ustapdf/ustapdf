@@ -70,7 +70,8 @@ export function certFromDer(s: string): forge.pki.Certificate { return forge.pki
 /* ------------------------------------------------------------------ SignedData builder */
 
 export interface BuildSignedData {
-  key: forge.pki.rsa.PrivateKey;
+  /** the RSA private key, or `signHash` for a key that stays elsewhere (smart card, OS key store) */
+  key?: forge.pki.rsa.PrivateKey;
   cert: forge.pki.Certificate;
   chain?: forge.pki.Certificate[];
   /** detached content (binary string) — or `eContent` for encapsulated content (time-stamp tokens) */
@@ -101,8 +102,21 @@ export function issuerAndSerial(c: forge.pki.Certificate): Asn1 {
   return seq(parts[off + 2], parts[off]);
 }
 
+/**
+ * External signing: `signHash` gets the digest of the signed attributes and returns the RSA
+ * PKCS#1 v1.5 signature over it (e.g. from a smart card through the operating system).
+ */
+export async function buildSignedDataExternal(o: Omit<BuildSignedData, 'key'>, signHash: (digest: Uint8Array, digestOid: string) => Promise<Uint8Array>): Promise<{ der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 }> {
+  let pending: string | undefined;
+  // first pass: collect what to sign (the builder is synchronous)
+  buildSignedData({ ...o, key: { sign: (md: forge.md.MessageDigest) => { pending = md.digest().getBytes(); return ''; } } as any });
+  const sig = await signHash(fromLatin1(pending!), o.digestOid ?? OID.sha256);
+  return buildSignedData({ ...o, key: { sign: () => latin1(sig) } as any });
+}
+
 /** Returns the ContentInfo DER and the raw signature value (for signature time-stamps). */
 export function buildSignedData(o: BuildSignedData): { der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 } {
+  if (!o.key) throw new PdfToolError('No private key to sign with');
   const dOid = o.digestOid ?? OID.sha256;
   const eType = o.eContent?.type ?? OID.data;
   const contentDigest = digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));

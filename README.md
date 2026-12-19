@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 95 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 96 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -178,6 +178,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_EMBED_FONTS=1` | Yeni ve değiştirilen metinde yazı tipini her zaman gömer (standart Helvetica/Times/Courier kullanılmaz); tek çağrı için `font.embed` / `embedFont` |
 | | `USTAPDF_READ_PAGES`, `USTAPDF_READ_IMAGES=0`, `USTAPDF_READ_MAX_PAGES` | Yapay zekânın okuyabileceğini sınırlar: yalnızca bu sayfalar (örn. `1-3`), sayfa görüntüsü yok, bir çağrıda en fazla N sayfa. Editörde: AI Asistan → **Yapay zekâ neyi okuyabilir?** |
 | | `USTAPDF_TRUST_DIR`, `USTAPDF_TRUST_SYSTEM=1` | İmza doğrulamada güvenilen kök sertifikalar: klasördeki her `.pem/.crt/.cer` dosyası (varsayılan `~/.ustapdf/trust`). Türkiye'deki nitelikli imzalar için Kamu SM köklerini [kamusm.bilgem.tubitak.gov.tr](https://kamusm.bilgem.tubitak.gov.tr) adresinden indirip parmak izlerini oradaki değerlerle karşılaştırarak bu klasöre koyun. `USTAPDF_TRUST_SYSTEM=1` işletim sisteminin web köklerini de ekler. |
+| | `USTAPDF_CERTSTORE=0` | Windows'ta akıllı kart / sistem sertifika deposuyla imzalamayı kapatır. Açıkken `list_signing_certificates` karttaki sertifikaları listeler, `sign_pdf` da `storeCertificate` ile kartla imzalar. Özel anahtar karttan çıkmaz, PIN'i Windows ya da kartın sürücüsü sorar. |
 
 ### veraPDF
 
@@ -189,7 +190,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **98 araç** (95 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **99 araç** (96 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi

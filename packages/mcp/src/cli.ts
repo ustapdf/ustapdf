@@ -45,6 +45,7 @@ Environment: USTAPDF_ROOT, USTAPDF_PORT, USTAPDF_SANDBOX=1, USTAPDF_TOOLS,
              USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download),
              USTAPDF_TSA_URL / _USER / _PASSWORD (own time-stamp server), USTAPDF_BACKUP=0,
              USTAPDF_TRUST_DIR (trusted roots, default ~/.ustapdf/trust), USTAPDF_TRUST_SYSTEM=1,
+             USTAPDF_CERTSTORE=0 (no smart-card / Windows store signing),
              USTAPDF_API=1, USTAPDF_HOST, USTAPDF_API_KEYS (comma list), USTAPDF_API_KEYS_FILE
 `;
 

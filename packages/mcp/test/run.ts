@@ -443,6 +443,28 @@ async function main() {
     await call('close_document');
   }
 
+  // ---------------------------------------------------------------- smart card / system store signing (#9)
+  if (process.platform === 'win32') {
+    const { windowsCertStore } = await import('../src/certstore.js');
+    const made = await callTool('create_certificate', { name: 'Kart Testi', password: 'pin1', path: path.join(out, 'kart.p12') }, ctx);
+    check(!made.isError, 'test certificate for the store path');
+    const store0 = ctx.certStore;
+    ctx.certStore = windowsCertStore({ pfx: { path: path.join(out, 'kart.p12'), password: 'pin1' } });
+    const ls = await call('list_signing_certificates');
+    check(/Kart Testi/.test(ls.text), 'store certificates are listed');
+    await call('text_to_pdf', { text: 'Akıllı kart ile imza', name: 'kart.pdf' });
+    const sg = await callTool('sign_pdf', { storeCertificate: 'kart testi', reason: 'Onay' }, ctx);
+    check(!sg.isError && /Signed by/.test(sg.text), `signs through the Windows key API (PowerShell / .NET)${sg.isError ? `: ${sg.text}` : ''}`);
+    const vf = await callTool('verify_signatures', {}, ctx);
+    check(/1 intact/.test(vf.text) && /Kart Testi/.test(vf.text), 'the store signature verifies');
+    check((await callTool('sign_pdf', { storeCertificate: 'yok böyle' }, ctx)).isError, 'an unknown store certificate is refused with the list');
+    // the real store can be read (nothing is opened, no PIN)
+    const real = await windowsCertStore().list().then((l) => Array.isArray(l), () => false);
+    check(real, 'the Windows certificate store can be listed');
+    ctx.certStore = store0;
+    await call('close_document');
+  }
+
   // ---------------------------------------------------------------- trust chain (#10)
   {
     const pki = forge.pki;

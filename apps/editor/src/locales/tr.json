@@ -237,6 +237,7 @@
     "run_workflow": "İş akışını çalıştır",
     "delete_workflow": "İş akışını sil",
     "batch_process": "Çok dosyayı işle (toplu)",
-    "convert_to_pdfx": "PDF/X'e dönüştür (baskı)"
+    "convert_to_pdfx": "PDF/X'e dönüştür (baskı)",
+    "list_signing_certificates": "İmza sertifikaları (akıllı kart)"
   }
 }

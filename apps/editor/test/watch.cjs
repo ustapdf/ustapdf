@@ -70,6 +70,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await call('ustapdf:watch-remove', list[0].id);
   check((await call('ustapdf:watch-list')).length === 0, 'removed');
   fs.rmSync(tmp, { recursive: true, force: true });
+  // the desktop smart-card script must stay the same as the MCP server's (#9)
+  const ts = fs.readFileSync(path.join(__dirname, '../../../packages/mcp/src/certstore.ts'), 'utf8');
+  const mcpScript = ts.slice(ts.indexOf('String.raw`') + 11, ts.indexOf('`;', ts.indexOf('String.raw`')));
+  check(require('../electron/certstore.cjs').CERTSTORE_PS === mcpScript, 'desktop and MCP certificate store scripts match');
   console.log(process.exitCode ? 'WATCH TEST FAILED' : 'WATCH TEST PASSED');
   process.exit();
 })();

@@ -84,9 +84,21 @@ export function createCertificate(o: CreateCertificateOptions): { p12: Uint8Arra
 
 /* ------------------------------------------------------------------ signing */
 
+/** A key that stays outside UstaPDF (smart card, OS certificate store): it signs a digest. */
+export interface ExternalSigner {
+  /** signing certificate, DER */
+  certificate: Uint8Array;
+  /** issuer certificates, DER (optional) */
+  chain?: Uint8Array[];
+  /** RSA PKCS#1 v1.5 signature over the digest (SHA-256) */
+  signHash(digest: Uint8Array, digestOid: string): Promise<Uint8Array>;
+}
+
 export interface SignOptions {
-  p12: Uint8Array;
-  password: string;
+  p12?: Uint8Array;
+  password?: string;
+  /** sign with an external key instead of a .p12 */
+  external?: ExternalSigner;
   reason?: string;
   location?: string;
   contact?: string;
@@ -248,7 +260,14 @@ function fill(p: Placed, derStr: string) {
 }
 
 export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOptions): Promise<{ bytes: Uint8Array; field: string; signer: CertificateInfo; incremental: boolean; visible: boolean; format: string; timestamp?: { time: string; tsa?: string } }> {
-  const { key, cert, chain } = readP12(o.p12, o.password);
+  let key: forge.pki.PrivateKey | undefined, cert: forge.pki.Certificate, chain: forge.pki.Certificate[];
+  if (o.external) {
+    try { cert = cms.certFromDer(latin1(o.external.certificate)); } catch (e: any) { throw new PdfToolError(`The signing certificate cannot be used: ${e?.message ?? e}`, { why: 'only RSA certificates are supported for signing' }); }
+    chain = (o.external.chain ?? []).flatMap((d) => { try { return [cms.certFromDer(latin1(d))]; } catch { return []; } }).filter((c) => cms.certDer(c) !== cms.certDer(cert));
+  } else {
+    if (!o.p12) throw new PdfToolError('No certificate to sign with', { next: 'give a .p12/.pfx file, or a certificate from the system store / smart card (storeCertificate)' });
+    ({ key, cert, chain } = readP12(o.p12, o.password ?? ''));
+  }
   const now = new Date();
   if (cert.validity.notAfter < now) throw new PdfToolError(`The certificate expired on ${cert.validity.notAfter.toISOString().slice(0, 10)}`, { next: 'sign with a valid certificate; signatures made with an expired one are rejected by readers' });
   const pades = (o.format ?? 'pades') === 'pades';
@@ -272,7 +291,8 @@ export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOpt
       return appearance(doc, fonts, w, h, lines, o.image);
     },
   });
-  const built = cms.buildSignedData({ key: key as forge.pki.rsa.PrivateKey, cert, chain, content: signedBytes(placed), pades, signingTime: now });
+  const sdOpts = { cert, chain, content: signedBytes(placed), pades, signingTime: now };
+  const built = o.external ? await cms.buildSignedDataExternal(sdOpts, (d, oid) => o.external!.signHash(d, oid)) : cms.buildSignedData({ ...sdOpts, key: key as forge.pki.rsa.PrivateKey });
   let derStr = built.der;
   let timestamp: { time: string; tsa?: string } | undefined;
   if (o.timestamp) {

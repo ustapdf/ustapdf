@@ -75,6 +75,10 @@ export interface DesktopApi {
   tsaGet?(): Promise<TsaInfo | null>;
   /** Claude Desktop installed? extension bundled with this app? */
   claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  /** Windows certificate store / smart cards (#9) */
+  certStoreList?(): Promise<{ id: string; subject: string; issuer: string; notAfter: string; der: string }[]>;
+  certStoreChain?(id: string): Promise<string[]>;
+  certStoreSign?(id: string, digestB64: string): Promise<string>;
   /** newest release after this build, from GitHub */
   updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string } | null }>;
   /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */

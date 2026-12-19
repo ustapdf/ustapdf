@@ -50,7 +50,7 @@ const CATS: Record<Cat, Item[]> = {
   protect: [
     { mode: 'redact' },
     { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'sanitize' },
-    { tool: 'sign_pdf' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+    { tool: 'sign_pdf' }, { tool: 'list_signing_certificates' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
     ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
   convert: [

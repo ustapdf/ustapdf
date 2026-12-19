@@ -308,6 +308,10 @@
     "description": "Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time..."
   },
   {
+    "name": "list_signing_certificates",
+    "description": "List the certificates with a private key in the operating system's certificate store, including smart cards and USB tokens (e-imza, e.g."
+  },
+  {
     "name": "verify_signatures",
     "description": "Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, wheth..."
   },

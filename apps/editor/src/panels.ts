@@ -1,7 +1,7 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
-import { download, files } from './host';
+import { ctx, download, files } from './host';
 import { categoryTitles, lang, t, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
 import { mountAi } from './ai';
@@ -139,6 +139,20 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     const label = `${key}${required.has(key) ? ' *' : ''}`;
     const desc = p.description as string | undefined;
     const type = p.type ?? (p.anyOf ? 'union' : undefined);
+    if (key === 'storeCertificate') {
+      // smart cards / Windows store: pick from the list (desktop app on Windows)
+      if (!ctx.certStore) continue;
+      const sel = h('select', {}, h('option', { value: '' }, lang === 'tr' ? '— .p12/.pfx dosyası kullan —' : '— use a .p12/.pfx file —')) as HTMLSelectElement;
+      const fill = () => ctx.certStore!.list().then((list) => {
+        sel.replaceChildren(sel.options[0]);
+        for (const c of list) sel.append(h('option', { value: c.id }, `${c.subject} — ${c.issuer} — ${c.notAfter.slice(0, 10)}`));
+      }, () => {});
+      void fill();
+      getters[key] = () => sel.value || undefined;
+      form.append(h('label', { title: desc ?? '' }, lang === 'tr' ? 'Akıllı kart / sistem sertifikası (e-imza)' : 'Smart card / system certificate', sel,
+        h('button', { type: 'button', onclick: () => void fill() }, lang === 'tr' ? 'Yenile' : 'Refresh')));
+      continue;
+    }
     if (p.enum) {
       const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;

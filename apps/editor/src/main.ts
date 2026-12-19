@@ -1,6 +1,6 @@
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { callTool, toBase64, isPdf } from '@ustapdf/core';
+import { callTool, fromBase64, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
@@ -23,6 +23,16 @@ ctx.validator = editorValidator;
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
 // the user's own time-stamp server: only its address is known here, the login is added by the main process
 void desktop?.tsaGet?.().then((x) => { if (x) ctx.tsa = { url: x.url }; }).catch(() => {});
+// smart cards / Windows certificate store for sign_pdf (desktop app on Windows)
+if (desktop?.certStoreList) {
+  const d = desktop;
+  ctx.certStore = {
+    name: 'Windows certificate store',
+    list: async () => (await d.certStoreList!()).map((c) => ({ ...c, smartCard: false, certificate: fromBase64(c.der) })),
+    chain: async (id) => (await d.certStoreChain!(id)).map(fromBase64),
+    signHash: async (id, digest) => fromBase64(await d.certStoreSign!(id, toBase64(digest))),
+  };
+}
 // saved workflows: the desktop app shares its file with the MCP server; the browser keeps them in localStorage
 ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflows
   ? { read: () => desktop!.readWorkflows!(), write: (text) => desktop!.writeWorkflows!(text) }

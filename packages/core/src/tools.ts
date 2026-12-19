@@ -61,6 +61,11 @@ export interface ToolContext {
    * this many pages per call. Applies to the tools that return document content.
    */
   readScope?: ReadScope;
+  /**
+   * Signing certificates of the operating system (Windows certificate store, smart cards such as
+   * AKİS included): the private key never leaves it; the OS / card driver asks for the PIN.
+   */
+  certStore?: CertStore;
   /** trusted root certificates (PEM or DER) for verify_signatures, e.g. Kamu SM roots */
   trustRoots?: () => Promise<(Uint8Array | string)[]>;
   /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
@@ -1222,7 +1227,8 @@ export const tools: ToolDef[] = [
     name: 'sign_pdf', title: 'Digitally sign (certificate)', category: 'security',
     description: `Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time-stamp from a time-stamp authority (proves when it was signed; only a hash is sent to the TSA); ltv=true then embeds certificate chains and revocation data (OCSP/CRL) so the signature stays verifiable after the certificate expires. Optional visible signature box with name, date, reason and a hand-written signature image. Do this LAST: any later edit invalidates the signature (a further sign_pdf, add_ltv or timestamp_pdf is fine — they are added as incremental updates). For a picture of a signature only, use add_image instead. ${COORDS}`,
     input: z.object({
-      doc, certificatePath: z.string().optional().describe('.p12 / .pfx file'), certificateBase64: z.string().optional(), password: z.string().describe('Certificate password'),
+      doc, certificatePath: z.string().optional().describe('.p12 / .pfx file'), certificateBase64: z.string().optional(), password: z.string().optional().describe('Certificate password (.p12/.pfx)'),
+      storeCertificate: z.string().optional().describe('Sign with a certificate from the system store / smart card instead (e-imza): its id or part of its name, from list_signing_certificates. The PIN is asked by the system, never by UstaPDF.'),
       reason: z.string().optional(), location: z.string().optional(), contact: z.string().optional(), name: z.string().optional().describe('Signer name shown (default: from certificate)'),
       page: z.number().int().min(1).optional().describe('Page of the visible signature'), x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
       imagePath: z.string().optional().describe('PNG/JPEG of a hand-written signature for the box'), text: z.string().optional().describe('Extra line in the box'), fieldName: z.string().optional(),
@@ -1232,14 +1238,25 @@ export const tools: ToolDef[] = [
       format: z.enum(['pades', 'pkcs7']).optional().describe('pades (default, ETSI.CAdES.detached) or pkcs7 (adbe.pkcs7.detached, for very old readers)'),
     }),
     async run(a, ctx) {
-      const p12 = await readInput(ctx, { path: a.certificatePath, base64: a.certificateBase64 }, 'certificate');
+      let external: sign.ExternalSigner | undefined;
+      if (a.storeCertificate) {
+        if (!ctx.certStore) throw new PdfToolError('This host has no access to a system certificate store', { why: 'smart-card / store signing is available in the desktop app and the MCP server on Windows', next: 'export the certificate as .p12/.pfx (when the card allows it) or sign on Windows' });
+        const store = ctx.certStore;
+        const list = await store.list();
+        const want = a.storeCertificate.toLowerCase();
+        const hits = list.filter((c) => c.id.toLowerCase() === want || c.subject.toLowerCase().includes(want));
+        if (hits.length !== 1) throw new PdfToolError(hits.length ? `"${a.storeCertificate}" matches ${hits.length} certificates` : `No signing certificate matches "${a.storeCertificate}"`, { next: `use list_signing_certificates and give the id${list.length ? `; available: ${list.map((c) => `${c.subject} [${c.id.slice(0, 8)}]`).join(', ')}` : ' (none found: is the card inserted and its driver installed?)'}` });
+        const c = hits[0];
+        external = { certificate: c.certificate, chain: await store.chain(c.id).catch(() => []), signHash: (d) => store.signHash(c.id, d) };
+      }
+      const p12 = external ? undefined : await readInput(ctx, { path: a.certificatePath, base64: a.certificateBase64 }, 'certificate');
       const image = a.imagePath ? await needFiles(ctx).read(a.imagePath) : undefined;
       const visible = a.x !== undefined && a.y !== undefined;
       let res: Awaited<ReturnType<typeof sign.signPdf>> | undefined;
       let ltv: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
       const r = await change(ctx, a.doc, 'digital signature', async (b) => {
         res = await sign.signPdf(b, ctx.fonts, {
-          p12, password: a.password, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
+          p12, password: a.password, external, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
           rect: visible ? { x: a.x!, y: a.y!, width: a.width ?? 180, height: a.height ?? 55 } : undefined, image, text: a.text,
           format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(ctx, a) : undefined, http: ctx.http,
         });
@@ -1254,6 +1271,21 @@ export const tools: ToolDef[] = [
         + (res2.signer.selfSigned ? '\nNote: self-signed certificate — readers will show the signer as not trusted.' : '')
         + '\nSave the document now; editing it afterwards breaks the signature.\n' + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), field: res2.field, signer: res2.signer, format: res2.format, timestamp: res2.timestamp, ltv: ltv && { certs: ltv.certs, ocsps: ltv.ocsps, crls: ltv.crls, notes: ltv.notes } } };
+    },
+  }),
+  tool({
+    name: 'list_signing_certificates', title: 'Signing certificates (smart card / system)', category: 'security',
+    description: 'List the certificates with a private key in the operating system\'s certificate store, including smart cards and USB tokens (e-imza, e.g. AKİS) whose driver puts them there. Give one to sign_pdf as storeCertificate. The private key stays on the card; the PIN is asked by the system when signing.',
+    input: z.object({}),
+    annotations: { readOnly: true },
+    async run(_a, ctx) {
+      if (!ctx.certStore) return { text: 'No system certificate store here: store and smart-card signing works in the desktop app and the MCP server on Windows. Elsewhere sign with a .p12/.pfx file.', data: { certificates: [] } };
+      const list = await ctx.certStore.list();
+      const now = Date.now();
+      return {
+        text: list.length ? `${ctx.certStore.name}: ${list.length} certificate(s)\n${list.map((c) => `• ${c.subject} — issuer ${c.issuer} — valid until ${c.notAfter.slice(0, 10)}${Date.parse(c.notAfter) < now ? ' (EXPIRED)' : ''}${c.smartCard ? ' — smart card' : ''} [id ${c.id}]`).join('\n')}` : `${ctx.certStore.name}: no certificates with a private key (insert the card; its driver must be installed)`,
+        data: { store: ctx.certStore.name, certificates: list.map(({ certificate: _c, ...rest }) => rest) },
+      };
     },
   }),
   tool({
@@ -1755,6 +1787,17 @@ export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 /* ================================================================== invocation */
 
 /** Validate arguments and run a tool, turning every failure into a readable error result. */
+export interface StoreCertificate { id: string; subject: string; issuer: string; notAfter: string; provider?: string; smartCard: boolean; certificate: Uint8Array }
+export interface CertStore {
+  /** where the certificates come from, e.g. "Windows certificate store" */
+  name: string;
+  list(): Promise<StoreCertificate[]>;
+  /** issuer chain of a certificate, DER (without the certificate itself) */
+  chain(id: string): Promise<Uint8Array[]>;
+  /** RSA PKCS#1 v1.5 signature over a SHA-256 digest; may show the PIN dialog */
+  signHash(id: string, digest: Uint8Array): Promise<Uint8Array>;
+}
+
 export interface ReadScope {
   /** page selection the AI may read, e.g. "1-3" (default all) */
   pages?: string;

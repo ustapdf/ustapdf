@@ -177,6 +177,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_BACKUP=0` | `save_pdf` dosyanın üzerine yazarken `<ad>.bak.pdf` yedeğini almaz |
 | | `USTAPDF_EMBED_FONTS=1` | Yeni ve değiştirilen metinde yazı tipini her zaman gömer (standart Helvetica/Times/Courier kullanılmaz); tek çağrı için `font.embed` / `embedFont` |
 | | `USTAPDF_READ_PAGES`, `USTAPDF_READ_IMAGES=0`, `USTAPDF_READ_MAX_PAGES` | Yapay zekânın okuyabileceğini sınırlar: yalnızca bu sayfalar (örn. `1-3`), sayfa görüntüsü yok, bir çağrıda en fazla N sayfa. Editörde: AI Asistan → **Yapay zekâ neyi okuyabilir?** |
+| | `USTAPDF_TRUST_DIR`, `USTAPDF_TRUST_SYSTEM=1` | İmza doğrulamada güvenilen kök sertifikalar: klasördeki her `.pem/.crt/.cer` dosyası (varsayılan `~/.ustapdf/trust`). Türkiye'deki nitelikli imzalar için Kamu SM köklerini [kamusm.bilgem.tubitak.gov.tr](https://kamusm.bilgem.tubitak.gov.tr) adresinden indirip parmak izlerini oradaki değerlerle karşılaştırarak bu klasöre koyun. `USTAPDF_TRUST_SYSTEM=1` işletim sisteminin web köklerini de ekler. |
 
 ### veraPDF
 

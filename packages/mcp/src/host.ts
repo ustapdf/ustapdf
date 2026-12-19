@@ -264,6 +264,17 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
     backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
+    // trusted roots for verify_signatures (#10): every .pem/.crt/.cer in the trust folder, and the
+    // operating system's web roots with USTAPDF_TRUST_SYSTEM=1
+    trustRoots: async () => {
+      const dir = process.env.USTAPDF_TRUST_DIR ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'trust');
+      const out: (Uint8Array | string)[] = [];
+      for (const f of await fsp.readdir(dir).catch(() => [] as string[])) {
+        if (/\.(pem|crt|cer|der)$/i.test(f)) out.push(new Uint8Array(await fsp.readFile(path.join(dir, f))));
+      }
+      if (/^(1|true)$/i.test(process.env.USTAPDF_TRUST_SYSTEM ?? '')) out.push(...(await import('node:tls')).rootCertificates);
+      return out;
+    },
     // what the AI client may read (#12)
     readScope: process.env.USTAPDF_READ_PAGES || process.env.USTAPDF_READ_IMAGES || process.env.USTAPDF_READ_MAX_PAGES ? {
       pages: process.env.USTAPDF_READ_PAGES || undefined,

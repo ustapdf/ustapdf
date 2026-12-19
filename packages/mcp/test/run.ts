@@ -443,6 +443,62 @@ async function main() {
     await call('close_document');
   }
 
+  // ---------------------------------------------------------------- trust chain (#10)
+  {
+    const pki = forge.pki;
+    const mk = (cn: string, issuer: { cert?: forge.pki.Certificate; key?: forge.pki.rsa.PrivateKey }, ca: boolean, serial: string, extra: any[] = []) => {
+      const keys = pki.rsa.generateKeyPair(2048);
+      const c = pki.createCertificate();
+      c.publicKey = keys.publicKey;
+      c.serialNumber = serial;
+      c.validity.notBefore = new Date(Date.now() - 86400e3);
+      c.validity.notAfter = new Date(Date.now() + 365 * 86400e3);
+      c.setSubject([{ name: 'commonName', value: forge.util.encodeUtf8(cn) }, { name: 'countryName', value: 'TR' }]);
+      c.setIssuer((issuer.cert ?? c).subject.attributes);
+      c.setExtensions([{ name: 'basicConstraints', cA: ca }, { name: 'keyUsage', keyCertSign: ca, cRLSign: ca, digitalSignature: true, nonRepudiation: !ca }, { name: 'subjectKeyIdentifier' }, ...extra]);
+      c.sign((issuer.key ?? keys.privateKey) as forge.pki.rsa.PrivateKey, forge.md.sha256.create());
+      return { cert: c, key: keys.privateKey };
+    };
+    const root = mk('Test Kök SM', {}, true, '01');
+    const inter = mk('Test Ara SM', root, true, '02');
+    const qcStatements = { id: '1.3.6.1.5.5.7.1.3', value: forge.asn1.toDer(forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer('0.4.0.1862.1.1').getBytes())]),
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer('0.4.0.1862.1.4').getBytes())]),
+    ])).getBytes() };
+    const leaf = mk('Ayşe İmzacı', inter, false, '0a1b', [{ name: 'cRLDistributionPoints', altNames: [{ type: 6, value: 'http://crl.test/ara.crl' }] }, qcStatements]);
+    const p12 = forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(leaf.key, [leaf.cert, inter.cert], 'pw', { algorithm: '3des' })).getBytes();
+    await fs.writeFile(path.join(out, 'kok.pem'), pki.certificateToPem(root.cert));
+    await call('text_to_pdf', { text: 'Güven zinciri testi', name: 'zincir.pdf' });
+    await call('sign_pdf', { certificateBase64: Buffer.from(p12, 'binary').toString('base64'), password: 'pw' });
+    const v0 = await callTool('verify_signatures', {}, ctx);
+    check(/No trust list configured/.test(v0.text) && /chain: Ayşe İmzacı .* → Test Ara SM/.test(v0.text), 'without a trust list the chain is built but not anchored');
+    const v1 = await callTool('verify_signatures', { trustedRoots: [path.join(out, 'kok.pem')] }, ctx);
+    const c1 = (v1.data as any).signatures[0].chain;
+    check(c1?.trusted && c1.root === 'Test Kök SM' && c1.chain.length === 3, `chain to the trusted root${c1 ? '' : `: ${v1.text}`}`);
+    check(/qualified \(key on a secure device\)/.test(v1.text), 'qualified certificate markers (QC statements)');
+    check(/revocation not checked/.test(v1.text), 'says when there is no revocation data');
+    // a CRL from the intermediate that revokes the signer, served to add_ltv
+    const A = forge.asn1, U = A.Class.UNIVERSAL, T = A.Type;
+    const time = (d: Date) => A.create(U, T.UTCTIME, false, A.dateToUtcTime(d));
+    const tbs = A.create(U, T.SEQUENCE, true, [
+      A.create(U, T.INTEGER, false, A.integerToDer(1).getBytes()),
+      A.create(U, T.SEQUENCE, true, [A.create(U, T.OID, false, A.oidToDer('1.2.840.113549.1.1.11').getBytes()), A.create(U, T.NULL, false, '')]),
+      pki.distinguishedNameToAsn1(inter.cert.subject), time(new Date(Date.now() - 3600e3)), time(new Date(Date.now() + 86400e3)),
+      A.create(U, T.SEQUENCE, true, [A.create(U, T.SEQUENCE, true, [A.create(U, T.INTEGER, false, forge.util.hexToBytes('0a1b')), time(new Date(Date.now() - 7200e3))])]),
+    ]);
+    const md = forge.md.sha256.create(); md.update(A.toDer(tbs).getBytes());
+    const crl = A.toDer(A.create(U, T.SEQUENCE, true, [tbs, A.create(U, T.SEQUENCE, true, [A.create(U, T.OID, false, A.oidToDer('1.2.840.113549.1.1.11').getBytes()), A.create(U, T.NULL, false, '')]),
+      A.create(U, T.BITSTRING, false, '\x00' + (inter.key as forge.pki.rsa.PrivateKey).sign(md))])).getBytes();
+    const http0 = ctx.http;
+    ctx.http = async (url: string) => { if (url === 'http://crl.test/ara.crl') return new Uint8Array(Buffer.from(crl, 'binary')); throw new Error(`offline test: ${url}`); };
+    await call('add_ltv');
+    ctx.http = http0;
+    const v2 = await callTool('verify_signatures', { trustedRoots: [path.join(out, 'kok.pem')] }, ctx);
+    const c2 = (v2.data as any).signatures[0].chain;
+    check(c2 && !c2.trusted && c2.chain[0].revocation === 'revoked' && /revoked/.test(v2.text), `a revoked signer certificate (CRL in the DSS) is not trusted${c2 ? '' : `: ${v2.text}`}`);
+    await call('close_document');
+  }
+
   // ---------------------------------------------------------------- PowerPoint and PDF/X (#33)
   {
     await call('text_to_pdf', { text: 'Sunum Başlığı\nİkinci satır metni' , name: 'sunum.pdf' });

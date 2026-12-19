@@ -373,12 +373,28 @@ export const crlUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.crlDp)
 
 const cnOf = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
 
+/**
+ * Same distinguished name: equal attribute types and values. forge's isIssuer compares DER hashes
+ * when it has them, which fails when the same name is written with another string type.
+ */
+export function sameName(a: forge.pki.Certificate['subject'], b: forge.pki.Certificate['subject']): boolean {
+  if (a.hash && b.hash && a.hash === b.hash) return true;
+  if (a.attributes.length !== b.attributes.length) return false;
+  const norm = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return a.attributes.every((x, i) => x.type === b.attributes[i].type && norm(x.value) === norm(b.attributes[i].value));
+}
+
+/** `issuer` issued `child`: names match and the signature verifies. */
+export function issuedBy(child: forge.pki.Certificate, issuer: forge.pki.Certificate): boolean {
+  try { return sameName(child.issuer, issuer.subject) && issuer.verify(child); } catch { return false; }
+}
+
 export function isSelfSigned(c: forge.pki.Certificate): boolean {
-  try { return c.isIssuer(c) && c.verify(c); } catch { return false; }
+  return issuedBy(c, c);
 }
 
 export function findIssuer(c: forge.pki.Certificate, pool: forge.pki.Certificate[]): forge.pki.Certificate | undefined {
-  return pool.find((p) => { try { return p !== c && p.isIssuer(c) && p.verify(c); } catch { return false; } });
+  return pool.find((p) => p !== c && issuedBy(c, p));
 }
 
 /** Download an issuer certificate from the AIA caIssuers URL. */

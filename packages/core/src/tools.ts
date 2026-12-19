@@ -18,6 +18,7 @@ import * as office from './ops/office.js';
 import * as mail from './ops/mail.js';
 import * as pptx from './ops/pptx.js';
 import * as pdfx from './ops/pdfx.js';
+import * as trust from './ops/trust.js';
 import * as textedit from './ops/textedit.js';
 import * as sign from './ops/sign.js';
 import * as pdfa from './ops/pdfa.js';
@@ -60,6 +61,8 @@ export interface ToolContext {
    * this many pages per call. Applies to the tools that return document content.
    */
   readScope?: ReadScope;
+  /** trusted root certificates (PEM or DER) for verify_signatures, e.g. Kamu SM roots */
+  trustRoots?: () => Promise<(Uint8Array | string)[]>;
   /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
   backups?: boolean;
 }
@@ -1255,14 +1258,17 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'verify_signatures', title: 'Verify signatures', category: 'security',
-    description: 'Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. Trust chains are not checked against a certificate store.',
-    input: z.object({ doc }),
+    description: 'Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. The certificate chain is built to the trust list (the host\'s trusted roots, e.g. Kamu SM, plus trustedRoots), with each certificate\'s validity at signing time and its revocation status from the OCSP/CRL data embedded in the document (no network), and qualified-certificate markers (ETSI QC statements) are reported.',
+    input: z.object({ doc, trustedRoots: z.array(z.string()).optional().describe('Extra trusted root certificate files (.pem/.crt/.cer) for this check') }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const src = a.doc ? await pdfSource(ctx, a.doc) : { bytes: ctx.ws.get().bytes, name: ctx.ws.get().name };
-      const r = await sign.verifySignatures(src.bytes);
+      const files: (Uint8Array | string)[] = [...(ctx.trustRoots ? await ctx.trustRoots() : [])];
+      for (const p of a.trustedRoots ?? []) files.push(await needFiles(ctx).read(p));
+      const roots = trust.parseCertificates(files).certs;
+      const r = await sign.verifySignatures(src.bytes, { roots });
       return {
-        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
+        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.chain?.chain.length ? `\n  chain: ${s.chain.chain.map((l) => `${l.subject}${l.validAtSigning ? '' : ' (expired at signing)'} [${l.revocation}${l.source && l.source !== 'trust anchor' ? `, ${l.source}` : ''}]`).join(' → ')}` : ''}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
         data: r,
       };
     },

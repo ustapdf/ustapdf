@@ -681,11 +681,12 @@ Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrob
 
 **Verify signatures** · _read-only_
 
-Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. Trust chains are not checked against a certificate store.
+Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. The certificate chain is built to the trust list (the host's trusted roots, e.g. Kamu SM, plus trustedRoots), with each certificate's validity at signing time and its revocation status from the OCSP/CRL data embedded in the document (no network), and qualified-certificate markers (ETSI QC statements) are reported.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
+| `trustedRoots` | string[] |  | Extra trusted root certificate files (.pem/.crt/.cer) for this check |
 
 ### add_ltv
 

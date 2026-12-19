@@ -203,6 +203,20 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
   - `build_bookmarks`: yer imi oluşturur
 - **Canlı editör köprüsü.** Editör açıkken Claude'un yaptığı her değişiklik editörde anında görünür. Sizin editörde yaptıklarınız da Claude'a yansır. `editor_status` aracı, ekranda hangi sayfanın açık olduğunu ve hangi metnin seçili olduğunu bildirir; bu sayede "bu sayfa" ve "seçili metin" gibi ifadeler anlaşılır. `show_in_editor` aracı sizi ilgili yere götürür, `open_editor` aracı editörü açar. Köprü yalnızca 127.0.0.1 üzerinde dinler ve başka web sitelerinden gelen bağlantıları reddeder.
 
+## REST API
+
+`ustapdf-mcp --api` her aracı `POST /api/v1/<araç>` olarak sunar. OpenAPI tanımı `/api/v1/openapi.json`, araç listesi ve örnekler `/api/v1/` adresindedir. PDF istekle gönderilir, değişen PDF yanıtla döner. Sunucu hiçbir şey saklamaz ve kendi diskindeki dosyaları okumaz.
+
+```
+curl -F file=@sozlesme.pdf -F 'args={"pages":"1","angle":90}' -H 'Accept: application/pdf' \
+     http://127.0.0.1:7801/api/v1/rotate_pages -o donmus.pdf
+```
+
+- **İstek:** `multipart/form-data` (alanlar: `file` PDF, `args` JSON, diğer dosyalar adlarıyla) ya da JSON `{"args": {...}, "file": "<base64>", "files": {"imza.p12": "<base64>"}, "filePassword": "..."}`.
+- **Yanıt:** JSON `{ok, text, data, warnings, images, document: {name, pages, pdf}, files}`; `Accept: application/pdf` ya da `?output=pdf` ile doğrudan PDF. Hatalar 400 döner ve `data.error.next` içerir.
+- **Uzun işler:** `?async=1` hemen 202 ve bir iş kimliği döndürür; sonuç `GET /api/v1/jobs/<id>` adresinden alınır.
+- **API anahtarları:** `ustapdf-mcp --new-api-key ekip [--key-tools get_info,ocr] [--key-rate 60]` bir anahtar üretir. Anahtar yalnızca bir kez gösterilir, dosyada özeti (SHA-256) saklanır. Anahtar varsa `/api` ve `/mcp` için `Authorization: Bearer <anahtar>` gerekir. Ayrıca `--list-api-keys`, `--revoke-api-key ekip` ve konteynerler için `USTAPDF_API_KEYS` kullanılabilir. Sunucu `--host 0.0.0.0` gibi yerel olmayan bir adreste anahtar olmadan başlamaz; o durumda canlı editör köprüsü de kapalıdır.
+
 ## Komut satırı
 
 `@ustapdf/mcp` paketi, MCP sunucusunun yanında `ustapdf` komutunu da kurar (`npm i -g @ustapdf/mcp` ya da `npx -p @ustapdf/mcp ustapdf …`). Komut, editör ya da yapay zekâ olmadan araçları ve kayıtlı iş akışlarını çalıştırır:

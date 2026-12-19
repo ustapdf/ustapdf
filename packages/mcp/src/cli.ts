@@ -11,6 +11,8 @@ import { createNodeContext, editorDistDir, terminateOcr } from './host.js';
 import { createMcpServer } from './server.js';
 import { EditorBridge } from './bridge.js';
 import { veraPdfValidator, VERAPDF_VERSION } from './verapdf.js';
+import { createRestApi } from './rest.js';
+import { addKey, createAuth, keysFile, loadKeys, revokeKey } from './auth.js';
 
 /** Open a local http URL in the default browser (only ever our own editor address). */
 function openUrl(url: string) {
@@ -30,13 +32,19 @@ Usage: ustapdf-mcp [options]
   --root <dir>       Working folder for relative paths (default: current folder)
   --sandbox          Refuse file paths outside --root
   --tools <list>     "all" or categories: document,inspect,pages,content,annotate,forms,security,convert,model3d,automation
+  --api              Serve the REST API at http://<host>:<port>/api/v1/ (OpenAPI at /api/v1/openapi.json)
+  --host <addr>      Address to listen on (default 127.0.0.1). Anything else needs API keys.
+  --new-api-key <name> [--key-tools a,b] [--key-rate <per minute>]
+                     Create an API key (printed once; only its hash is stored), then exit
+  --revoke-api-key <name> / --list-api-keys
   --setup            Install veraPDF (PDF/A + PDF/UA validator) and, if missing, Java now, then exit.
                      Otherwise this happens automatically the first time a validation is needed.
 
 Environment: USTAPDF_ROOT, USTAPDF_PORT, USTAPDF_SANDBOX=1, USTAPDF_TOOLS,
              USTAPDF_SOFFICE (LibreOffice), USTAPDF_VERAPDF + USTAPDF_JAVA (own veraPDF),
              USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download),
-             USTAPDF_TSA_URL / _USER / _PASSWORD (own time-stamp server), USTAPDF_BACKUP=0
+             USTAPDF_TSA_URL / _USER / _PASSWORD (own time-stamp server), USTAPDF_BACKUP=0,
+             USTAPDF_API=1, USTAPDF_HOST, USTAPDF_API_KEYS (comma list), USTAPDF_API_KEYS_FILE
 `;
 
 function arg(name: string): string | undefined {
@@ -85,7 +93,23 @@ async function main() {
     process.stdout.write(`veraPDF ${VERAPDF_VERSION}: ${rt.jar}\nJava: ${rt.java}\n`);
     return;
   }
+  if (arg('--new-api-key')) {
+    const key = await addKey(arg('--new-api-key')!, { tools: arg('--key-tools')?.split(',').map((s) => s.trim()).filter(Boolean), perMinute: Number(arg('--key-rate')) || undefined });
+    process.stdout.write(`${key}\n`);
+    process.stderr.write(`Stored (hashed) in ${keysFile()}. This is the only time the key is shown.\n`);
+    return;
+  }
+  if (arg('--revoke-api-key')) { const ok = await revokeKey(arg('--revoke-api-key')!); process.stdout.write(ok ? 'revoked\n' : 'no such key\n'); process.exitCode = ok ? 0 : 1; return; }
+  if (has('--list-api-keys')) { for (const k of loadKeys()) process.stdout.write(`${k.name}\t${k.created || '(env)'}\t${k.tools?.join(',') ?? 'all tools'}\t${k.perMinute ? `${k.perMinute}/min` : ''}\n`); return; }
   const useHttp = has('--http');
+  const useApi = has('--api') || /^(1|true)$/i.test(process.env.USTAPDF_API ?? '');
+  const listenHost = arg('--host') ?? process.env.USTAPDF_HOST ?? '127.0.0.1';
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(listenHost);
+  const auth = createAuth();
+  if (!loopback && (useHttp || useApi) && !auth.enabled) {
+    log(`refusing to serve MCP / the API on ${listenHost} without API keys: create one with --new-api-key <name> or set USTAPDF_API_KEYS`);
+    process.exit(1);
+  }
   const port = Number(arg('--port') ?? process.env.USTAPDF_PORT ?? 7801);
   const root = arg('--root') ?? process.env.USTAPDF_ROOT ?? process.cwd();
   const toolset = arg('--tools') ?? process.env.USTAPDF_TOOLS;
@@ -94,12 +118,21 @@ async function main() {
 
   // One HTTP server hosts: the web editor, the live bridge (/bridge) and, in --http mode, MCP (/mcp).
   const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const rest = useApi ? createRestApi(ctx, { toolset, auth, log }) : undefined;
+  const localHost = (req: http.IncomingMessage) => ['127.0.0.1', 'localhost', '[::1]'].includes((req.headers.host ?? '').replace(/:\d+$/, ''));
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    if (useApi && url.pathname.startsWith('/api/')) {
+      if (!auth.enabled && !localHost(req)) { res.writeHead(403).end('forbidden host'); return; }
+      await rest!(req, res, url);
+      return;
+    }
     if (url.pathname === '/mcp' && useHttp) {
-      // DNS-rebinding protection: only local hosts
-      const host = (req.headers.host ?? '').split(':')[0];
-      if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) { res.writeHead(403).end('forbidden host'); return; }
+      // without keys: DNS-rebinding protection, only local hosts; with keys: the key decides
+      if (auth.enabled) {
+        const a = auth.check(req);
+        if (!a.ok) { res.writeHead(a.status, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: a.error }, id: null })); return; }
+      } else if (!localHost(req)) { res.writeHead(403).end('forbidden host'); return; }
       try {
         const sid = req.headers['mcp-session-id'] as string | undefined;
         const body = req.method === 'POST' ? await readBody(req) : undefined;
@@ -126,18 +159,20 @@ async function main() {
   });
 
   let bridge: EditorBridge | undefined;
-  if (!has('--no-bridge') || useHttp) {
-    if (!has('--no-bridge')) bridge = new EditorBridge(ctx, httpServer, log);
+  if (!has('--no-bridge') || useHttp || useApi) {
+    // the live bridge edits the server's own documents: never on a public address
+    if (!has('--no-bridge') && loopback) bridge = new EditorBridge(ctx, httpServer, log);
     const listening = await new Promise<boolean>((resolve) => {
       httpServer.once('error', (e: any) => { log(`port ${port} unavailable (${e.code}); live editor bridge disabled`); resolve(false); });
-      httpServer.listen(port, '127.0.0.1', () => resolve(true));
+      httpServer.listen(port, listenHost, () => resolve(true));
     });
-    if (listening) log(`editor: http://127.0.0.1:${port}/${editorDir ? '' : ' (editor not built)'}${useHttp ? ` · MCP: http://127.0.0.1:${port}/mcp` : ''}`);
-    else if (useHttp) process.exit(1);
+    const shown = loopback ? '127.0.0.1' : listenHost;
+    if (listening) log(`editor: http://${shown}:${port}/${editorDir ? '' : ' (editor not built)'}${useHttp ? ` · MCP: http://${shown}:${port}/mcp` : ''}${useApi ? ` · API: http://${shown}:${port}/api/v1/` : ''}${auth.enabled ? ' · API keys required' : ''}`);
+    else if (useHttp || useApi) process.exit(1);
     if (!listening) bridge = undefined;
   }
 
-  if (!useHttp) {
+  if (!useHttp && !useApi) {
     const server = createMcpServer(ctx, { bridge, toolset, editorUrl: bridge && editorDir ? `http://127.0.0.1:${port}/` : undefined, openUrl });
     await server.connect(new StdioServerTransport());
     log(`ready on stdio · root ${root}`);
@@ -151,7 +186,7 @@ async function main() {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  process.stdin.on('close', () => { if (!useHttp) shutdown(); });
+  process.stdin.on('close', () => { if (!useHttp && !useApi) shutdown(); });
 }
 
 main().catch((e) => { log(`fatal: ${e?.stack ?? e}`); process.exit(1); });

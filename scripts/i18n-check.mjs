@@ -11,11 +11,13 @@ import { createRequire } from 'node:module';
 const dir = path.resolve(import.meta.dirname, '../apps/editor/src/locales');
 const load = (f) => JSON.parse(readFileSync(path.join(dir, f), 'utf8'));
 const en = load('en.json');
-let toolNames, paramTexts;
+let toolNames, paramTexts, paramNames;
 try {
   const core = createRequire(import.meta.url)('../packages/core/dist/index.js');
   toolNames = new Set(core.tools.map((t) => t.name));
-  paramTexts = new Set(core.tools.flatMap((t) => Object.values(core.toolJsonSchema(t).properties ?? {}).map((p) => p.description).filter(Boolean)));
+  const props = core.tools.map((t) => core.toolJsonSchema(t).properties ?? {});
+  paramTexts = new Set(props.flatMap((p) => Object.values(p).map((v) => v.description).filter(Boolean)));
+  paramNames = new Set(props.flatMap((p) => Object.keys(p)));
 } catch { /* core not built */ }
 const ph = (s) => [...String(s).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
 let bad = 0;
@@ -33,8 +35,9 @@ for (const f of readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'en.
   if (toolNames) for (const k of [...Object.keys(l.tools ?? {}), ...Object.keys(l.toolDescriptions ?? {})]) if (!toolNames.has(k)) { out.push(`unknown tool ${k}`); bad++; }
   // a stale parameter text is only reported: the tool's English text is shown instead
   const staleParams = paramTexts ? Object.keys(l.params ?? {}).filter((k) => !paramTexts.has(k)) : [];
+  if (paramNames) for (const k of Object.keys(l.paramNames ?? {})) if (!paramNames.has(k)) { out.push(`unknown parameter ${k} in paramNames`); bad++; }
   const done = Object.keys(en.ui).length - missing.length;
-  console.log(`${f}: ${done}/${Object.keys(en.ui).length} strings${toolNames ? `, ${Object.keys(l.tools ?? {}).length}/${toolNames.size} tool titles, ${Object.keys(l.toolDescriptions ?? {}).length}/${toolNames.size} tool descriptions, ${Object.keys(l.params ?? {}).length - staleParams.length}/${paramTexts.size} parameter descriptions` : ''}`);
+  console.log(`${f}: ${done}/${Object.keys(en.ui).length} strings${toolNames ? `, ${Object.keys(l.tools ?? {}).length}/${toolNames.size} tool titles, ${Object.keys(l.toolDescriptions ?? {}).length}/${toolNames.size} tool descriptions, ${Object.keys(l.params ?? {}).length - staleParams.length}/${paramTexts.size} parameter descriptions, ${Object.keys(l.paramNames ?? {}).length}/${paramNames.size} field labels` : ''}`);
   if (staleParams.length) console.log(`  no tool has these parameter texts any more: ${staleParams.map((k) => JSON.stringify(k.slice(0, 40))).join(', ')}`);
   if (missing.length) console.log(`  missing (English is shown): ${missing.join(', ')}`);
   for (const o of out) console.log(`  ✗ ${o}`);

@@ -2,7 +2,7 @@
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ctx, download, files } from './host';
-import { categoryTitles, lang, paramDescription, t, toolDescription, toolTitle } from './i18n';
+import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
@@ -136,8 +136,11 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   const track = (p: Promise<void>) => { reading.add(p); void p.finally(() => reading.delete(p)); };
   for (const [key, p] of Object.entries(props)) {
     if (HIDDEN.has(key)) continue;
-    const label = `${key}${required.has(key) ? ' *' : ''}`;
+    const shown = paramLabel(key);
+    const label = `${shown}${required.has(key) ? ' *' : ''}`;
     const desc = paramDescription(p.description as string | undefined);
+    // the hint also names the parameter when the label is translated (what the AI and workflows use)
+    const tip = [desc, shown !== key ? key : ''].filter(Boolean).join('\n');
     const type = p.type ?? (p.anyOf ? 'union' : undefined);
     if (key === 'storeCertificate') {
       // smart cards / Windows store: pick from the list (desktop app on Windows)
@@ -149,23 +152,23 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       }, () => {});
       void fill();
       getters[key] = () => sel.value || undefined;
-      form.append(h('label', { title: desc ?? '' }, lang === 'tr' ? 'Akıllı kart / sistem sertifikası (e-imza)' : 'Smart card / system certificate', sel,
+      form.append(h('label', { title: tip }, lang === 'tr' ? 'Akıllı kart / sistem sertifikası (e-imza)' : 'Smart card / system certificate', sel,
         h('button', { type: 'button', onclick: () => void fill() }, lang === 'tr' ? 'Yenile' : 'Refresh')));
       continue;
     }
     if (p.enum) {
       const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;
-      form.append(h('label', { title: desc ?? '' }, label, sel));
+      form.append(h('label', { title: tip }, label, sel));
     } else if (type === 'boolean') {
       const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
       getters[key] = () => (cb.checked ? true : undefined);
-      form.append(h('label', { class: 'check', title: desc ?? '' }, cb, label));
+      form.append(h('label', { class: 'check', title: tip }, cb, label));
     } else if (type === 'number' || type === 'integer') {
       const inp = h('input', { type: 'number', step: type === 'integer' ? '1' : 'any', placeholder: desc ?? '' }) as HTMLInputElement;
       if (key === 'page') inp.value = String(app.page);
       getters[key] = () => (inp.value === '' ? undefined : Number(inp.value));
-      form.append(h('label', { title: desc ?? '' }, label, inp));
+      form.append(h('label', { title: tip }, label, inp));
     } else if (type === 'string' && /path$/i.test(key) && !(key === 'path' && /^(save_pdf|extract_|export_|split_)/.test(tl.name))) {
       // input files come from the user's computer
       const fi = h('input', { type: 'file' }) as HTMLInputElement;
@@ -177,7 +180,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         name = f.name;
       })()));
       getters[key] = () => name || undefined;
-      form.append(h('label', { title: desc ?? '' }, label, fi));
+      form.append(h('label', { title: tip }, label, fi));
     } else if (type === 'array' && p.items?.type === 'string' && /path/i.test(key)) {
       const fi = h('input', { type: 'file', multiple: true }) as HTMLInputElement;
       let names: string[] = [];
@@ -186,13 +189,13 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         for (const f of fi.files ?? []) { files.add(f.name, await fileBytes(f)); names.push(f.name); }
       })()));
       getters[key] = () => (names.length ? names : undefined);
-      form.append(h('label', { title: desc ?? '' }, label, fi));
+      form.append(h('label', { title: tip }, label, fi));
     } else if (type === 'string') {
       const long = /text|content|markdown|description/i.test(key);
       const inp = (long ? h('textarea', { rows: 3, placeholder: desc ?? '' }) : h('input', { placeholder: desc ?? '' })) as HTMLInputElement;
       if (key === 'pages' && tl.category === 'pages') inp.value = pagesArg();
       getters[key] = () => (inp.value === '' ? undefined : inp.value);
-      form.append(h('label', { title: desc ?? '' }, label, inp));
+      form.append(h('label', { title: tip }, label, inp));
     } else {
       // arrays, objects, unions: JSON (or plain text for string unions)
       const ta = h('textarea', { rows: 2, placeholder: `JSON${desc ? ` — ${desc}` : ''}` }) as HTMLTextAreaElement;
@@ -201,7 +204,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         if (!v) return undefined;
         try { return JSON.parse(v); } catch { return v; }
       };
-      form.append(h('label', { title: desc ?? '' }, label, ta));
+      form.append(h('label', { title: tip }, label, ta));
     }
   }
   const out = h('div', {});

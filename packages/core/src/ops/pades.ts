@@ -11,7 +11,12 @@ type Asn1 = forge.asn1.Asn1;
 const U = A.Class.UNIVERSAL;
 const T = A.Type;
 
-export const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s; };
+/** Bytes as a binary (ISO-8859-1) string. Node's Buffer does it natively; the loop is ~40 MB/s. */
+export const latin1 = (b: Uint8Array) => {
+  const B = (globalThis as any).Buffer;
+  if (B && b.length > 4096) return B.from(b.buffer, b.byteOffset, b.byteLength).toString('latin1') as string;
+  let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s;
+};
 export const fromLatin1 = (s: string) => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 0xff; return b; };
 
 export const OID = {

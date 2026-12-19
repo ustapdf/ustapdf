@@ -235,20 +235,31 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
     out = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   }
 
-  const s = latin1(out);
+  // search the bytes: a latin1 string of a 100 MB file alone took ~3 s
   const ph = `<${'0'.repeat(reserve * 2)}>`;
-  const cStart = s.lastIndexOf(ph);
+  const cStart = lastIndexOfBytes(out, ph, out.length - ph.length);
   if (cStart < 0) throw new PdfToolError('Internal error: signature placeholder not found');
   const cEnd = cStart + ph.length;
-  const a1 = s.lastIndexOf('[ 0 /USTAPDF_BR_PLACEHOLDER_0', cStart), a2 = s.lastIndexOf('[0 /USTAPDF_BR_PLACEHOLDER_0', cStart);
+  const a1 = lastIndexOfBytes(out, '[ 0 /USTAPDF_BR_PLACEHOLDER_0', cStart), a2 = lastIndexOfBytes(out, '[0 /USTAPDF_BR_PLACEHOLDER_0', cStart);
   const brStart = Math.max(a1, a2);
   if (brStart < 0) throw new PdfToolError('Internal error: byte range placeholder not found');
-  const brEnd = s.indexOf(']', brStart) + 1;
+  const brEnd = out.indexOf(0x5d, brStart) + 1;
   const range = [0, cStart, cEnd, out.length - cEnd];
   const brText = `[${range.join(' ')}]`;
   if (brText.length > brEnd - brStart) throw new PdfToolError('Internal error: byte range does not fit');
   out.set(fromLatin1(brText.padEnd(brEnd - brStart, ' ')), brStart);
   return { out, cStart, cEnd, reserve, fieldName, incremental };
+}
+
+/** Last position at or before `from` where the ASCII string `needle` occurs in `hay`, or -1. */
+function lastIndexOfBytes(hay: Uint8Array, needle: string, from = hay.length - needle.length): number {
+  const n = fromLatin1(needle);
+  for (let i = hay.lastIndexOf(n[0], Math.min(from, hay.length - n.length)); i >= 0; i = i > 0 ? hay.lastIndexOf(n[0], i - 1) : -1) {
+    let k = 1;
+    while (k < n.length && hay[i + k] === n[k]) k++;
+    if (k === n.length) return i;
+  }
+  return -1;
 }
 
 /** The signed byte ranges (everything but the /Contents hole), hashed natively without joining them. */

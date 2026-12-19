@@ -99,6 +99,7 @@ export async function fileBytes(f: File): Promise<Uint8Array> {
 
 export const ICONS: Record<string, string> = {
   select: '<path d="M5 3l14 8-6 2-3 6z"/>',
+  saveAs: '<path d="M12 21H5V3h11l4 4v5"/><path d="M8 3v5h7V3"/><path d="M14 21l.7-2.8 5.6-5.6 2.1 2.1-5.6 5.6z"/>',
   hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11V4a1.5 1.5 0 0 1 3 0v7"/><path d="M14 11V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.6-2.2L4.6 15.6a1.6 1.6 0 0 1 2.4-2.1L8 14.5"/>',
   panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',

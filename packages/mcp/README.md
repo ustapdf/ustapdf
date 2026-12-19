@@ -11,7 +11,7 @@ Node.js 20 or newer.
 ```json
 {
   "mcpServers": {
-    "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp"] }
+    "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp@latest"] }
   }
 }
 ```
@@ -19,10 +19,10 @@ Node.js 20 or newer.
 **Claude Code:**
 
 ```sh
-claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp
+claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp@latest
 ```
 
-**Other clients:** use the command `npx -y @ustapdf/mcp`. On Windows, if a client cannot start `npx` directly, use `cmd` with the arguments `["/c", "npx", "-y", "@ustapdf/mcp"]`.
+**Other clients:** use the command `npx -y @ustapdf/mcp@latest`. On Windows, if a client cannot start `npx` directly, use `cmd` with the arguments `["/c", "npx", "-y", "@ustapdf/mcp@latest"]`.
 
 While the server runs, the web editor is served at `http://127.0.0.1:7801/`. Edits made by the AI appear there live.
 

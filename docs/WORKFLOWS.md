@@ -95,17 +95,20 @@ folder watched with `ustapdf watch gelen Taslak`.
 
 ## Connecting other MCP clients
 
-The server is the same everywhere: `npx -y @ustapdf/mcp` (Node.js 20+).
+The server is the same everywhere: `npx -y @ustapdf/mcp@latest` (Node.js 20+). With `@latest`, every restart of
+the AI app fetches the newest server; the editor warns when the app still runs an older one.
 
 | Client | Setup |
 |---|---|
 | Claude Desktop | Double-click the `.mcpb` file from the Releases page (no Node.js needed), or add the server to `claude_desktop_config.json` |
-| Claude Code | `claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp` |
-| Cursor | `~/.cursor/mcp.json`: `{ "mcpServers": { "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp"] } } }` |
-| VS Code | `.vscode/mcp.json`: `{ "servers": { "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp"] } } }` |
+| Claude Code | `claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp@latest` |
+| Cursor | `~/.cursor/mcp.json`: `{ "mcpServers": { "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp@latest"] } } }` |
+| VS Code | `.vscode/mcp.json`: `{ "servers": { "ustapdf": { "command": "npx", "args": ["-y", "@ustapdf/mcp@latest"] } } }` |
+| OpenAI Codex | `~/.codex/config.toml`: `[mcp_servers.ustapdf]` with `command = "npx"` and `args = ["-y", "@ustapdf/mcp@latest"]` |
+| Gemini CLI | `~/.gemini/settings.json`, same shape as Cursor |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json`, same shape as Cursor |
-| Remote / HTTP clients | `npx -y @ustapdf/mcp --http` serves MCP at `http://127.0.0.1:7801/mcp` |
+| Remote / HTTP clients | `npx -y @ustapdf/mcp@latest --http` serves MCP at `http://127.0.0.1:7801/mcp` |
 
-On Windows some clients cannot start `npx` directly: use `"command": "cmd", "args": ["/c", "npx", "-y", "@ustapdf/mcp"]`.
+On Windows some clients cannot start `npx` directly: use `"command": "cmd", "args": ["/c", "npx", "-y", "@ustapdf/mcp@latest"]`.
 Useful options: `--root <folder>` (where relative paths start), `--sandbox` (no files outside it),
 `--tools pages,content` (load fewer tools). See the README for all of them.

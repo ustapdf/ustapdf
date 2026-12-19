@@ -30,6 +30,8 @@ textarea { resize: vertical; }
 .search { width: 220px; min-width: 90px; }
 .pill { font-size: 12px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
 .pill.on { color: var(--ok); border-color: var(--ok); }
+.warnbox { border: 1px solid #e0a030; background: #fff6e0; color: #6b4200; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+.warnbox p { margin: 4px 0 0; }
 .pill.warn { color: #b26a00; border-color: #e0a030; background: #fff6e0; }
 .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .pageind { color: var(--muted); min-width: 70px; text-align: center; }

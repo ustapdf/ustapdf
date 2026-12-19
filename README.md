@@ -103,7 +103,7 @@ Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) için
   "mcpServers": {
     "ustapdf": {
       "command": "npx",
-      "args": ["-y", "@ustapdf/mcp"]
+      "args": ["-y", "@ustapdf/mcp@latest"]
     }
   }
 }
@@ -112,10 +112,10 @@ Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) için
 **Claude Code:**
 
 ```powershell
-claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp
+claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp@latest
 ```
 
-Cursor, VS Code, Windsurf gibi diğer MCP istemcilerinde de komut aynıdır: `npx -y @ustapdf/mcp`. Windows'ta bazı istemciler `npx`'i doğrudan başlatamaz; o zaman komutu `cmd`, argümanları `["/c", "npx", "-y", "@ustapdf/mcp"]` yapın.
+Cursor, VS Code, Windsurf gibi diğer MCP istemcilerinde de komut aynıdır: `npx -y @ustapdf/mcp@latest`. Windows'ta bazı istemciler `npx`'i doğrudan başlatamaz; o zaman komutu `cmd`, argümanları `["/c", "npx", "-y", "@ustapdf/mcp@latest"]` yapın.
 
 Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışır; Claude'un yaptığı değişiklikleri orada canlı görürsünüz.
 
@@ -138,7 +138,7 @@ npm run build
 
 > npm, paketlerin kurulum betiklerini onaysız çalıştırmayabilir. Masaüstü uygulaması için Electron'un kendi dosyasını indirmesi gerekir: `npm approve-scripts electron` komutunu çalıştırın (veya npm'in gösterdiği onay adımını izleyin), sonra `npm install`'ı tekrarlayın.
 
-Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y @ustapdf/mcp` yerine `node <klasör>/packages/mcp/dist/cli.js` yazın.
+Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y @ustapdf/mcp@latest` yerine `node <klasör>/packages/mcp/dist/cli.js` yazın.
 
 ### Yeni sürüm yayımlama (geliştiriciler için)
 
@@ -360,7 +360,7 @@ UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server.
 
 - **Live bridge:** while the editor is open, the AI's edits appear in it immediately, and the editor reports what the user is looking at and what they have selected.
 - **Built-in assistant:** the editor includes its own Claude assistant. It uses the user's own API key, defaults to Claude Opus 5.5, and has server-side refusal fallback enabled.
-- **Setup:** add `npx -y @ustapdf/mcp` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
+- **Setup:** add `npx -y @ustapdf/mcp@latest` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
 - **Beyond editing:**
   - Office ↔ PDF conversion: LibreOffice when installed, otherwise a built-in converter that draws charts, headers/footers with page fields, and footnotes.
   - Table extraction and visual diff.

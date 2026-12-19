@@ -48,6 +48,9 @@ textarea { resize: vertical; }
 .topbar .ptoggle { display: inline-flex; align-items: center; padding: 4px 7px; }
 .topbar .ptoggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .topbar .ptoggle[aria-pressed="true"] { background: var(--accent-soft, #e6eefc); border-color: var(--accent); color: var(--accent); }
+.topbar .tbicon { display: inline-flex; align-items: center; gap: 5px; }
+.topbar .tbicon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 900px) { .topbar .tblabel { display: none; } }
 /* hand tool: drag the pages around */
 body.mode-hand .viewer, body.space-pan .viewer { cursor: grab; }
 body.mode-hand .page .textLayer, body.space-pan .page .textLayer, body.mode-hand .page .annotationLayer, body.space-pan .page .annotationLayer { pointer-events: none; }

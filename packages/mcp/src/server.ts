@@ -1,6 +1,6 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { availableTools, callTool, document, engineOps, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
+import { availableTools, BUILD, callTool, document, engineOps, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
 import type { EditorBridge } from './bridge.js';
 
 export const SERVER_INSTRUCTIONS = `UstaPDF: a complete PDF editor for AI agents.
@@ -51,6 +51,7 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
   const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const list = availableTools({ files: !!ctx.files, engine: !!ctx.engine, ocr: !!ctx.engine?.ocr })
     .filter((t) => !cats || cats.has(t.category) || t.category === 'document');
+  let outdatedTold = false;
   for (const t of list) {
     server.registerTool(t.name, {
       title: t.title,
@@ -69,7 +70,11 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
       if (!r.isError && o.bridge?.connected && !t.annotations?.readOnly && typeof args?.page === 'number') {
         try { o.bridge.focus(ctx.ws.get(args.doc).id, args.page); } catch { /* ignore */ }
       }
-      return toMcp(r);
+      const res = toMcp(r);
+      // once: tell the AI that the user's editor is newer than this server
+      const note = o.bridge?.outdatedNote;
+      if (note && !outdatedTold) { outdatedTold = true; res.content.push({ type: 'text', text: note }); }
+      return res;
     });
   }
 
@@ -87,7 +92,8 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
       const text = bridge.connected
         ? `Editor connected (${bridge.connected} window${bridge.connected > 1 ? 's' : ''}).${doc ? ` Viewing "${doc.name}" [${doc.id}] page ${v.page}/${doc.pageCount}.` : ''}${v.selection?.text ? `\nSelected on p${v.selection.page}: "${v.selection.text}"` : ''}${v.tool ? `\nActive tool: ${v.tool}` : ''}`
         : `No editor connected.${o.editorUrl ? ` The editor is at ${o.editorUrl} (open_editor opens it); it connects to this server automatically.` : ' The user can open the UstaPDF editor; it connects automatically to this server.'}`;
-      return toMcp({ text, data: { connected: bridge.connected, view: v } });
+      const note = bridge.outdatedNote;
+      return toMcp({ text: note ? `${text}\n${note}` : text, data: { connected: bridge.connected, view: v, build: BUILD, newerEditor: bridge.newerEditor } });
     });
     if (o.editorUrl && o.openUrl) {
       const url = o.editorUrl;

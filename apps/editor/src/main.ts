@@ -1,6 +1,6 @@
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { callTool, fromBase64, toBase64, isPdf } from '@ustapdf/core';
+import { BUILD, callTool, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
@@ -304,9 +304,15 @@ window.addEventListener('beforeunload', (e) => {
 initWatchedFolders();
 watchBridge();
 initUpdates();
-startBridge((on) => {
-  bridgePill.classList.toggle('on', on);
-  bridgePill.lastChild!.textContent = on ? t.bridgeOn : t.bridgeOff;
+let versionWarned = false;
+startBridge((on, v) => {
+  // after an update Claude may still run the old MCP server (it starts it and keeps it until it restarts)
+  const warn = on && v && v.cmp !== 0 ? (v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld).replace('{server}', v.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD)) : '';
+  bridgePill.classList.toggle('on', on && !warn);
+  bridgePill.classList.toggle('warn', !!warn);
+  bridgePill.lastChild!.textContent = warn ? t.bridgeOnOld : on ? t.bridgeOn : t.bridgeOff;
+  bridgePill.title = warn || t.bridgeTip;
+  if (warn && !versionWarned) { versionWarned = true; toast(`⚠ ${warn}`, true, 15000); }
 });
 // ?open=<url> opens a PDF from the same origin (used by the MCP server's open_editor link)
 const openParam = new URLSearchParams(location.search).get('open');

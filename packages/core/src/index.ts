@@ -1,4 +1,5 @@
 export * from './util.js';
+export * from './build.js';
 export * from './fonts.js';
 export * from './engine.js';
 export * from './workspace.js';

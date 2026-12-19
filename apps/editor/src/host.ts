@@ -90,7 +90,17 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
     return { canvas, context: canvas.getContext('2d')! };
   },
   encode(canvas: HTMLCanvasElement, mime, quality) {
-    return new Promise((resolve, reject) => canvas.toBlob(async (b) => (b ? resolve(new Uint8Array(await b.arrayBuffer())) : reject(new Error('encode failed'))), mime, quality));
+    return new Promise((resolve, reject) => canvas.toBlob(async (b) => (b && b.type === mime ? resolve(new Uint8Array(await b.arrayBuffer())) : reject(new Error(`this browser cannot write ${mime}`))), mime, quality));
+  },
+  async decode(bytes) {
+    const bmp = await createImageBitmap(new Blob([bytes as BlobPart]));
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const c = canvas.getContext('2d')!;
+    c.drawImage(bmp, 0, 0);
+    bmp.close();
+    return c.getImageData(0, 0, canvas.width, canvas.height);
   },
 }, {
   standardFontDataUrl: `${ASSET_BASE}pdfjs/standard_fonts/`,

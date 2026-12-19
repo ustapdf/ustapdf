@@ -100,4 +100,44 @@ export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, o
     check(/1 page/.test(bad.text), 'missing sourcePage is explained');
     await call('close_document');
   }
+
+  // ---------------------------------------------------------------- #22 more image formats
+  {
+    const fx = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'fixtures');
+    for (const f of await fs.readdir(fx)) await fs.copyFile(path.join(fx, f), path.join(out, f));
+    await call('images_to_pdf', { paths: ['faks-g4.tif'], name: 'faks.pdf' });
+    const fd = ctx.ws.get();
+    check(fd.pageCount === 2, 'multi-page TIFF → one page per TIFF page');
+    check(fd.bytes.byteLength < 6000, `CCITT G4 scan kept as it is (${fd.bytes.byteLength} bytes for 2 pages)`);
+    const info = await call('get_info');
+    check(/288 ?x ?396|288×396|288 × 396/.test(info.text), `200 dpi scan → real paper size 288x396 pt (${/\d+(\.\d+)? ?[x×] ?\d+(\.\d+)?/.exec(info.text)?.[0]})`);
+    const fpx = await ctx.engine!.renderPixels!(fd.bytes, 2, { dpi: 72 });
+    const dark = (x: number, y: number) => { const i = (y * fpx.width + x) * 4; return fpx.data[i] < 160; };
+    // bar at 50–150 px, first ruled line at 400 px (200 dpi → 144 pt), in the second strip
+    check(dark(100, 30) && !dark(100, 100) && dark(100, 144), 'fax page 2 draws (black bar, white gap, ruled line) across both strips');
+    const colour = async (file: string) => {
+      const r = await call('images_to_pdf', { paths: [file], name: `${file}.pdf` });
+      const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 });
+      const at = (x: number, y: number) => { const i = (y * px.width + x) * 4; return [px.data[i], px.data[i + 1], px.data[i + 2]]; };
+      const tl = at(Math.round(px.width * 0.25), Math.round(px.height * 0.25)), br = at(Math.round(px.width * 0.75), Math.round(px.height * 0.75));
+      const ok = tl[0] > 150 && tl[2] < 90 && br[2] > 150 && br[0] < 90;
+      check(!r.isError && ok, `${file}: colours right (${tl} / ${br})`);
+    };
+    for (const f of ['renk-lzw.tif', 'renk-packbits.tif', 'renk-jpeg.tif', 'renk-8bit.bmp', 'renk-24bit.bmp', 'renk.webp', 'renk.gif']) await colour(f);
+    check((await call('images_to_pdf', { paths: ['bosluklu.pdf'] }, true)).isError === true, 'a non-image is refused');
+    // export: multi-page TIFF and WEBP, and back again
+    await call('select_document', { doc: 'faks.pdf' });
+    const ex = await call('export_images', { format: 'tiff', dpi: 100 });
+    check(/faks\.tif/.test(ex.text) && ((ex.data as any)?.files?.length === 1), 'TIFF export writes one multi-page file');
+    await call('images_to_pdf', { paths: ['faks.tif'], name: 'geri.pdf' });
+    check(ctx.ws.get().pageCount === 2, 'exported TIFF reads back with both pages');
+    const gi = await call('get_info');
+    check(/288 ?x ?396|288×396|288 × 396/.test(gi.text), 'exported TIFF keeps its resolution (same paper size)');
+    await call('select_document', { doc: 'faks.pdf' });
+    const wp = await call('export_images', { format: 'webp', pages: '1', dpi: 60 });
+    const wbytes = await fs.readFile(path.join(out, 'faks-p001.webp'));
+    check(!wp.isError && wbytes.subarray(8, 12).toString() === 'WEBP', 'WEBP export');
+    for (let i = 0; i < 11; i++) await callClose();
+    async function callClose() { if (ctx.ws.list().length) await call('close_document'); }
+  }
 }

@@ -27,6 +27,7 @@ import * as validation from './ops/validate.js';
 import * as autotag from './ops/autotag.js';
 import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
+import * as codec from './ops/imagecodec.js';
 
 /* ================================================================== types */
 
@@ -248,13 +249,14 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'images_to_pdf', title: 'Images to PDF', category: 'convert', needsFiles: true,
-    description: 'Build a PDF from PNG/JPEG images, one per page (e.g. scans or photos).',
+    description: 'Build a PDF from images, one per page (scans, photos): PNG, JPEG, TIFF (every page; fax/CCITT and JPEG TIFFs are kept as they are, no quality loss), BMP, WEBP, GIF (first frame). "fit" uses the file\'s own resolution when it has one, so a 300 dpi scan becomes its real paper size.',
     input: z.object({ paths: z.array(z.string()).min(1), size: z.union([z.literal('fit'), pageSize]).optional().describe('"fit" = page matches image (default), or a paper size'), margin: z.number().optional(), name: z.string().optional() }),
     async run(a, ctx) {
       const f = needFiles(ctx);
       const imgs = await Promise.all(a.paths.map((p) => f.read(p)));
-      const d = await ctx.ws.add(await convert.imagesToPdf(imgs, { size: a.size as any, margin: a.margin }), a.name ?? 'images.pdf', { origin: ctx.origin });
-      return { text: `Created ${describeDoc(ctx, d)} from ${imgs.length} image(s)`, data: ctx.ws.summary(d) };
+      const decode = ctx.engine?.decodeImage?.bind(ctx.engine);
+      const d = await ctx.ws.add(await convert.imagesToPdf(imgs, { size: a.size as any, margin: a.margin }, decode), a.name ?? 'images.pdf', { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, d)} from ${imgs.length} image file(s)`, data: ctx.ws.summary(d) };
     },
   }),
   tool({
@@ -1014,20 +1016,37 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true,
-    description: 'Save pages as PNG or JPEG files (thumbnails, slides, social posts).',
-    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg']).optional(), outputDir: z.string().optional().describe('Default: working folder') }),
+    description: 'Save pages as image files (thumbnails, slides, social posts, archiving): PNG, JPEG, WEBP or TIFF. TIFF writes ONE multi-page file unless multipage=false.',
+    input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg', 'webp', 'tiff']).optional(), multipage: z.boolean().optional().describe('TIFF only: all pages in one file (default true)'), outputDir: z.string().optional().describe('Default: working folder') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const e = needEngine(ctx);
       const f = needFiles(ctx);
       const { parsePages } = await import('./util.js');
+      const fmt = a.format ?? 'png';
+      const dpi = a.dpi ?? 150;
+      const dir = (name: string) => (a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name);
+      const ext = { png: 'png', jpeg: 'jpg', webp: 'webp', tiff: 'tif' }[fmt];
       const out: string[] = [];
-      for (const i of parsePages(a.pages, d.pageCount)) {
-        const r = await e.renderPage(d.bytes, i + 1, { dpi: a.dpi ?? 150, format: a.format ?? 'png', maxPixels: 12000 });
-        const name = `${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${a.format === 'jpeg' ? 'jpg' : 'png'}`;
-        out.push(await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, r.data));
+      const idx = parsePages(a.pages, d.pageCount);
+      if (fmt === 'png' || fmt === 'jpeg') {
+        for (const i of idx) {
+          const r = await e.renderPage(d.bytes, i + 1, { dpi, format: fmt, maxPixels: 12000 });
+          out.push(await f.write(dir(`${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${ext}`), r.data));
+        }
+      } else {
+        if (!e.renderPixels || !e.encodePixels) throw new PdfToolError('This host cannot write WEBP/TIFF images');
+        const tiffPages: { width: number; height: number; data: Uint8ClampedArray; dpi: number }[] = [];
+        for (const i of idx) {
+          const px = await e.renderPixels(d.bytes, i + 1, { dpi, maxPixels: 12000 });
+          const name = dir(`${baseName(d.name)}-p${String(i + 1).padStart(3, '0')}.${ext}`);
+          if (fmt === 'webp') out.push(await f.write(name, await e.encodePixels(px, 'image/webp')));
+          else if (a.multipage === false) out.push(await f.write(name, codec.encodeTiff([{ ...px, dpi: dpi * (px.width / (px.pageWidth * dpi / 72)) }])));
+          else tiffPages.push({ ...px, dpi: dpi * (px.width / (px.pageWidth * dpi / 72)) });
+        }
+        if (tiffPages.length) out.push(await f.write(dir(`${baseName(d.name)}.tif`), codec.encodeTiff(tiffPages)));
       }
-      return { text: `Wrote ${out.length} image(s):\n${out.join('\n')}`, data: { files: out } };
+      return { text: `Wrote ${out.length} image file(s):\n${out.join('\n')}`, data: { files: out } };
     },
   }),
   tool({

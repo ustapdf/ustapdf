@@ -1,5 +1,7 @@
 import { lang } from './i18n';
 import { h, modal } from './ui';
+import { desktop } from './app';
+import { checkForUpdates } from './update';
 
 declare const __APP_VERSION__: string;
 export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
@@ -73,6 +75,9 @@ export function showAbout() {
       : 'Released under the MIT license. Third-party components (pdf.js, veraPDF and others) keep their own licenses.'),
     h('p', {}, link(REPO, 'github.com/ustapdf/ustapdf'), ' · ', link(`${REPO}/blob/main/LICENSE`, tr ? 'Lisans' : 'License'),
       ' · ', link(`${REPO}/releases`, tr ? 'Sürümler' : 'Releases')),
+    desktop?.updateCheck ? h('p', {},
+      h('button', { onclick: () => void checkForUpdates(true) }, tr ? 'Güncellemeleri denetle' : 'Check for updates'), ' ',
+      h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: localStorage.getItem('ustapdf.updates') === 'on', onchange: (e: Event) => localStorage.setItem('ustapdf.updates', (e.target as HTMLInputElement).checked ? 'on' : 'off') }), tr ? ' Yeni sürümü haber ver' : ' Tell me about new versions')) : '',
   );
   void modal(tr ? 'Hakkında' : 'About', body, [{ label: tr ? 'Kapat' : 'Close', primary: true }]);
 }

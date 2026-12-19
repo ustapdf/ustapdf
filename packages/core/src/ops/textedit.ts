@@ -173,9 +173,9 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     hits = hits.filter((h) => h.rects.length && overlap(h.rects[0]))
       .sort((p, q) => Math.abs(p.rects[0].y - a.y) - Math.abs(q.rects[0].y - a.y) || Math.abs(p.rects[0].x - a.x) - Math.abs(q.rects[0].x - a.x))
       .slice(0, Math.min(o.limit ?? 500, 500));
-    if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`);
+    if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`, { next: 'check the area with get_text_layout, or call again without area' });
   }
-  if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`);
+  if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`, { why: 'the text is spelled differently in the file (spaces, hyphenation, letter case), split over lines, or the page is a scan without a text layer', next: 'search_text with a shorter part of it, or get_text to see the exact text; on a scanned page run ocr first (mode editable to edit it)' });
   const re = o.regex ? new RegExp(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
   // collect drawing jobs from the original rendering
   type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string; box?: InkBox; scan?: boolean };
@@ -210,7 +210,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     for (const r of all) jobs.push({ box: r === rect ? inkB : undefined, page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline, width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
   }
   const fit = o.fit ?? 'reflow';
-  if (!jobs.length) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support');
+  if (!jobs.length) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support', { next: 'cover the old text with whiteout and write the new text with add_text (rotate as needed)' });
   let src = bytes;
   if (o.secure) {
     const byPage = new Map<number, Rect[]>();

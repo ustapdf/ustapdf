@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { zipSync } from 'fflate';
-import type { Engine } from './engine.js';
+import type { Engine, Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
-import { PdfToolError, fromBase64, isPdf, toBase64 } from './util.js';
+import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, parsePages, toBase64 } from './util.js';
 import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Workflow, type WorkflowStore } from './workflows.js';
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
@@ -15,6 +15,10 @@ import * as eng from './ops/engineOps.js';
 import * as m3d from './ops/model3d.js';
 import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
+import * as mail from './ops/mail.js';
+import * as pptx from './ops/pptx.js';
+import * as pdfx from './ops/pdfx.js';
+import * as trust from './ops/trust.js';
 import * as textedit from './ops/textedit.js';
 import * as sign from './ops/sign.js';
 import * as pdfa from './ops/pdfa.js';
@@ -50,11 +54,39 @@ export interface ToolContext {
   http?: (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
   /** saved workflows (a JSON file on the desktop, localStorage in the browser) */
   workflows?: WorkflowStore;
+  /** the user's own time-stamp server (and login), used when a call gives none */
+  tsa?: { url?: string; username?: string; password?: string };
+  /**
+   * What an AI may read through this context (#12): only these pages, no page images, at most
+   * this many pages per call. Applies to the tools that return document content.
+   */
+  readScope?: ReadScope;
+  /**
+   * Signing certificates of the operating system (Windows certificate store, smart cards such as
+   * AKİS included): the private key never leaves it; the OS / card driver asks for the PIN.
+   */
+  certStore?: CertStore;
+  /** trusted root certificates (PEM or DER) for verify_signatures, e.g. Kamu SM roots */
+  trustRoots?: () => Promise<(Uint8Array | string)[]>;
+  /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
+  backups?: boolean;
 }
 
 /** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
 export const DEFAULT_TSA = 'http://timestamp.digicert.com';
-const tsaOf = (url?: string) => ({ url: url || DEFAULT_TSA });
+/** Time-stamp server for a call: the given URL (and credentials), else the host's configured one, else DEFAULT_TSA. */
+function tsaOf(ctx: ToolContext, a: { tsaUrl?: string; tsaUsername?: string; tsaPassword?: string }) {
+  const url = a.tsaUrl || ctx.tsa?.url || DEFAULT_TSA;
+  const sameAsConfigured = !!ctx.tsa?.url && url === ctx.tsa.url;
+  const username = a.tsaUsername ?? (sameAsConfigured ? ctx.tsa?.username : undefined);
+  const password = a.tsaPassword ?? (sameAsConfigured ? ctx.tsa?.password : undefined);
+  return { url, ...(username ? { username, password } : {}) };
+}
+const tsaArgs = {
+  tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default: the one configured by the user, else ${DEFAULT_TSA})`),
+  tsaUsername: z.string().optional().describe('For time-stamp servers that need a login (HTTP basic auth); usually configured by the user instead'),
+  tsaPassword: z.string().optional(),
+};
 
 export interface OfficeConverter {
   available(): Promise<boolean>;
@@ -71,6 +103,10 @@ export interface ToolResult {
   data?: unknown;
   images?: ToolImage[];
   isError?: boolean;
+  /** things the user should know even though the call succeeded */
+  warnings?: string[];
+  /** digital signatures that this call made invalid (the document was rewritten) */
+  signaturesInvalidated?: number;
 }
 
 export interface ToolAnnotations { readOnly?: boolean; destructive?: boolean; idempotent?: boolean; openWorld?: boolean }
@@ -107,9 +143,10 @@ const color = z.string().optional().describe('Colour: "#rrggbb", "rgb(r,g,b)" or
 const anchor = z.enum(['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right', 'bottom-left', 'bottom-center', 'bottom-right']);
 const pageSize = z.union([z.string(), z.tuple([z.number(), z.number()])]).describe('"A4", "A4-landscape", "Letter", "A3", "A5", "Legal" ... or [width, height] in points');
 const font = z.object({
-  family: z.string().optional().describe('"Helvetica" (default), "Times", "Courier", "Noto Sans", or a .ttf/.otf path. Non-Latin-1 text (e.g. Turkish ğ ş ı) automatically uses embedded Noto Sans.'),
+  family: z.string().optional().describe('"Helvetica" (default), "Times", "Courier", "Noto Sans", "Noto Serif", or a .ttf/.otf path. Non-Latin-1 text (e.g. Turkish ğ ş ı) automatically uses an embedded Noto font of the same kind (sans, serif for Times, mono for Courier).'),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
+  embed: z.boolean().optional().describe('Always embed the font (no standard-14 font even for plain Latin text): exact look on every machine, needed for PDF/A'),
 });
 const fileOrData = (what: string) => ({
   path: z.string().optional().describe(`${what} file path`),
@@ -158,7 +195,7 @@ function baseName(name: string) {
 }
 
 function needEngine(ctx: ToolContext): Engine {
-  if (!ctx.engine) throw new PdfToolError('Rendering engine not available');
+  if (!ctx.engine) throw new PdfToolError('Rendering engine not available', { next: 'use the UstaPDF MCP server or the editor, which include it' });
   return ctx.engine;
 }
 
@@ -185,7 +222,7 @@ export const tools: ToolDef[] = [
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin });
       const info = await document.getInfo(d.bytes);
-      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}`, data: { ...ctx.ws.summary(d), info } };
+      return { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${countSignatures(d.bytes) ? `\nDigitally signed (${countSignatures(d.bytes)} signature${countSignatures(d.bytes) === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: countSignatures(d.bytes) } };
     },
   }),
   tool({
@@ -239,8 +276,8 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'save_pdf', title: 'Save PDF', category: 'document', needsFiles: true,
-    description: 'Write a document to disk. Without path it overwrites the file it was opened from. Optionally password-protect the written file (AES-256) without changing the open copy.',
-    input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
+    description: 'Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (backup=false skips this). Optionally password-protect the written file (AES-256) without changing the open copy.',
+    input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), backup: z.boolean().optional().describe('Keep the replaced file as <name>.bak.pdf (default true, once per file per session)'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
     annotations: { destructive: true },
     async run(a, ctx) {
       const f = needFiles(ctx);
@@ -255,9 +292,22 @@ export const tools: ToolDef[] = [
         try { await f.read(a.path); exists = true; } catch { /* does not exist */ }
         if (exists) throw new PdfToolError(`"${a.path}" already exists. Pass overwrite=true to replace it.`);
       }
+      // keep what is being replaced, once per file per session (#3)
+      let backup: string | undefined;
+      if (a.backup ?? ctx.backups ?? true) {
+        const key = resolved;
+        if (!backedUp.has(key)) {
+          let old: Uint8Array | undefined;
+          try { old = await f.read(target); } catch { /* new file */ }
+          if (old && !sameBytes(old, out)) {
+            backup = await f.write(backupName(target), old);
+            backedUp.add(key);
+          }
+        }
+      }
       const written = await f.write(target, out);
       ctx.ws.markSaved(d, a.userPassword || a.ownerPassword ? d.path : written, ctx.origin);
-      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}`, data: { path: written, bytes: out.byteLength } };
+      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}${backup ? `\nPrevious version kept as ${backup}` : ''}`, data: { path: written, bytes: out.byteLength, backup } };
     },
   }),
   tool({
@@ -789,14 +839,32 @@ export const tools: ToolDef[] = [
       sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
       areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
       metadata: z.boolean().optional().describe('Clear title, author, subject, keywords and XMP metadata too (default true)'),
+      preview: z.boolean().optional().describe('Only show what would be removed (matches marked on page images); the document is not changed. Use it to let the user confirm first.'),
     }),
     annotations: { destructive: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
-      const areas = [...(a.areas ?? [])];
-      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects });
-      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects });
+      const areas: { page: number; rects: Rect[]; label?: string }[] = [...(a.areas ?? [])];
+      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects, label: h.text });
+      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects, label: `${h.kind}: ${h.text}` });
       if (!areas.length) return { text: 'Nothing matched — no changes made.' };
+      if (a.preview) {
+        const e = needEngine(ctx);
+        const byPage = new Map<number, Rect[]>();
+        for (const x of areas) byPage.set(x.page, [...(byPage.get(x.page) ?? []), ...x.rects]);
+        const pages = [...byPage.keys()].sort((x, y) => x - y);
+        const images: ToolImage[] = [];
+        for (const p of pages.slice(0, 4)) {
+          const r = await e.renderPage(d.bytes, p, { dpi: 80, marks: byPage.get(p), format: 'png' });
+          images.push({ data: r.data, mimeType: r.mimeType });
+        }
+        const list = areas.filter((x) => x.label).slice(0, 30).map((x) => `  p.${x.page}: ${x.label}`);
+        return {
+          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s) on page(s) ${pages.join(', ')} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}\nThose pages would become images (run ocr afterwards if they must stay searchable). Run redact again without preview to apply; it can be undone until the file is saved.`,
+          images,
+          data: { preview: true, pages, areas },
+        };
+      }
       let pagesDone: number[] = [];
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
         const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata });
@@ -1007,12 +1075,18 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_document', title: 'Convert PDF to Word / Excel / Markdown / HTML', category: 'convert', needsEngine: true,
-    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over.',
-    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)') }),
+    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true,
+    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
+    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
+      if (a.format === 'pptx') {
+        const info = await document.getInfo(d.bytes);
+        const r = await pptx.pdfToPptx(ctx.engine, d.bytes, { pages: a.pages, mode: a.slides, dpi: a.dpi, title: info.metadata.title ?? base });
+        const p = await needFiles(ctx).write(a.path ?? `${base}.pptx`, r.pptx);
+        return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes } };
+      }
       if (a.format === 'xlsx') {
         const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
         const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
@@ -1037,14 +1111,49 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'convert_to_pdf', title: 'Office / HTML to PDF', category: 'convert',
-    description: 'Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.',
-    input: z.object({ ...fileOrData('Source'), html: z.string().optional().describe('Inline HTML instead of a file'), name: z.string().optional().describe('Source file name incl. extension (needed with base64)'), engine: z.enum(['auto', 'builtin', 'libreoffice']).optional().describe('Default auto') }),
+    description: 'Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown, text, e-mail (.eml, Outlook .msg) or EPUB to a NEW PDF. E-mails get a header block (from, to, date, subject) and their attachments embedded as PDF attachments (attachments=append adds PDF and image attachments as pages instead). When LibreOffice is installed it is used for exact layout and also handles .doc/.xls/.ppt/.odt/.rtf; otherwise the built-in converter (text, styles, lists, tables, images; no charts) is used. HTML can also be given inline.',
+    input: z.object({ ...fileOrData('Source'), html: z.string().optional().describe('Inline HTML instead of a file'), name: z.string().optional().describe('Source file name incl. extension (needed with base64)'), engine: z.enum(['auto', 'builtin', 'libreoffice']).optional().describe('Default auto'), attachments: z.enum(['embed', 'append', 'none']).optional().describe('E-mail attachments: embed (default) as PDF attachments; append PDF/image attachments as pages (others are embedded); none') }),
     async run(a, ctx) {
       let bytes: Uint8Array, name: string;
       if (a.html !== undefined) { bytes = new TextEncoder().encode(a.html); name = a.name ?? 'page.html'; }
       else { bytes = await readInput(ctx, a, 'source file'); name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document'); }
-      const kind = office.officeKind(name, bytes);
       const outName = `${name.replace(/\.[^.]+$/, '')}.pdf`;
+      const ext = name.toLowerCase().split('.').pop();
+      const isMsg = ext === 'msg' || (bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0 && ext !== 'doc' && ext !== 'xls' && ext !== 'ppt');
+      if (ext === 'eml' || isMsg || ext === 'epub') {
+        // e-mail and EPUB: always the built-in converter (LibreOffice does not read them)
+        const title = name.replace(/\.[^.]+$/, '');
+        let pdf: Uint8Array, notes: string[], extra = '';
+        if (ext === 'epub') {
+          const e = mail.epubToHtml(bytes);
+          ({ pdf, warnings: notes } = await office.htmlToPdf(e.html, ctx.fonts, { title: e.title, images: e.images }));
+        } else {
+          const m = isMsg ? mail.parseMsg(bytes) : mail.parseEml(bytes);
+          const r = mail.mailToHtml(m);
+          ({ pdf, warnings: notes } = await office.htmlToPdf(r.html, ctx.fonts, { title: m.subject || title }));
+          const mode = a.attachments ?? 'embed';
+          const appended: string[] = [], embedded: string[] = [];
+          for (const att of mode === 'none' ? [] : r.attachments) {
+            const attPdf = /pdf/i.test(att.mime) || /\.pdf$/i.test(att.name) || isPdf(att.data);
+            const isImg = /^image\/(png|jpe?g)$/i.test(att.mime) || /\.(png|jpe?g)$/i.test(att.name);
+            if (mode === 'append' && (attPdf || isImg)) {
+              try {
+                const more = attPdf ? att.data : await convert.imagesToPdf([att.data], { size: 'fit' });
+                pdf = await pages.merge([{ bytes: pdf }, { bytes: more }]);
+                appended.push(att.name);
+                continue;
+              } catch (e: any) { notes.push(`${att.name} could not be appended (${e?.message ?? e}); embedded instead`); }
+            }
+            pdf = await document.addAttachment(pdf, att.data, att.name, { mimeType: att.mime });
+            embedded.push(att.name);
+          }
+          if (appended.length) extra += `\nAppended as pages: ${appended.join(', ')}`;
+          if (embedded.length) extra += `\nEmbedded attachments: ${embedded.join(', ')}`;
+        }
+        const d = await ctx.ws.add(pdf, outName, { origin: ctx.origin });
+        return { text: `Converted ${name} with the built-in converter → ${describeDoc(ctx, d)}${extra}${notes.length ? `\nNotes: ${[...new Set(notes)].join('; ')}` : ''}`, data: { ...ctx.ws.summary(d), via: 'built-in converter', warnings: notes } };
+      }
+      const kind = office.officeKind(name, bytes);
       const warnings: string[] = [];
       let pdf: Uint8Array | undefined;
       let via = 'built-in converter';
@@ -1053,7 +1162,7 @@ export const tools: ToolDef[] = [
           if (a.engine === 'libreoffice' || !kind) throw new PdfToolError(`LibreOffice conversion failed: ${e?.message ?? e}`);
           warnings.push(`LibreOffice failed (${e?.message ?? e}); used the built-in converter`);
         }
-      } else if (a.engine === 'libreoffice') throw new PdfToolError('LibreOffice is not available here');
+      } else if (a.engine === 'libreoffice') throw new PdfToolError('LibreOffice is not available here', { next: 'leave engine out to use the built-in converter (docx, xlsx, pptx, html, md, txt), or install LibreOffice (USTAPDF_SOFFICE points to it)' });
       if (!pdf) {
         if (!kind) throw new PdfToolError(`Unsupported file type "${name}" for the built-in converter (supported: docx, xlsx, csv, pptx, html, md, txt; others need LibreOffice)`);
         const title = name.replace(/\.[^.]+$/, '');
@@ -1076,10 +1185,10 @@ export const tools: ToolDef[] = [
   tool({
     name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
     description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. Regex replacement supports $1 groups.',
-    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof textedit.replaceText>> | undefined;
-      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, ctx.fonts, b, a); return res.bytes; });
+      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts, b, a); return res.bytes; });
       r.text = `✓ Replaced ${res!.replaced} occurrence(s)\n` + res!.matches.slice(0, 20).map((m) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`).join('\n') + `\n${res!.note}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), matches: res!.matches } };
     },
@@ -1118,26 +1227,38 @@ export const tools: ToolDef[] = [
     name: 'sign_pdf', title: 'Digitally sign (certificate)', category: 'security',
     description: `Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time-stamp from a time-stamp authority (proves when it was signed; only a hash is sent to the TSA); ltv=true then embeds certificate chains and revocation data (OCSP/CRL) so the signature stays verifiable after the certificate expires. Optional visible signature box with name, date, reason and a hand-written signature image. Do this LAST: any later edit invalidates the signature (a further sign_pdf, add_ltv or timestamp_pdf is fine — they are added as incremental updates). For a picture of a signature only, use add_image instead. ${COORDS}`,
     input: z.object({
-      doc, certificatePath: z.string().optional().describe('.p12 / .pfx file'), certificateBase64: z.string().optional(), password: z.string().describe('Certificate password'),
+      doc, certificatePath: z.string().optional().describe('.p12 / .pfx file'), certificateBase64: z.string().optional(), password: z.string().optional().describe('Certificate password (.p12/.pfx)'),
+      storeCertificate: z.string().optional().describe('Sign with a certificate from the system store / smart card instead (e-imza): its id or part of its name, from list_signing_certificates. The PIN is asked by the system, never by UstaPDF.'),
       reason: z.string().optional(), location: z.string().optional(), contact: z.string().optional(), name: z.string().optional().describe('Signer name shown (default: from certificate)'),
       page: z.number().int().min(1).optional().describe('Page of the visible signature'), x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
       imagePath: z.string().optional().describe('PNG/JPEG of a hand-written signature for the box'), text: z.string().optional().describe('Extra line in the box'), fieldName: z.string().optional(),
       timestamp: z.boolean().optional().describe('Add a signature time-stamp from a time-stamp authority (network)'),
-      tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default ${DEFAULT_TSA})`),
+      ...tsaArgs,
       ltv: z.boolean().optional().describe('Also embed long-term validation data (certificate chain, OCSP/CRL; network)'),
       format: z.enum(['pades', 'pkcs7']).optional().describe('pades (default, ETSI.CAdES.detached) or pkcs7 (adbe.pkcs7.detached, for very old readers)'),
     }),
     async run(a, ctx) {
-      const p12 = await readInput(ctx, { path: a.certificatePath, base64: a.certificateBase64 }, 'certificate');
+      let external: sign.ExternalSigner | undefined;
+      if (a.storeCertificate) {
+        if (!ctx.certStore) throw new PdfToolError('This host has no access to a system certificate store', { why: 'smart-card / store signing is available in the desktop app and the MCP server on Windows', next: 'export the certificate as .p12/.pfx (when the card allows it) or sign on Windows' });
+        const store = ctx.certStore;
+        const list = await store.list();
+        const want = a.storeCertificate.toLowerCase();
+        const hits = list.filter((c) => c.id.toLowerCase() === want || c.subject.toLowerCase().includes(want));
+        if (hits.length !== 1) throw new PdfToolError(hits.length ? `"${a.storeCertificate}" matches ${hits.length} certificates` : `No signing certificate matches "${a.storeCertificate}"`, { next: `use list_signing_certificates and give the id${list.length ? `; available: ${list.map((c) => `${c.subject} [${c.id.slice(0, 8)}]`).join(', ')}` : ' (none found: is the card inserted and its driver installed?)'}` });
+        const c = hits[0];
+        external = { certificate: c.certificate, chain: await store.chain(c.id).catch(() => []), signHash: (d) => store.signHash(c.id, d) };
+      }
+      const p12 = external ? undefined : await readInput(ctx, { path: a.certificatePath, base64: a.certificateBase64 }, 'certificate');
       const image = a.imagePath ? await needFiles(ctx).read(a.imagePath) : undefined;
       const visible = a.x !== undefined && a.y !== undefined;
       let res: Awaited<ReturnType<typeof sign.signPdf>> | undefined;
       let ltv: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
       const r = await change(ctx, a.doc, 'digital signature', async (b) => {
         res = await sign.signPdf(b, ctx.fonts, {
-          p12, password: a.password, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
+          p12, password: a.password, external, reason: a.reason, location: a.location, contact: a.contact, name: a.name, fieldName: a.fieldName, page: a.page,
           rect: visible ? { x: a.x!, y: a.y!, width: a.width ?? 180, height: a.height ?? 55 } : undefined, image, text: a.text,
-          format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined, http: ctx.http,
+          format: a.format, timestamp: a.timestamp || a.tsaUrl ? tsaOf(ctx, a) : undefined, http: ctx.http,
         });
         if (!a.ltv) return res.bytes;
         ltv = await sign.addLtv(res.bytes, { http: ctx.http });
@@ -1153,15 +1274,33 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'list_signing_certificates', title: 'Signing certificates (smart card / system)', category: 'security',
+    description: 'List the certificates with a private key in the operating system\'s certificate store, including smart cards and USB tokens (e-imza, e.g. AKİS) whose driver puts them there. Give one to sign_pdf as storeCertificate. The private key stays on the card; the PIN is asked by the system when signing.',
+    input: z.object({}),
+    annotations: { readOnly: true },
+    async run(_a, ctx) {
+      if (!ctx.certStore) return { text: 'No system certificate store here: store and smart-card signing works in the desktop app and the MCP server on Windows. Elsewhere sign with a .p12/.pfx file.', data: { certificates: [] } };
+      const list = await ctx.certStore.list();
+      const now = Date.now();
+      return {
+        text: list.length ? `${ctx.certStore.name}: ${list.length} certificate(s)\n${list.map((c) => `• ${c.subject} — issuer ${c.issuer} — valid until ${c.notAfter.slice(0, 10)}${Date.parse(c.notAfter) < now ? ' (EXPIRED)' : ''}${c.smartCard ? ' — smart card' : ''} [id ${c.id}]`).join('\n')}` : `${ctx.certStore.name}: no certificates with a private key (insert the card; its driver must be installed)`,
+        data: { store: ctx.certStore.name, certificates: list.map(({ certificate: _c, ...rest }) => rest) },
+      };
+    },
+  }),
+  tool({
     name: 'verify_signatures', title: 'Verify signatures', category: 'security',
-    description: 'Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. Trust chains are not checked against a certificate store.',
-    input: z.object({ doc }),
+    description: 'Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. The certificate chain is built to the trust list (the host\'s trusted roots, e.g. Kamu SM, plus trustedRoots), with each certificate\'s validity at signing time and its revocation status from the OCSP/CRL data embedded in the document (no network), and qualified-certificate markers (ETSI QC statements) are reported.',
+    input: z.object({ doc, trustedRoots: z.array(z.string()).optional().describe('Extra trusted root certificate files (.pem/.crt/.cer) for this check') }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const src = a.doc ? await pdfSource(ctx, a.doc) : { bytes: ctx.ws.get().bytes, name: ctx.ws.get().name };
-      const r = await sign.verifySignatures(src.bytes);
+      const files: (Uint8Array | string)[] = [...(ctx.trustRoots ? await ctx.trustRoots() : [])];
+      for (const p of a.trustedRoots ?? []) files.push(await needFiles(ctx).read(p));
+      const roots = trust.parseCertificates(files).certs;
+      const r = await sign.verifySignatures(src.bytes, { roots });
       return {
-        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
+        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.chain?.chain.length ? `\n  chain: ${s.chain.chain.map((l) => `${l.subject}${l.validAtSigning ? '' : ' (expired at signing)'} [${l.revocation}${l.source && l.source !== 'trust anchor' ? `, ${l.source}` : ''}]`).join(' → ')}` : ''}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
         data: r,
       };
     },
@@ -1170,11 +1309,11 @@ export const tools: ToolDef[] = [
   tool({
     name: 'add_ltv', title: 'Long-term validation (LTV)', category: 'security',
     description: 'Make the existing signatures verifiable long-term (PAdES B-LT): download each signer\'s and time-stamp authority\'s certificate chain and revocation data (OCSP responses / CRLs) and embed them in the document security store (DSS) as an incremental update, so the signatures stay valid. timestamp=true then adds a document time-stamp (PAdES B-LTA). Needs network access; existing signatures stay intact.',
-    input: z.object({ doc, timestamp: z.boolean().optional().describe('Add a document time-stamp afterwards (B-LTA)'), tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    input: z.object({ doc, timestamp: z.boolean().optional().describe('Add a document time-stamp afterwards (B-LTA)'), ...tsaArgs }),
     annotations: { openWorld: true },
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof sign.addLtv>> | undefined;
-      const r = await change(ctx, a.doc, 'long-term validation data', async (b) => { res = await sign.addLtv(b, { http: ctx.http, timestamp: a.timestamp || a.tsaUrl ? tsaOf(a.tsaUrl) : undefined }); return res.bytes; });
+      const r = await change(ctx, a.doc, 'long-term validation data', async (b) => { res = await sign.addLtv(b, { http: ctx.http, timestamp: a.timestamp || a.tsaUrl ? tsaOf(ctx, a) : undefined }); return res.bytes; });
       const x = res!;
       r.text = `✓ Validation data for ${x.signatures} signature(s)/time-stamp(s): ${x.certs} certificate(s), ${x.ocsps} OCSP response(s), ${x.crls} CRL(s)${x.timestamp ? `\n✓ Document time-stamp ${x.timestamp.time} (${x.timestamp.tsa ?? 'TSA'})` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), certs: x.certs, ocsps: x.ocsps, crls: x.crls, notes: x.notes, timestamp: x.timestamp } };
@@ -1183,17 +1322,29 @@ export const tools: ToolDef[] = [
   tool({
     name: 'timestamp_pdf', title: 'Document time-stamp', category: 'security',
     description: 'Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificate needed. Only a hash of the document is sent to the TSA. Added as an incremental update, so existing signatures stay valid.',
-    input: z.object({ doc, tsaUrl: z.string().optional().describe(`Default ${DEFAULT_TSA}`) }),
+    input: z.object({ doc, ...tsaArgs }),
     annotations: { openWorld: true },
     async run(a, ctx) {
       let res: Awaited<ReturnType<typeof sign.timestampPdf>> | undefined;
-      const r = await change(ctx, a.doc, 'document time-stamp', async (b) => { res = await sign.timestampPdf(b, { tsa: tsaOf(a.tsaUrl), http: ctx.http }); return res.bytes; });
+      const r = await change(ctx, a.doc, 'document time-stamp', async (b) => { res = await sign.timestampPdf(b, { tsa: tsaOf(ctx, a), http: ctx.http }); return res.bytes; });
       r.text = `✓ Time-stamped ${res!.time} by ${res!.tsa ?? 'the TSA'} (field ${res!.field})\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), field: res!.field, time: res!.time, tsa: res!.tsa } };
     },
   }),
 
   /* -------------------------------------------------------------- archiving & accessibility */
+  tool({
+    name: 'convert_to_pdfx', title: 'Convert to PDF/X (print)', category: 'convert',
+    description: 'Prepare the document for professional printing as PDF/X: embeds missing fonts, sets trim and bleed boxes, adds the output intent (the printing condition with its ICC profile), the PDF/X version in Info and XMP, and removes JavaScript. level x4 (default) keeps colours and transparency as they are. level x1a requires the content to be CMYK/grey without transparency already (it is checked, not converted) and a CMYK profile. Pass the print shop\'s ICC profile (e.g. FOGRA39 / FOGRA51); without one sRGB is used. There is no free PDF/X validator: preflight before printing.',
+    input: z.object({ doc, level: z.enum(['x4', 'x1a']).optional(), iccProfile: z.string().optional().describe('Path of the .icc output profile'), iccProfileBase64: z.string().optional().describe('The .icc profile as base64 (alternative to iccProfile)'), outputCondition: z.string().optional().describe('Output condition identifier, e.g. "FOGRA39" (default: the profile description)'), bleedMm: z.number().min(0).max(20).optional().describe('Bleed around the trim box in mm (default 0)') }),
+    async run(a, ctx) {
+      const icc = a.iccProfileBase64 ? fromBase64(a.iccProfileBase64) : a.iccProfile ? await needFiles(ctx).read(a.iccProfile) : undefined;
+      let res: Awaited<ReturnType<typeof pdfx.convertToPdfx>> | undefined;
+      const r = await change(ctx, a.doc, `convert to PDF/X-${a.level === 'x1a' ? '1a' : '4'}`, async (b) => { res = await pdfx.convertToPdfx(ctx.fonts, b, { level: a.level, iccProfile: icc, outputCondition: a.outputCondition, bleed: (a.bleedMm ?? 0) / 25.4 * 72 }); return res.bytes; });
+      r.text = `✓ ${res!.level}${res!.fixes.length ? `\nFixes:\n- ${res!.fixes.join('\n- ')}` : ''}${res!.warnings.length ? `\nWarnings:\n- ${res!.warnings.join('\n- ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), level: res!.level, fixes: res!.fixes, warnings: res!.warnings } };
+    },
+  }),
   tool({
     name: 'convert_to_pdfa', title: 'Convert to PDF/A (archive)', category: 'convert',
     description: 'Make the document PDF/A for long-term archiving (e-Devlet / KEP / e-Arşiv style requirements): embeds substitutes for non-embedded fonts, removes JavaScript and forbidden actions/multimedia, fixes annotation flags and form appearances, adds sRGB output intent, XMP metadata and file ID. Level 2b by default; 3b keeps any attachments. Pages using fonts that cannot be embedded are rasterised. The result is validated with veraPDF (the reference PDF/A validator) when the host has it.',
@@ -1615,23 +1766,157 @@ tools.push(tool({
   },
 }) as ToolDef);
 
+/** What cannot be recovered once the result is saved over the original (#39). */
+const IRREVERSIBLE: Record<string, string> = {
+  redact: 'the removed text and images are destroyed, not hidden',
+  sanitize: 'removed scripts, attachments, metadata and hidden data are gone',
+  flatten: 'annotations and form fields become fixed page content and can no longer be edited',
+  compress_as_images: 'pages become pictures: text, links and form fields are gone',
+  encrypt_pdf: 'the file opens only with the password; a lost password cannot be recovered',
+  delete_pages: 'the deleted pages are gone',
+  remove_annotations: 'the removed comments are gone',
+  remove_attachments: 'the removed files are gone',
+};
+for (const t of tools) {
+  const why = IRREVERSIBLE[t.name];
+  if (why) t.description += ` IRREVERSIBLE once saved: ${why}. Until save_pdf, undo restores the document; ask the user before saving over the original.`;
+}
+
 export const toolMap = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
 
 /* ================================================================== invocation */
 
 /** Validate arguments and run a tool, turning every failure into a readable error result. */
+export interface StoreCertificate { id: string; subject: string; issuer: string; notAfter: string; provider?: string; smartCard: boolean; certificate: Uint8Array }
+export interface CertStore {
+  /** where the certificates come from, e.g. "Windows certificate store" */
+  name: string;
+  list(): Promise<StoreCertificate[]>;
+  /** issuer chain of a certificate, DER (without the certificate itself) */
+  chain(id: string): Promise<Uint8Array[]>;
+  /** RSA PKCS#1 v1.5 signature over a SHA-256 digest; may show the PIN dialog */
+  signHash(id: string, digest: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface ReadScope {
+  /** page selection the AI may read, e.g. "1-3" (default all) */
+  pages?: string;
+  /** page images (render_page, rendered previews) allowed (default true) */
+  images?: boolean;
+  /** most pages one call may read (default unlimited) */
+  maxPages?: number;
+}
+
+/** Tools that hand document content to the caller, and the argument naming their pages. */
+const CONTENT_TOOLS: Record<string, 'pages' | 'page'> = {
+  get_text: 'pages', get_text_layout: 'page', render_page: 'page', search_text: 'pages', extract_tables: 'pages',
+  find_sensitive_data: 'pages', compare_visual: 'pages',
+};
+
+/** Apply ctx.readScope to a content tool call: returns an error, or the (narrowed) arguments. */
+function scopeArgs(name: string, args: any, ctx: ToolContext): { error?: PdfToolError; args?: any } {
+  const s = ctx.readScope;
+  const kind = CONTENT_TOOLS[name];
+  if (!s || !kind) return { args };
+  if (s.images === false && (name === 'render_page' || name === 'compare_visual')) {
+    return { error: new PdfToolError(`${name} is turned off: the user does not allow page images to be sent`, { next: 'work with get_text / search_text instead' }) };
+  }
+  let d: DocEntry;
+  try { d = ctx.ws.get(args.doc); } catch { return { args }; }
+  const allowed = s.pages ? new Set(parsePages(s.pages, d.pageCount)) : undefined;
+  const requested = kind === 'page' ? [Number(args.page) - 1] : parsePages(args.pages, d.pageCount);
+  const inScope = allowed ? requested.filter((p) => allowed.has(p)) : requested;
+  if (kind === 'page' && !inScope.length) {
+    return { error: new PdfToolError(`Page ${args.page} is outside what the user allows to be read (pages ${s.pages})`, { next: 'ask the user to allow it, or work with the allowed pages' }) };
+  }
+  if (!inScope.length) return { error: new PdfToolError(`None of the requested pages may be read (allowed: ${s.pages})`, { next: 'ask the user to allow them' }) };
+  if (s.maxPages && inScope.length > s.maxPages) {
+    return { error: new PdfToolError(`This would read ${inScope.length} pages; the user allows at most ${s.maxPages} per call`, { next: `give pages (at most ${s.maxPages}), or ask the user to read more` }) };
+  }
+  if (kind === 'pages' && allowed && (inScope.length !== requested.length || args.pages === undefined)) {
+    return { args: { ...args, pages: inScope.map((p) => p + 1).join(',') } };
+  }
+  return { args };
+}
+
+/** Files already backed up in this session (only the version before the first overwrite is kept). */
+const backedUp = new Set<string>();
+/** "a/sozlesme.pdf" → "a/sozlesme.bak.pdf" */
+export function backupName(p: string): string {
+  return /\.pdf$/i.test(p) ? p.replace(/\.pdf$/i, (m) => `.bak${m}`) : `${p}.bak.pdf`;
+}
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Byte arrays whose signatures an earlier edit already invalidated (undo brings the old array back). */
+const signaturesBroken = new WeakSet<Uint8Array>();
+
 export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<ToolResult> {
   const t = toolMap.get(name);
-  if (!t) return { isError: true, text: `Unknown tool "${name}"` };
-  const parsed = t.input.safeParse(rawArgs ?? {});
+  if (!t) {
+    const near = closestTool(name);
+    return errorResult(new PdfToolError(`Unknown tool "${name}"`, { next: near ? `did you mean ${near}?` : 'list_documents, open_pdf, get_text, render_page and save_pdf are the basics; the tool list has the rest' }));
+  }
+  const parsed0 = t.input.safeParse(rawArgs ?? {});
+  const scoped = parsed0.success ? scopeArgs(name, parsed0.data, ctx) : {};
+  if (scoped.error) return errorResult(scoped.error);
+  const parsed = parsed0.success ? { success: true as const, data: scoped.args } : parsed0;
   if (!parsed.success) {
-    return { isError: true, text: `Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
+    return errorResult(new PdfToolError(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, { next: 'fix the listed arguments as the tool schema describes and call again' }));
   }
+  // remember which documents were signed, to warn when an edit invalidates their signatures (#2)
+  const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
-    return await t.run(parsed.data, ctx);
+    const r = await t.run(parsed.data, ctx);
+    if (ctx.readScope?.images === false && r.images?.length && CONTENT_TOOLS[name]) delete r.images;
+    if (!r.isError) {
+      for (const d of ctx.ws.list()) {
+        const b = before.get(d.id);
+        if (!b || b.version === d.version) continue;
+        // signatures already broken by an earlier edit: no new warning
+        if (signaturesBroken.has(b.bytes)) { signaturesBroken.add(d.bytes); continue; }
+        const n = countSignatures(b.bytes);
+        if (!n || isIncrementalOf(b.bytes, d.bytes)) continue;
+        signaturesBroken.add(d.bytes);
+        const warning = `⚠ "${d.name}" had ${n} digital signature${n === 1 ? '' : 's'}; this change rewrote the file, so ${n === 1 ? 'it is' : 'they are'} no longer valid. Undo restores ${n === 1 ? 'it' : 'them'}; to keep a valid signature, make edits before signing (timestamp_pdf and add_ltv keep signatures).`;
+        r.text = `${r.text}\n${warning}`;
+        r.warnings = [...(r.warnings ?? []), warning];
+        r.signaturesInvalidated = (r.signaturesInvalidated ?? 0) + n;
+      }
+    }
+    return r;
   } catch (e: any) {
-    return { isError: true, text: e instanceof PdfToolError ? e.message : `${name} failed: ${e?.message ?? e}` };
+    if (e instanceof PdfToolError) return errorResult(e);
+    // an unexpected failure: usually a PDF construct the library does not handle
+    return errorResult(new PdfToolError(`${name} failed: ${e?.message ?? e}`, { why: 'an unexpected problem, often an unusual or damaged structure in this PDF', next: 'the document is unchanged; try the step on fewer pages, or optimize the document first and retry; if it keeps failing, report it with the file at github.com/ustapdf/ustapdf/issues' }));
   }
+}
+
+/** Error result: what failed, why (when known) and the next step, also as data.error. */
+function errorResult(e: PdfToolError): ToolResult {
+  return {
+    isError: true,
+    text: `${e.message}${e.why ? `\nWhy: ${e.why}` : ''}${e.next ? `\nNext: ${e.next}` : ''}`,
+    data: { error: { message: e.message, why: e.why, next: e.next } },
+  };
+}
+
+/** Nearest tool name to a mistyped one (edit distance ≤ 3, or a shared word). */
+function closestTool(name: string): string | undefined {
+  const dist = (a: string, b: string) => {
+    const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = d[0]; d[0] = i;
+      for (let j = 1; j <= b.length; j++) { const tmp = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = tmp; }
+    }
+    return d[b.length];
+  };
+  let best: string | undefined, bestD = 4;
+  for (const t of tools) { const x = dist(name.toLowerCase(), t.name); if (x < bestD) { best = t.name; bestD = x; } }
+  return best ?? tools.find((t) => name.toLowerCase().split(/[_\s-]+/).some((w) => w.length > 3 && t.name.includes(w)))?.name;
 }
 
 /** Tools usable in a given environment. */

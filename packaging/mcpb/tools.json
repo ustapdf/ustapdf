@@ -233,7 +233,7 @@
   },
   {
     "name": "redact",
-    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images)."
+    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alter..."
   },
   {
     "name": "encrypt_pdf",
@@ -257,7 +257,7 @@
   },
   {
     "name": "ocr",
-    "description": "Recognise text on scanned/image pages and add an invisible, selectable & searchable text layer. lang: tesseract codes joined by \"+\", default \"tur+eng\". Pages..."
+    "description": "Recognise text on scanned/image pages. mode \"searchable\" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly ..."
   },
   {
     "name": "export_images",
@@ -289,7 +289,7 @@
   },
   {
     "name": "convert_to_pdf",
-    "description": "Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown or text to a NEW PDF. When LibreOffice is installed it is used for exact layout..."
+    "description": "Convert Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML, Markdown, text, e-mail (.eml, Outlook .msg) or EPUB to a NEW PDF. E-mails get a header b..."
   },
   {
     "name": "replace_text",
@@ -308,6 +308,10 @@
     "description": "Apply a cryptographic digital signature (PAdES / CMS, SHA-256, readable by Acrobat) with a .p12/.pfx certificate. timestamp=true adds a trusted RFC 3161 time..."
   },
   {
+    "name": "list_signing_certificates",
+    "description": "List the certificates with a private key in the operating system's certificate store, including smart cards and USB tokens (e-imza, e.g."
+  },
+  {
     "name": "verify_signatures",
     "description": "Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, wheth..."
   },
@@ -318,6 +322,10 @@
   {
     "name": "timestamp_pdf",
     "description": "Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificat..."
+  },
+  {
+    "name": "convert_to_pdfx",
+    "description": "Prepare the document for professional printing as PDF/X: embeds missing fonts, sets trim and bleed boxes, adds the output intent (the printing condition with..."
   },
   {
     "name": "convert_to_pdfa",
@@ -354,6 +362,26 @@
   {
     "name": "run_pipeline",
     "description": "Run a sequence of tool calls on one document as ONE transaction: if any step fails, everything is rolled back."
+  },
+  {
+    "name": "save_workflow",
+    "description": "Save a named, reusable workflow: the same steps run_pipeline takes, run later on any document with run_workflow (in the editor too)."
+  },
+  {
+    "name": "list_workflows",
+    "description": "List the saved workflows with their steps and parameters."
+  },
+  {
+    "name": "run_workflow",
+    "description": "Run a saved workflow on a document as ONE transaction (rolled back entirely if a step fails) and one undo step. params fills its {{placeholders}}; declared d..."
+  },
+  {
+    "name": "delete_workflow",
+    "description": "Delete a saved workflow."
+  },
+  {
+    "name": "batch_process",
+    "description": "Apply a saved workflow (or a list of steps like run_pipeline) to many PDF files on disk: the files of a folder (pattern, default *.pdf) and/or explicit paths."
   },
   {
     "name": "editor_status",

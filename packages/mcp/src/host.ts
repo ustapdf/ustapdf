@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { veraPdfValidator } from './verapdf.js';
+import { windowsCertStore } from './certstore.js';
 import {
   createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore,
 } from '@ustapdf/core';
@@ -29,6 +30,20 @@ const FONT_FILES: Record<UnicodeFontKey, string> = {
   boldItalic: '700Bold_Italic/NotoSans_700Bold_Italic.ttf',
 };
 
+const SERIF_FILES: Record<UnicodeFontKey, string> = {
+  regular: '400Regular/NotoSerif_400Regular.ttf',
+  bold: '700Bold/NotoSerif_700Bold.ttf',
+  italic: '400Regular_Italic/NotoSerif_400Regular_Italic.ttf',
+  boldItalic: '700Bold_Italic/NotoSerif_700Bold_Italic.ttf',
+};
+// Noto Sans Mono has no italics: upright is used
+const MONO_FILES: Record<UnicodeFontKey, string> = {
+  regular: '400Regular/NotoSansMono_400Regular.ttf',
+  bold: '700Bold/NotoSansMono_700Bold.ttf',
+  italic: '400Regular/NotoSansMono_400Regular.ttf',
+  boldItalic: '700Bold/NotoSansMono_700Bold.ttf',
+};
+
 export function nodeFonts(files?: FileHost): FontProvider {
   const dir = pkgDir('@expo-google-fonts/noto-sans');
   const cache = new Map<string, Promise<Uint8Array>>();
@@ -37,7 +52,12 @@ export function nodeFonts(files?: FileHost): FontProvider {
     return cache.get(p)!;
   };
   return {
-    unicode: (key) => load(path.join(dir, FONT_FILES[key])),
+    alwaysEmbed: /^(1|true|yes)$/i.test(process.env.USTAPDF_EMBED_FONTS ?? ''),
+    unicode: (key, style) => {
+      if (style === 'serif') return load(path.join(pkgDir('@expo-google-fonts/noto-serif'), SERIF_FILES[key]));
+      if (style === 'mono') return load(path.join(pkgDir('@expo-google-fonts/noto-sans-mono'), MONO_FILES[key]));
+      return load(path.join(dir, FONT_FILES[key]));
+    },
     standard: (file) => {
       if (!/^[\w-]+\.(ttf|pfb)$/.test(file)) throw new PdfToolError(`Unknown standard font ${file}`);
       return load(path.join(pkgDir('pdfjs-dist'), 'standard_fonts', file));
@@ -79,7 +99,7 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
       try {
         return new Uint8Array(await fsp.readFile(r));
       } catch (e: any) {
-        if (e?.code === 'ENOENT') throw new PdfToolError(`File not found: ${r}`);
+        if (e?.code === 'ENOENT') throw new PdfToolError(`File not found: ${r}`, { next: `relative paths start at the working folder ${root}; give an absolute path or check the name` });
         throw new PdfToolError(`Cannot read ${r}: ${e?.message ?? e}`);
       }
     },
@@ -115,7 +135,8 @@ async function nodeOcr(image: Uint8Array, lang: string): Promise<OcrWord[]> {
   }
   const T = tesseract.default ?? tesseract;
   if (!workers.has(lang)) {
-    const cachePath = path.join(os.homedir(), '.ustapdf', 'tessdata');
+    // USTAPDF_TESSDATA: language data shipped with the install (Docker image); else the cache
+    const cachePath = process.env.USTAPDF_TESSDATA ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'tessdata');
     await fsp.mkdir(cachePath, { recursive: true });
     workers.set(lang, T.createWorker(lang.split('+'), 1, { cachePath, logger: () => {} }));
   }
@@ -243,6 +264,27 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     files,
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),
+    backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
+    // smart cards / Windows certificate store for sign_pdf (#9)
+    certStore: process.platform === 'win32' && !/^(0|false|no)$/i.test(process.env.USTAPDF_CERTSTORE ?? '') ? windowsCertStore() : undefined,
+    // trusted roots for verify_signatures (#10): every .pem/.crt/.cer in the trust folder, and the
+    // operating system's web roots with USTAPDF_TRUST_SYSTEM=1
+    trustRoots: async () => {
+      const dir = process.env.USTAPDF_TRUST_DIR ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'trust');
+      const out: (Uint8Array | string)[] = [];
+      for (const f of await fsp.readdir(dir).catch(() => [] as string[])) {
+        if (/\.(pem|crt|cer|der)$/i.test(f)) out.push(new Uint8Array(await fsp.readFile(path.join(dir, f))));
+      }
+      if (/^(1|true)$/i.test(process.env.USTAPDF_TRUST_SYSTEM ?? '')) out.push(...(await import('node:tls')).rootCertificates);
+      return out;
+    },
+    // what the AI client may read (#12)
+    readScope: process.env.USTAPDF_READ_PAGES || process.env.USTAPDF_READ_IMAGES || process.env.USTAPDF_READ_MAX_PAGES ? {
+      pages: process.env.USTAPDF_READ_PAGES || undefined,
+      images: !/^(0|false|no)$/i.test(process.env.USTAPDF_READ_IMAGES ?? ''),
+      maxPages: Number(process.env.USTAPDF_READ_MAX_PAGES) || undefined,
+    } : undefined,
+    tsa: process.env.USTAPDF_TSA_URL ? { url: process.env.USTAPDF_TSA_URL, username: process.env.USTAPDF_TSA_USER || undefined, password: process.env.USTAPDF_TSA_PASSWORD || undefined } : undefined,
     workflows: o.workflows ?? nodeWorkflows(),
     origin: o.origin ?? 'mcp',
   };

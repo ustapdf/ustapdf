@@ -2,9 +2,15 @@ import { PDFPage, rgb, RGB } from '@cantoo/pdf-lib';
 
 /** Error type whose message is safe and useful to show to an AI agent or a user. */
 export class PdfToolError extends Error {
-  constructor(message: string) {
+  /** likely reason, when it is not obvious from the message */
+  why?: string;
+  /** what the caller (often an AI agent) should do next */
+  next?: string;
+  constructor(message: string, o: { why?: string; next?: string } = {}) {
     super(message);
     this.name = 'PdfToolError';
+    this.why = o.why;
+    this.next = o.next;
   }
 }
 
@@ -26,7 +32,7 @@ export function parsePages(spec: string | number | number[] | undefined, pageCou
     tok = tok.trim().toLowerCase();
     if (tok === 'last' || tok === 'end') return pageCount;
     const n = Number(tok);
-    if (!Number.isInteger(n)) throw new PdfToolError(`Invalid page "${tok}"`);
+    if (!Number.isInteger(n)) throw new PdfToolError(`Invalid page "${tok}"`, { next: 'pages are 1-based: "3", "1-3", "2,4,7-9", "odd", "even", "last", "5-" or "all"' });
     return n;
   };
   for (const raw of String(spec).split(/[,;\s]+/).filter(Boolean)) {
@@ -52,7 +58,7 @@ export function parsePages(spec: string | number | number[] | undefined, pageCou
 
 function checkPage(p: number, pageCount: number): number {
   if (!Number.isInteger(p) || p < 1 || p > pageCount) {
-    throw new PdfToolError(`Page ${p} is out of range (document has ${pageCount} page${pageCount === 1 ? '' : 's'})`);
+    throw new PdfToolError(`Page ${p} is out of range (document has ${pageCount} page${pageCount === 1 ? '' : 's'})`, { next: 'pages are numbered from 1; check the active document with list_documents' });
   }
   return p;
 }
@@ -226,4 +232,28 @@ export function isPdf(bytes: Uint8Array): boolean {
 export function round(n: number, d = 1): number {
   const f = 10 ** d;
   return Math.round(n * f) / f;
+}
+
+const latin1 = new TextDecoder('latin1');
+const sigCache = new WeakMap<Uint8Array, number>();
+
+/**
+ * Number of digital signatures in a PDF (filled /ByteRange arrays), found by a byte scan so it
+ * is cheap enough to run around every edit. Cached per byte array.
+ */
+export function countSignatures(bytes: Uint8Array): number {
+  const hit = sigCache.get(bytes);
+  if (hit !== undefined) return hit;
+  const s = latin1.decode(bytes);
+  let n = 0;
+  for (const m of s.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)) if (Number(m[2]) > 0 && Number(m[4]) > 0) n++;
+  sigCache.set(bytes, n);
+  return n;
+}
+
+/** True when `after` keeps `before` byte for byte as its start (an incremental update). */
+export function isIncrementalOf(before: Uint8Array, after: Uint8Array): boolean {
+  if (after.byteLength < before.byteLength) return false;
+  for (let i = 0; i < before.byteLength; i++) if (before[i] !== after[i]) return false;
+  return true;
 }

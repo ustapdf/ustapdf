@@ -1,21 +1,23 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
-import { download, files } from './host';
+import { ctx, download, files } from './host';
 import { categoryTitles, lang, t, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
 import { recorder } from './recorder';
+import { activityPanel } from './activity';
 
-type Tab = 'ai' | 'tools' | 'flows' | 'doc' | 'form';
+type Tab = 'ai' | 'tools' | 'flows' | 'log' | 'doc' | 'form';
 let current: Tab = (localStorage.getItem('ustapdf.panel') as Tab) || 'ai';
 let body: HTMLElement;
 let tabsEl: HTMLElement;
 let aiEl: HTMLElement | undefined;
 let toolsEl: HTMLElement | undefined;
 let flowsEl: HTMLElement | undefined;
+let logEl: HTMLElement | undefined;
 let shownKey = '';
 
 export function mountPanels(el: HTMLElement) {
@@ -29,7 +31,7 @@ export function mountPanels(el: HTMLElement) {
 }
 
 function renderTabs() {
-  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['doc', t.props], ['form', t.forms]];
+  const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['log', t.activity], ['doc', t.props], ['form', t.forms]];
   tabsEl.replaceChildren(...tabs.map(([k, label]) => h('button', {
     class: k === current ? 'active' : '',
     onclick: () => { current = k; localStorage.setItem('ustapdf.panel', k); renderTabs(); refresh(true); },
@@ -59,6 +61,10 @@ function refresh(force = false) {
     flowsEl ??= workflowsPanel();
     if (body.firstChild !== flowsEl) body.replaceChildren(flowsEl);
     if (force && !fresh) (flowsEl as any).reload?.();
+  } else if (current === 'log') {
+    logEl ??= activityPanel();
+    if (body.firstChild !== logEl) body.replaceChildren(logEl);
+    else (logEl as any).reload?.();
   } else if (current === 'doc') {
     void docPanel();
   } else {
@@ -133,6 +139,20 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     const label = `${key}${required.has(key) ? ' *' : ''}`;
     const desc = p.description as string | undefined;
     const type = p.type ?? (p.anyOf ? 'union' : undefined);
+    if (key === 'storeCertificate') {
+      // smart cards / Windows store: pick from the list (desktop app on Windows)
+      if (!ctx.certStore) continue;
+      const sel = h('select', {}, h('option', { value: '' }, lang === 'tr' ? '— .p12/.pfx dosyası kullan —' : '— use a .p12/.pfx file —')) as HTMLSelectElement;
+      const fill = () => ctx.certStore!.list().then((list) => {
+        sel.replaceChildren(sel.options[0]);
+        for (const c of list) sel.append(h('option', { value: c.id }, `${c.subject} — ${c.issuer} — ${c.notAfter.slice(0, 10)}`));
+      }, () => {});
+      void fill();
+      getters[key] = () => sel.value || undefined;
+      form.append(h('label', { title: desc ?? '' }, lang === 'tr' ? 'Akıllı kart / sistem sertifikası (e-imza)' : 'Smart card / system certificate', sel,
+        h('button', { type: 'button', onclick: () => void fill() }, lang === 'tr' ? 'Yenile' : 'Refresh')));
+      continue;
+    }
     if (p.enum) {
       const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;

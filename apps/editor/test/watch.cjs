@@ -51,7 +51,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const fd = fs.openSync(path.join(inDir, 'yavas.pdf'), 'w'); fs.writeSync(fd, pdf.subarray(0, 100));
   fs.writeFileSync(path.join(inDir, 'bozuk.pdf'), 'not a pdf');
   fs.writeFileSync(path.join(inDir, 'notlar.txt'), 'x');
-  await sleep(2500); fs.writeSync(fd, pdf.subarray(100)); fs.closeSync(fd);
+  await sleep(5000); fs.writeSync(fd, pdf.subarray(100)); fs.closeSync(fd); // longer than settle + poll
   await sleep(7000);
   const out = fs.existsSync(path.join(inDir, 'ustapdf-out')) ? fs.readdirSync(path.join(inDir, 'ustapdf-out')).sort() : [];
   check(out.join() === 'once-damgali.pdf,yavas-damgali.pdf', `outputs: ${out.join(', ')}`);
@@ -70,6 +70,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await call('ustapdf:watch-remove', list[0].id);
   check((await call('ustapdf:watch-list')).length === 0, 'removed');
   fs.rmSync(tmp, { recursive: true, force: true });
+  // the desktop smart-card script must stay the same as the MCP server's (#9)
+  const ts = fs.readFileSync(path.join(__dirname, '../../../packages/mcp/src/certstore.ts'), 'utf8');
+  const mcpScript = ts.slice(ts.indexOf('String.raw`') + 11, ts.indexOf('`;', ts.indexOf('String.raw`')));
+  check(require('../electron/certstore.cjs').CERTSTORE_PS === mcpScript, 'desktop and MCP certificate store scripts match');
   console.log(process.exitCode ? 'WATCH TEST FAILED' : 'WATCH TEST PASSED');
   process.exit();
 })();

@@ -70,7 +70,8 @@ export function certFromDer(s: string): forge.pki.Certificate { return forge.pki
 /* ------------------------------------------------------------------ SignedData builder */
 
 export interface BuildSignedData {
-  key: forge.pki.rsa.PrivateKey;
+  /** the RSA private key, or `signHash` for a key that stays elsewhere (smart card, OS key store) */
+  key?: forge.pki.rsa.PrivateKey;
   cert: forge.pki.Certificate;
   chain?: forge.pki.Certificate[];
   /** detached content (binary string) — or `eContent` for encapsulated content (time-stamp tokens) */
@@ -101,8 +102,21 @@ export function issuerAndSerial(c: forge.pki.Certificate): Asn1 {
   return seq(parts[off + 2], parts[off]);
 }
 
+/**
+ * External signing: `signHash` gets the digest of the signed attributes and returns the RSA
+ * PKCS#1 v1.5 signature over it (e.g. from a smart card through the operating system).
+ */
+export async function buildSignedDataExternal(o: Omit<BuildSignedData, 'key'>, signHash: (digest: Uint8Array, digestOid: string) => Promise<Uint8Array>): Promise<{ der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 }> {
+  let pending: string | undefined;
+  // first pass: collect what to sign (the builder is synchronous)
+  buildSignedData({ ...o, key: { sign: (md: forge.md.MessageDigest) => { pending = md.digest().getBytes(); return ''; } } as any });
+  const sig = await signHash(fromLatin1(pending!), o.digestOid ?? OID.sha256);
+  return buildSignedData({ ...o, key: { sign: () => latin1(sig) } as any });
+}
+
 /** Returns the ContentInfo DER and the raw signature value (for signature time-stamps). */
 export function buildSignedData(o: BuildSignedData): { der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 } {
+  if (!o.key) throw new PdfToolError('No private key to sign with');
   const dOid = o.digestOid ?? OID.sha256;
   const eType = o.eContent?.type ?? OID.data;
   const contentDigest = digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));
@@ -252,13 +266,33 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
 
 export type HttpFn = (url: string, body?: Uint8Array, contentType?: string) => Promise<Uint8Array>;
 
+/** "https://user:pw@host/x" → URL without credentials plus a basic Authorization header. */
+export function splitCredentials(url: string): { url: string; auth?: string } {
+  let u: URL;
+  try { u = new URL(url); } catch { return { url }; }
+  if (!u.username && !u.password) return { url };
+  const user = decodeURIComponent(u.username), pw = decodeURIComponent(u.password);
+  u.username = ''; u.password = '';
+  const raw = new TextEncoder().encode(`${user}:${pw}`);
+  let bin = '';
+  for (const b of raw) bin += String.fromCharCode(b);
+  return { url: u.toString(), auth: `Basic ${btoa(bin)}` };
+}
+
 export const defaultHttp: HttpFn = async (url, body, contentType) => {
   if (typeof fetch !== 'function') throw new PdfToolError('no network access in this host');
   if (!/^https?:\/\//i.test(url)) throw new PdfToolError(`only http(s) URLs are supported: ${url}`);
   const ctl = typeof AbortController === 'function' ? new AbortController() : undefined;
   const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : undefined;
+  // fetch refuses URLs with credentials: send them as HTTP basic auth instead, and never show them
+  const { url: plain, auth } = splitCredentials(url);
+  url = plain;
   try {
-    const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body as any, headers: contentType ? { 'Content-Type': contentType } : undefined, signal: ctl?.signal } as any);
+    const headers: Record<string, string> = {};
+    if (contentType) headers['Content-Type'] = contentType;
+    if (auth) headers.Authorization = auth;
+    const res = await fetch(url, { method: body ? 'POST' : 'GET', body: body as any, headers, signal: ctl?.signal } as any);
+    if (res.status === 401 || res.status === 403) throw new PdfToolError(`${url}: HTTP ${res.status} — the time-stamp server needs a login, or the user name / password is wrong`);
     if (!res.ok) throw new PdfToolError(`${url}: HTTP ${res.status}`);
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.length > 20 * 1024 * 1024) throw new PdfToolError(`${url}: response too large`);
@@ -286,12 +320,12 @@ export async function requestTimestamp(hash: string, o: TsaOptions): Promise<str
   }
   const resp = latin1(await (o.http ?? defaultHttp)(url, fromLatin1(der(req)), 'application/timestamp-query'));
   let root: Asn1;
-  try { root = fromDer(resp); } catch { throw new PdfToolError(`the time-stamp server did not return a time-stamp response (${o.url})`); }
+  try { root = fromDer(resp); } catch { throw new PdfToolError(`the time-stamp server did not return a time-stamp response (${o.url})`, { why: 'the address is not an RFC 3161 time-stamp service, or it needs a login', next: 'check tsaUrl (or leave it out for the default server); for a server with a login give tsaUsername / tsaPassword' }); }
   const status = kids(root)[0];
   const code = A.derToInteger(kids(status)[0].value as string);
   if (code !== 0 && code !== 1) {
     const text = kids(status)[1] ? kids(kids(status)[1]).map((x) => x.value).join(' ') : '';
-    throw new PdfToolError(`the time-stamp server refused the request (status ${code}${text ? `: ${text}` : ''})`);
+    throw new PdfToolError(`the time-stamp server refused the request (status ${code}${text ? `: ${text}` : ''})`, { next: 'try again later or another tsaUrl; to sign now, call sign_pdf without timestamp and add timestamp_pdf later' });
   }
   const token = kids(root)[1];
   if (!token) throw new PdfToolError('the time-stamp response has no token');
@@ -353,12 +387,28 @@ export const crlUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.crlDp)
 
 const cnOf = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
 
+/**
+ * Same distinguished name: equal attribute types and values. forge's isIssuer compares DER hashes
+ * when it has them, which fails when the same name is written with another string type.
+ */
+export function sameName(a: forge.pki.Certificate['subject'], b: forge.pki.Certificate['subject']): boolean {
+  if (a.hash && b.hash && a.hash === b.hash) return true;
+  if (a.attributes.length !== b.attributes.length) return false;
+  const norm = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return a.attributes.every((x, i) => x.type === b.attributes[i].type && norm(x.value) === norm(b.attributes[i].value));
+}
+
+/** `issuer` issued `child`: names match and the signature verifies. */
+export function issuedBy(child: forge.pki.Certificate, issuer: forge.pki.Certificate): boolean {
+  try { return sameName(child.issuer, issuer.subject) && issuer.verify(child); } catch { return false; }
+}
+
 export function isSelfSigned(c: forge.pki.Certificate): boolean {
-  try { return c.isIssuer(c) && c.verify(c); } catch { return false; }
+  return issuedBy(c, c);
 }
 
 export function findIssuer(c: forge.pki.Certificate, pool: forge.pki.Certificate[]): forge.pki.Certificate | undefined {
-  return pool.find((p) => { try { return p !== c && p.isIssuer(c) && p.verify(c); } catch { return false; } });
+  return pool.find((p) => p !== c && issuedBy(c, p));
 }
 
 /** Download an issuer certificate from the AIA caIssuers URL. */

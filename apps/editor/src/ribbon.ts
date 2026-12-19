@@ -1,8 +1,9 @@
 /* Top toolbar: category tabs, then that category's drawing tools and commands. */
 import { availableTools, ToolDef } from '@ustapdf/core';
-import { app, ToolName } from './app';
+import { app, desktop, ToolName } from './app';
+import { ctx } from './host';
 import { files } from './host';
-import { lang, t, toolTitle } from './i18n';
+import { categoryTitles, lang, t, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
@@ -49,7 +50,8 @@ const CATS: Record<Cat, Item[]> = {
   protect: [
     { mode: 'redact' },
     { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'sanitize' },
-    { tool: 'sign_pdf' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+    { tool: 'sign_pdf' }, { tool: 'list_signing_certificates' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+    ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
   convert: [
     { tool: 'ocr' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
@@ -60,7 +62,7 @@ const CATS: Record<Cat, Item[]> = {
 };
 
 const CAT_TITLES: Record<Cat, string> = {
-  edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: '3B',
+  edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: categoryTitles.model3d,
 };
 
 /** Short toolbar labels; the dialog title keeps the full tool name. */
@@ -74,7 +76,7 @@ const SHORT: Record<string, [string, string]> = {
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
-  ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ["Office'ten PDF", 'Office to PDF'],
+  ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
   compress_as_images: ['Sıkıştır', 'Compress'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
   check_pdfa: ['PDF/A denetle', 'Check PDF/A'], check_accessibility: ['Erişilebilirlik denetimi', 'Accessibility check'], auto_tag: ['Otomatik etiketle', 'Auto-tag'],
@@ -191,4 +193,26 @@ function openToolDialog(def: ToolDef) {
   });
   form.classList.add('dialog');
   void modal(title, form, [{ label: t.close }]);
+}
+
+/** The user's own time-stamp server and login (desktop; the password stays in the main process). */
+async function tsaDialog() {
+  const cur = await desktop!.tsaGet!();
+  const url = h('input', { value: cur?.url ?? '', placeholder: 'https://…', style: { width: '100%' } }) as HTMLInputElement;
+  const user = h('input', { value: cur?.username ?? '', autocomplete: 'off', style: { width: '100%' } }) as HTMLInputElement;
+  const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: cur?.hasPassword ? t.tsaKeep : '', style: { width: '100%' } }) as HTMLInputElement;
+  const field = (label: string, el: HTMLElement) => h('label', { style: { display: 'block', marginTop: '8px' } }, label, el);
+  const body = h('div', { style: { width: '440px' } }, h('p', { class: 'muted', style: { marginTop: '0' } }, t.tsaHint), field(t.tsaUrl, url), field(t.tsaUser, user), field(t.tsaPassword, pw));
+  await modal(t.tsaTitle, body, [
+    { label: t.close },
+    {
+      label: t.save, primary: true, onClick: async () => {
+        try {
+          const r = await desktop!.tsaSet!(url.value.trim() ? { url: url.value.trim(), username: user.value.trim() || undefined, password: pw.value || undefined } : null);
+          ctx.tsa = r ? { url: r.url } : undefined;
+          toast(r ? t.tsaSaved : t.tsaCleared);
+        } catch (e: any) { toast(e?.message ?? String(e), true); return false; }
+      },
+    },
+  ]);
 }

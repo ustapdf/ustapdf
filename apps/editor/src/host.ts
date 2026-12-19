@@ -13,6 +13,15 @@ const FONT_FILES: Record<UnicodeFontKey, string> = {
   italic: 'NotoSans_400Regular_Italic.ttf', boldItalic: 'NotoSans_700Bold_Italic.ttf',
 };
 
+const SERIF_FILES: Record<UnicodeFontKey, string> = {
+  regular: 'NotoSerif_400Regular.ttf', bold: 'NotoSerif_700Bold.ttf',
+  italic: 'NotoSerif_400Regular_Italic.ttf', boldItalic: 'NotoSerif_700Bold_Italic.ttf',
+};
+const MONO_FILES: Record<UnicodeFontKey, string> = {
+  regular: 'NotoSansMono_400Regular.ttf', bold: 'NotoSansMono_700Bold.ttf',
+  italic: 'NotoSansMono_400Regular.ttf', boldItalic: 'NotoSansMono_700Bold.ttf',
+};
+
 const fontCache = new Map<string, Promise<Uint8Array>>();
 const fetchBytes = (url: string) => {
   if (!fontCache.has(url)) fontCache.set(url, fetch(url).then(async (r) => {
@@ -64,7 +73,9 @@ export function download(name: string, bytes: Uint8Array, mime = 'application/oc
 }
 
 export const fonts: FontProvider = {
-  unicode: (k) => fetchBytes(`${ASSET_BASE}fonts/${FONT_FILES[k]}`),
+  // localStorage ustapdf.embedFonts=1: always embed fonts for new text (#5)
+  alwaysEmbed: localStorage.getItem('ustapdf.embedFonts') === '1',
+  unicode: (k, style) => fetchBytes(`${ASSET_BASE}fonts/${(style === 'serif' ? SERIF_FILES : style === 'mono' ? MONO_FILES : FONT_FILES)[k]}`),
   standard: (f) => fetchBytes(`${ASSET_BASE}pdfjs/standard_fonts/${f}`),
 };
 

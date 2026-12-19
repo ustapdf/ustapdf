@@ -79,7 +79,7 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
 export async function fillFields(bytes: Uint8Array, fonts: FontProvider, values: Record<string, unknown>, flatten = false): Promise<{ bytes: Uint8Array; filled: string[]; errors: string[] }> {
   const doc = await load(bytes);
   let form;
-  try { form = doc.getForm(); } catch { throw new PdfToolError('This PDF has no form'); }
+  try { form = doc.getForm(); } catch { throw new PdfToolError('This PDF has no form', { why: 'the document has no fillable fields (it may only look like a form)', next: 'write the values onto the page with add_text (find the spots with get_text_layout or render_page grid=true), or add real fields with create_form_field' }); }
   const filled: string[] = [];
   const errors: string[] = [];
   let needsUnicode = false;

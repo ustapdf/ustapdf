@@ -192,3 +192,4 @@ ul.tree li > a:hover { color: var(--accent); }
 .aboutname { font-size: 20px; font-weight: 600; margin-top: 6px; }
 
 #doc-attachments.flash { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; transition: outline-color .4s; }
+.langsel { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 6px; max-width: 120px; }

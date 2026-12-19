@@ -47,9 +47,11 @@ const drop = (rel) => rmSync(path.join(nm, rel), { recursive: true, force: true 
 // pdf.js: the server uses only the legacy build plus fonts, cmaps, ICC profiles and wasm decoders.
 ['build', 'web', 'image_decoders', 'legacy/web', 'legacy/image_decoders'].forEach((d) => drop(`pdfjs-dist/${d}`));
 // Noto Sans: only the four styles in packages/mcp/src/host.ts are used.
-const noto = path.join(nm, '@expo-google-fonts', 'noto-sans');
 const keepFonts = new Set(['400Regular', '700Bold', '400Regular_Italic', '700Bold_Italic']);
-for (const d of readdirSync(noto, { withFileTypes: true })) if (d.isDirectory() && !keepFonts.has(d.name)) drop(`@expo-google-fonts/noto-sans/${d.name}`);
+for (const pkg of ['noto-sans', 'noto-serif', 'noto-sans-mono']) {
+  const dir = path.join(nm, '@expo-google-fonts', pkg);
+  if (existsSync(dir)) for (const d of readdirSync(dir, { withFileTypes: true })) if (d.isDirectory() && !keepFonts.has(d.name)) drop(`@expo-google-fonts/${pkg}/${d.name}`);
+}
 // Tesseract: Node loads tesseract-core*.js with its .wasm; the *.wasm.js files are the browser builds.
 for (const f of readdirSync(path.join(nm, 'tesseract.js-core'))) if (f.endsWith('.wasm.js')) drop(`tesseract.js-core/${f}`);
 // TypeScript sources and source maps.

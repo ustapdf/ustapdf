@@ -1,5 +1,5 @@
 // UstaPDF desktop app (Electron): the web editor plus native open/save dialogs and .pdf file association.
-const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
@@ -89,15 +89,29 @@ ipcMain.handle('ustapdf:save-file', async (_e, o) => {
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
   }
+  // keep the replaced file as <name>.bak.pdf, once per file per session (#3)
+  let backup;
+  if (o.backup !== false && !backedUp.has(target)) {
+    const old = await fs.readFile(target).catch(() => null);
+    if (old && !old.equals(Buffer.from(o.data))) {
+      backup = /\.pdf$/i.test(target) ? target.replace(/\.pdf$/i, (m) => `.bak${m}`) : `${target}.bak.pdf`;
+      await fs.writeFile(backup, old);
+      backedUp.add(target);
+    }
+  }
   // write atomically so a crash never leaves a half-written PDF
   const tmp = `${target}.ustapdf-tmp`;
   await fs.writeFile(tmp, Buffer.from(o.data));
   await fs.rename(tmp, target);
-  return target;
+  return o.withBackup ? { path: target, backup } : target;
 });
+const backedUp = new Set();
 
 require('./verapdf.cjs').register(ipcMain, app);
-require('./pkihttp.cjs').register(ipcMain);
+require('./pkihttp.cjs').register(ipcMain, app, safeStorage);
+require('./claude.cjs').register(ipcMain, app, shell);
+require('./update.cjs').register(ipcMain, app);
+require('./certstore.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 

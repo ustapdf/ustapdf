@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 94 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 96 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -51,7 +51,9 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Sayfaları resim olarak ya da metin olarak dışa aktarma
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
-  - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
+  - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
+  - **PDF/X (baskı):** X-4 renkleri ve saydamlığı olduğu gibi bırakır; eksik yazı tiplerini gömer, kırpma ve taşma payı kutularını, baskı koşulunu (matbaanın ICC profili, örn. FOGRA39) ve sürüm bilgisini ekler. X-1a için içerik zaten CMYK ve saydamlıksız olmalıdır: UstaPDF bunu denetler ama renk dönüştürmez. Ücretsiz bir PDF/X doğrulayıcı olmadığından baskıdan önce ön kontrol (preflight) yapılmalıdır.
+  - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. E-posta (.eml, Outlook .msg) başlık bilgisi ve gövdesiyle dönüştürülür; ekleri PDF eki olarak gömülür ya da (`attachments: "append"`) PDF ve resim ekleri sayfa olarak eklenir. EPUB kitaplar bölüm sırasıyla, her bölüm yeni sayfada başlayacak şekilde dönüştürülür. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
     - metin, stiller, listeler, tablolar ve resimler
     - **grafikler:** sütun, çubuk (yığılmış, %100), çizgi, alan, pasta, halka, dağılım
     - **üst ve alt bilgi:** Word'de ilk sayfa ve çift sayfalar için ayrı üst bilgi, `PAGE`/`NUMPAGES` alanları; Excel'de `&P`, `&N`, `&A`, `&D` kodları
@@ -85,6 +87,8 @@ Node.js 20 veya üstü gerekir.
 [Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından işletim sisteminize uygun `.mcpb` dosyasını indirin (`win32-x64`, `darwin-arm64` gibi) ve çift tıklayın. Claude Desktop eklentiyi kurar; çalışma klasörünü ve diğer ayarları kurulum ekranından seçersiniz. Node.js kurmanız gerekmez.
 
 ### MCP sunucusu (npm ile, derleme gerekmez)
+
+Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) içinde (şemalardan otomatik üretilir: `npm run docs`). Tipik iş akışları ve Cursor, VS Code, Windsurf, Claude Code kurulumları: [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 
 **Claude Desktop:** `%APPDATA%\Claude\claude_desktop_config.json` dosyasına (macOS'ta `~/Library/Application Support/Claude/claude_desktop_config.json`) şunu ekleyin, sonra Claude Desktop'ı yeniden başlatın:
 
@@ -136,7 +140,7 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 2. `git tag v0.2.0 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
 
-Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).
+Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Test sürümleri için `v0.1.0-beta.3` gibi bir etiket yeterlidir: aynı iş akışı Windows, macOS ve Linux kurulumlarını ve tüm `.mcpb` paketlerini bir taslak ön sürüme (pre-release) ekler; npm'e, MCP kayıt defterine ve Store'a hiçbir şey yayımlamaz. Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).
 
 **Kod imzalama ve mağazalar** (bir kez yapılacak ayarlar):
 
@@ -169,6 +173,12 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_VERAPDF`, `USTAPDF_JAVA` | Kendi veraPDF `cli.jar` dosyanız ve `java` yolu |
 | | `USTAPDF_CACHE` | Otomatik kurulum klasörü (varsayılan `~/.ustapdf`) |
 | | `USTAPDF_OFFLINE=1` | Hiçbir şey indirmez; veraPDF yoksa yerleşik denetim kullanılır |
+| | `USTAPDF_TSA_URL`, `USTAPDF_TSA_USER`, `USTAPDF_TSA_PASSWORD` | Kendi zaman damgası sunucunuz ve girişi (HTTP basic). Masaüstünde: Koruma → **Zaman damgası sunucusu**; şifre işletim sisteminin güvenli deposunda şifreli tutulur. |
+| | `USTAPDF_BACKUP=0` | `save_pdf` dosyanın üzerine yazarken `<ad>.bak.pdf` yedeğini almaz |
+| | `USTAPDF_EMBED_FONTS=1` | Yeni ve değiştirilen metinde yazı tipini her zaman gömer (standart Helvetica/Times/Courier kullanılmaz); tek çağrı için `font.embed` / `embedFont` |
+| | `USTAPDF_READ_PAGES`, `USTAPDF_READ_IMAGES=0`, `USTAPDF_READ_MAX_PAGES` | Yapay zekânın okuyabileceğini sınırlar: yalnızca bu sayfalar (örn. `1-3`), sayfa görüntüsü yok, bir çağrıda en fazla N sayfa. Editörde: AI Asistan → **Yapay zekâ neyi okuyabilir?** |
+| | `USTAPDF_TRUST_DIR`, `USTAPDF_TRUST_SYSTEM=1` | İmza doğrulamada güvenilen kök sertifikalar: klasördeki her `.pem/.crt/.cer` dosyası (varsayılan `~/.ustapdf/trust`). Türkiye'deki nitelikli imzalar için Kamu SM köklerini [kamusm.bilgem.tubitak.gov.tr](https://kamusm.bilgem.tubitak.gov.tr) adresinden indirip parmak izlerini oradaki değerlerle karşılaştırarak bu klasöre koyun. `USTAPDF_TRUST_SYSTEM=1` işletim sisteminin web köklerini de ekler. |
+| | `USTAPDF_CERTSTORE=0` | Windows'ta akıllı kart / sistem sertifika deposuyla imzalamayı kapatır. Açıkken `list_signing_certificates` karttaki sertifikaları listeler, `sign_pdf` da `storeCertificate` ile kartla imzalar. Özel anahtar karttan çıkmaz, PIN'i Windows ya da kartın sürücüsü sorar. |
 
 ### veraPDF
 
@@ -180,7 +190,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **97 araç** (94 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **99 araç** (96 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -196,6 +206,20 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
   - `review_contract`: sözleşmeyi inceler
   - `build_bookmarks`: yer imi oluşturur
 - **Canlı editör köprüsü.** Editör açıkken Claude'un yaptığı her değişiklik editörde anında görünür. Sizin editörde yaptıklarınız da Claude'a yansır. `editor_status` aracı, ekranda hangi sayfanın açık olduğunu ve hangi metnin seçili olduğunu bildirir; bu sayede "bu sayfa" ve "seçili metin" gibi ifadeler anlaşılır. `show_in_editor` aracı sizi ilgili yere götürür, `open_editor` aracı editörü açar. Köprü yalnızca 127.0.0.1 üzerinde dinler ve başka web sitelerinden gelen bağlantıları reddeder.
+
+## REST API
+
+`ustapdf-mcp --api` her aracı `POST /api/v1/<araç>` olarak sunar. OpenAPI tanımı `/api/v1/openapi.json`, araç listesi ve örnekler `/api/v1/` adresindedir. PDF istekle gönderilir, değişen PDF yanıtla döner. Sunucu hiçbir şey saklamaz ve kendi diskindeki dosyaları okumaz.
+
+```
+curl -F file=@sozlesme.pdf -F 'args={"pages":"1","angle":90}' -H 'Accept: application/pdf' \
+     http://127.0.0.1:7801/api/v1/rotate_pages -o donmus.pdf
+```
+
+- **İstek:** `multipart/form-data` (alanlar: `file` PDF, `args` JSON, diğer dosyalar adlarıyla) ya da JSON `{"args": {...}, "file": "<base64>", "files": {"imza.p12": "<base64>"}, "filePassword": "..."}`.
+- **Yanıt:** JSON `{ok, text, data, warnings, images, document: {name, pages, pdf}, files}`; `Accept: application/pdf` ya da `?output=pdf` ile doğrudan PDF. Hatalar 400 döner ve `data.error.next` içerir.
+- **Uzun işler:** `?async=1` hemen 202 ve bir iş kimliği döndürür; sonuç `GET /api/v1/jobs/<id>` adresinden alınır.
+- **API anahtarları:** `ustapdf-mcp --new-api-key ekip [--key-tools get_info,ocr] [--key-rate 60]` bir anahtar üretir. Anahtar yalnızca bir kez gösterilir, dosyada özeti (SHA-256) saklanır. Anahtar varsa `/api` ve `/mcp` için `Authorization: Bearer <anahtar>` gerekir. Ayrıca `--list-api-keys`, `--revoke-api-key ekip` ve konteynerler için `USTAPDF_API_KEYS` kullanılabilir. Sunucu `--host 0.0.0.0` gibi yerel olmayan bir adreste anahtar olmadan başlamaz; o durumda canlı editör köprüsü de kapalıdır.
 
 ## Komut satırı
 
@@ -221,6 +245,8 @@ npm run dev                          # geliştirme sunucusu
 npm run desktop -w @ustapdf/editor   # masaüstü uygulaması
 npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşınabilir sürüm
 ```
+
+**Claude'a bağlanma:** Editörün üst çubuğundaki **Claude bağlı / MCP köprüsü yok** göstergesine tıklayın. Masaüstü uygulaması UstaPDF eklentisini Claude Desktop'a kurar (eklenti kurulum dosyasının içindedir; yoksa sürüm sayfasından indirilir). Node.js gerekmez. Claude Code ve diğer istemciler için komutlar aynı pencerede kopyalanabilir. `dist:*` komutları eklentiyi kuruluma ekler (`USTAPDF_NO_MCPB=1` eklemez).
 
 `dist:mac` ve `dist:linux` komutları macOS (dmg) ve Linux (AppImage, deb) paketlerini üretir.
 
@@ -290,6 +316,10 @@ npm test
 
 Testler her aracı uçtan uca çalıştırır ve sonuçları doğrular. Çıktılar geçici klasörde `ustapdf-test` altına yazılır (`USTAPDF_TEST_OUT` ile değiştirilebilir). OCR testini de çalıştırmak için `USTAPDF_TEST_OCR=1` ortam değişkenini ayarlayın.
 
+## Çeviri
+
+Arayüz Türkçe ve İngilizce. Yeni bir dil eklemek için tek bir JSON dosyası yeterli; kod değişikliği gerekmez. Ayrıntılar [docs/TRANSLATING.md](docs/TRANSLATING.md) dosyasında.
+
 ## Lisans
 
 UstaPDF **MIT** lisansı ile dağıtılır: ücretsiz kullanabilir, değiştirebilir ve dağıtabilirsiniz (ticari kullanım dahil). Kullanılan kütüphanelerin hepsi bu kullanıma izin verir:
@@ -300,7 +330,7 @@ UstaPDF **MIT** lisansı ile dağıtılır: ücretsiz kullanabilir, değiştireb
 | pdf.js (pdfjs-dist) | Apache-2.0 |
 | three.js | MIT |
 | tesseract.js | Apache-2.0 |
-| Noto Sans fontları | SIL Open Font License 1.1 |
+| Noto Sans, Noto Serif, Noto Sans Mono fontları | SIL Open Font License 1.1 |
 | @napi-rs/canvas | MIT |
 | @modelcontextprotocol/sdk | MIT |
 | @anthropic-ai/sdk | MIT |

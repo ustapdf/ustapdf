@@ -63,7 +63,7 @@ export function dropPdf(id: string) {
 /** Desktop (Electron) bridge from preload.cjs, when running as the desktop app. */
 export interface DesktopApi {
   openFiles(): Promise<{ name: string; path: string; data: Uint8Array }[]>;
-  saveFile(o: { name: string; path?: string; data: Uint8Array; saveAs?: boolean }): Promise<string | null>;
+  saveFile(o: { name: string; path?: string; data: Uint8Array; saveAs?: boolean; backup?: boolean; withBackup?: boolean }): Promise<string | { path: string; backup?: string } | null>;
   onOpenFile(fn: (f: { name: string; path: string; data: Uint8Array }) => void): void;
   readFile(path: string): Promise<Uint8Array>;
   /** bundled veraPDF (desktop builds that include vendor/) */
@@ -71,6 +71,19 @@ export interface DesktopApi {
   validate?(data: Uint8Array, profile: string): Promise<string>;
   /** network access for signature time-stamps and revocation data (desktop app) */
   pkiHttp?(url: string, body?: Uint8Array, contentType?: string): Promise<Uint8Array>;
+  /** the user's time-stamp server; the password stays in the main process */
+  tsaGet?(): Promise<TsaInfo | null>;
+  /** Claude Desktop installed? extension bundled with this app? */
+  claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  /** Windows certificate store / smart cards (#9) */
+  certStoreList?(): Promise<{ id: string; subject: string; issuer: string; notAfter: string; der: string }[]>;
+  certStoreChain?(id: string): Promise<string[]>;
+  certStoreSign?(id: string, digestB64: string): Promise<string>;
+  /** newest release after this build, from GitHub */
+  updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string } | null }>;
+  /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */
+  claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string }>;
+  tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;
   writeWorkflows?(text: string): Promise<void>;
@@ -92,3 +105,5 @@ export interface DesktopApi {
 export interface WatchInfo { id: string; folder: string; output: string; workflow: string; params?: Record<string, unknown>; naming?: string; enabled: boolean; running: boolean; processed: number; failed: number; last: WatchEvent | null }
 export interface WatchEvent { watchId?: string; type: 'done' | 'failed' | 'error'; file?: string; output?: string; error?: string; at: number }
 export const desktop: DesktopApi | undefined = (window as any).ustapdfDesktop;
+
+export interface TsaInfo { url: string; username?: string; hasPassword: boolean }

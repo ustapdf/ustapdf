@@ -1,9 +1,9 @@
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { callTool, toBase64, isPdf } from '@ustapdf/core';
+import { callTool, fromBase64, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
-import { lang, t } from './i18n';
+import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
@@ -14,10 +14,25 @@ import { editorValidator } from './validator';
 import { showHelp } from './help';
 import { recorder } from './recorder';
 import { initWatchedFolders } from './workflows';
+import { watchBridge } from './activity';
+import { connectDialog } from './connect';
+import { initUpdates } from './update';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
+// the user's own time-stamp server: only its address is known here, the login is added by the main process
+void desktop?.tsaGet?.().then((x) => { if (x) ctx.tsa = { url: x.url }; }).catch(() => {});
+// smart cards / Windows certificate store for sign_pdf (desktop app on Windows)
+if (desktop?.certStoreList) {
+  const d = desktop;
+  ctx.certStore = {
+    name: 'Windows certificate store',
+    list: async () => (await d.certStoreList!()).map((c) => ({ ...c, smartCard: false, certificate: fromBase64(c.der) })),
+    chain: async (id) => (await d.certStoreChain!(id)).map(fromBase64),
+    signHash: async (id, digest) => fromBase64(await d.certStoreSign!(id, toBase64(digest))),
+  };
+}
 // saved workflows: the desktop app shares its file with the MCP server; the browser keeps them in localStorage
 ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflows
   ? { read: () => desktop!.readWorkflows!(), write: (text) => desktop!.writeWorkflows!(text) }
@@ -31,7 +46,7 @@ const zoomInd = h('button', { title: t.fitWidth, onclick: () => fitWidth(), styl
 const undoBtn = h('button', { title: `${t.undo} (Ctrl+Z)`, onclick: () => undo() }, '↶') as HTMLButtonElement;
 const redoBtn = h('button', { title: `${t.redo} (Ctrl+Y)`, onclick: () => redo() }, '↷') as HTMLButtonElement;
 const searchInput = h('input', { class: 'search', type: 'search', placeholder: t.search }) as HTMLInputElement;
-const bridgePill = h('span', { class: 'pill', title: t.bridgeTip }, h('span', { class: 'dot' }), t.bridgeOff);
+const bridgePill = h('span', { class: 'pill', title: t.bridgeTip, style: { cursor: 'pointer' }, onclick: () => void connectDialog() }, h('span', { class: 'dot' }), t.bridgeOff);
 const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });
@@ -61,7 +76,8 @@ const topbar = h('div', { class: 'topbar' },
   searchInput,
   bridgePill,
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
-  h('button', { title: 'TR / EN', onclick: () => { localStorage.setItem('ustapdf.lang', lang === 'tr' ? 'en' : 'tr'); location.reload(); } }, lang.toUpperCase()),
+  h('select', { class: 'langsel', title: lang === 'tr' ? 'Dil' : 'Language', 'aria-label': 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
+    ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
   thumbsBtn, sideBtn);
 
 root.replaceChildren(topbar, ribbon, tabs, main);
@@ -164,6 +180,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
   if (r.isError) return toast(r.text, true);
+  const sigs = (r.data as { signatures?: number } | undefined)?.signatures;
+  if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   if (path) {
     const d = activeDoc();
     if (d) { d.path = path; d.dirty = false; renderTabs(); }
@@ -183,8 +201,10 @@ app.save = async (saveAs = false) => {
   const d = activeDoc();
   if (!d) return;
   if (desktop) {
-    const p = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path });
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}`); }
+    const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
+    const p = typeof r === 'string' ? r : r?.path;
+    const backup = typeof r === 'string' ? undefined : r?.backup;
+    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -283,6 +303,8 @@ window.addEventListener('beforeunload', (e) => {
 /* ------------------------------------------------------------------ start */
 
 initWatchedFolders();
+watchBridge();
+initUpdates();
 startBridge((on) => {
   bridgePill.classList.toggle('on', on);
   bridgePill.lastChild!.textContent = on ? t.bridgeOn : t.bridgeOff;

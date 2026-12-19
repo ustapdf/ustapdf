@@ -1,7 +1,8 @@
 /* In-app AI assistant: Claude drives the same PDF tools as the MCP server, locally in the browser. */
 import Anthropic from '@anthropic-ai/sdk';
 import { recorded } from './recorder';
-import { availableTools, callTool, toBase64, toolJsonSchema, ToolResult } from '@ustapdf/core';
+import { logged } from './activity';
+import { availableTools, callTool, toBase64, toolJsonSchema, type ReadScope, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
@@ -58,7 +59,42 @@ function editorState(): string {
   if (app.selection?.text) lines.push(`Selected text on page ${app.selection.page}: "${app.selection.text.slice(0, 1500)}" at ${JSON.stringify(app.selection.rects.slice(0, 20))}`);
   const att = [...files.files.keys()];
   if (att.length) lines.push(`Attached files: ${att.join(', ')}`);
+  const sc = readScope();
+  if (sc) lines.push(`The user limits what you may read: ${sc.pages ? `pages ${sc.pages} only` : 'all pages'}${sc.images === false ? ', no page images' : ''}${sc.maxPages ? `, at most ${sc.maxPages} pages per call` : ''}. Tools refuse anything else; ask the user if you need more.`);
   return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------ what the assistant may read (#12) */
+
+const SCOPE_KEY = 'ustapdf.aiScope';
+type ScopeSetting = { pages: 'all' | 'current' | 'selected'; images: boolean; maxPages: number };
+function scopeSetting(): ScopeSetting {
+  try { return { pages: 'all', images: true, maxPages: 0, ...JSON.parse(localStorage.getItem(SCOPE_KEY) ?? '{}') }; } catch { return { pages: 'all', images: true, maxPages: 0 }; }
+}
+/** The limit for the next tool call, from the setting and the current page / selection. */
+function readScope(): ReadScope | undefined {
+  const s = scopeSetting();
+  const pages = s.pages === 'current' ? String(app.page) : s.pages === 'selected' ? ([...app.selPages].sort((a, b) => a - b).join(',') || String(app.page)) : undefined;
+  if (!pages && s.images && !s.maxPages) return undefined;
+  return { pages, images: s.images, maxPages: s.maxPages || undefined };
+}
+
+function scopeControls(): HTMLElement {
+  const s = scopeSetting();
+  const save = (x: Partial<ScopeSetting>) => localStorage.setItem(SCOPE_KEY, JSON.stringify({ ...scopeSetting(), ...x }));
+  const tr = lang === 'tr';
+  const pagesSel = h('select', { onchange: (e: Event) => save({ pages: (e.target as HTMLSelectElement).value as ScopeSetting['pages'] }) },
+    ...([['all', tr ? 'tüm sayfaları' : 'all pages'], ['current', tr ? 'yalnızca görüntülenen sayfayı' : 'only the page in view'], ['selected', tr ? 'yalnızca seçili sayfaları' : 'only the selected pages']] as const)
+      .map(([v, l]) => h('option', { value: v, selected: s.pages === v }, l)));
+  const images = h('input', { type: 'checkbox', checked: s.images, onchange: (e: Event) => save({ images: (e.target as HTMLInputElement).checked }) });
+  const max = h('input', { type: 'number', min: 0, value: s.maxPages || '', placeholder: '∞', style: { width: '56px' }, onchange: (e: Event) => save({ maxPages: Math.max(0, Number((e.target as HTMLInputElement).value) || 0) }) });
+  return h('details', { class: 'aiscope' },
+    h('summary', {}, tr ? 'Yapay zekâ neyi okuyabilir?' : 'What may the AI read?'),
+    h('div', { style: { display: 'grid', gap: '4px', marginTop: '4px' } },
+      h('label', {}, tr ? 'Okuyabileceği: ' : 'It may read ', pagesSel),
+      h('label', {}, images, tr ? ' Sayfa görüntüleri gönderilebilir' : ' Page images may be sent'),
+      h('label', {}, tr ? 'Bir seferde en fazla ' : 'At most ', max, tr ? ' sayfa (boş: sınırsız)' : ' pages per call (empty: no limit)'),
+      h('span', { class: 'muted', style: { fontSize: '12px' } }, tr ? 'Gönderilen her şey Günlük sekmesinde görünür.' : 'Everything that was sent is listed in the Log tab.')));
 }
 
 function toolsParam() {
@@ -86,6 +122,7 @@ export function mountAi(): HTMLElement {
   const head = h('div', { class: 'aihead' },
     h('label', { style: { display: 'grid', gap: '3px' } }, t.apiKey, keyInput),
     h('div', { class: 'row' }, t.model, modelSel, effortSel),
+    scopeControls(),
     h('div', { style: { color: 'var(--muted)' } }, t.aiHint.replace('{n}', String(availableTools({ files: true, engine: true, ocr: true }).length)), ' ',
       lang === 'tr'
         ? 'Model bir isteği güvenlik nedeniyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir (fallback açık).'
@@ -204,7 +241,7 @@ export function mountAi(): HTMLElement {
               r = { text: e?.message ?? String(e), isError: true };
             }
           } else {
-            r = await recorded(block.name, (block.input ?? {}) as Record<string, unknown>, () => callTool(block.name, block.input ?? {}, ctx));
+            r = await recorded(block.name, (block.input ?? {}) as Record<string, unknown>, () => logged('ai', block.name, (block.input ?? {}) as Record<string, unknown>, () => callTool(block.name, block.input ?? {}, { ...ctx, readScope: readScope() })));
           }
           tb.textContent = `${r.isError ? '✗' : '✓'} ${toolTitle(block.name, block.name)} — ${r.text.split('\n')[0].slice(0, 160)}`;
           tb.classList.toggle('err', !!r.isError);

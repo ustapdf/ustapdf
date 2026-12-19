@@ -5,7 +5,7 @@ import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
 import { collectGarbage, load, pruneOrphanFields, save } from './common.js';
 
 function needEngine(engine?: Engine): Engine {
-  if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here');
+  if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
   return engine;
 }
 
@@ -281,7 +281,7 @@ function wordColours(px: PagePixels, r: Rect): { bg: [number, number, number]; i
  */
 export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string }[] }> {
   const e = needEngine(engine);
-  if (!e.ocr) throw new PdfToolError('OCR is not available in this environment');
+  if (!e.ocr) throw new PdfToolError('OCR is not available in this environment', { next: 'use the UstaPDF MCP server or the desktop editor (OCR may be turned off there with USTAPDF_OFFLINE)' });
   const count = await e.pageCount(bytes);
   const doc = await load(bytes);
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');

@@ -9,11 +9,12 @@
  * carry signatures are signed with an incremental update, so earlier signatures stay valid.
  */
 import forge from 'node-forge';
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, PDFPage } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, PDFPage, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { FontProvider } from '../fonts.js';
 import { resolveFont } from '../fonts.js';
 import { detectImage, pageFrame, parsePages, PdfToolError } from '../util.js';
 import * as cms from './pades.js';
+import * as trust from './trust.js';
 import type { HttpFn, TsaOptions } from './pades.js';
 
 const { latin1, fromLatin1 } = cms;
@@ -26,8 +27,7 @@ export interface CertificateInfo { subject: string; issuer: string; serial: stri
 
 function certInfo(c: forge.pki.Certificate): CertificateInfo {
   const dn = (attrs: forge.pki.CertificateField[]) => attrs.map((a) => `${a.shortName ?? a.name}=${utf8(a.value)}`).join(', ');
-  let selfSigned = false;
-  try { selfSigned = c.isIssuer(c) && c.verify(c); } catch { /* other algorithms */ }
+  const selfSigned = cms.isSelfSigned(c);
   return {
     subject: dn(c.subject.attributes), issuer: dn(c.issuer.attributes), serial: c.serialNumber,
     validFrom: c.validity.notBefore.toISOString(), validTo: c.validity.notAfter.toISOString(), selfSigned,
@@ -44,7 +44,7 @@ export function readP12(p12: Uint8Array, password: string): { key: forge.pki.Pri
   }
   const keyBag = [...(parsed.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] ?? []), ...(parsed.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] ?? [])][0];
   const certs = (parsed.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []).map((b) => b.cert).filter(Boolean) as forge.pki.Certificate[];
-  if (!keyBag?.key) throw new PdfToolError('The certificate file has no private key (RSA keys are supported)');
+  if (!keyBag?.key) throw new PdfToolError('The certificate file has no private key (RSA keys are supported)', { why: 'a .cer/.crt holds only the public certificate; signing needs the .p12/.pfx export with the private key', next: 'export the certificate with its private key as .p12/.pfx, or for a test create one with create_certificate' });
   if (!certs.length) throw new PdfToolError('The certificate file has no certificate');
   const key = keyBag.key as forge.pki.rsa.PrivateKey;
   // the signing certificate is the one whose public key matches the private key
@@ -84,9 +84,21 @@ export function createCertificate(o: CreateCertificateOptions): { p12: Uint8Arra
 
 /* ------------------------------------------------------------------ signing */
 
+/** A key that stays outside UstaPDF (smart card, OS certificate store): it signs a digest. */
+export interface ExternalSigner {
+  /** signing certificate, DER */
+  certificate: Uint8Array;
+  /** issuer certificates, DER (optional) */
+  chain?: Uint8Array[];
+  /** RSA PKCS#1 v1.5 signature over the digest (SHA-256) */
+  signHash(digest: Uint8Array, digestOid: string): Promise<Uint8Array>;
+}
+
 export interface SignOptions {
-  p12: Uint8Array;
-  password: string;
+  p12?: Uint8Array;
+  password?: string;
+  /** sign with an external key instead of a .p12 */
+  external?: ExternalSigner;
   reason?: string;
   location?: string;
   contact?: string;
@@ -154,7 +166,7 @@ interface Placed { out: Uint8Array; cStart: number; cEnd: number; reserve: numbe
 /** Add a signature field + dictionary with placeholders, save, and patch the /ByteRange. */
 async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o: { reserve: number; fieldName?: string; defaultName: string; page?: number; rect?: SignOptions['rect']; appearance?: (doc: PDFDocument, w: number, h: number) => Promise<PDFRef> }): Promise<Placed> {
   const probe = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any);
-  if (probe.isEncrypted) throw new PdfToolError('Decrypt the document before signing it');
+  if (probe.isEncrypted) throw new PdfToolError('Decrypt the document before signing it', { next: 'call decrypt_pdf (with the password), sign, then save_pdf with userPassword if it must stay protected' });
   const incremental = existingSignatures(probe) > 0 || !!probe.catalog.get(PDFName.of('DSS'));
   const doc = incremental ? await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false } as any) : probe;
   const snapshot = incremental ? doc.takeSnapshot() : undefined;
@@ -248,9 +260,16 @@ function fill(p: Placed, derStr: string) {
 }
 
 export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOptions): Promise<{ bytes: Uint8Array; field: string; signer: CertificateInfo; incremental: boolean; visible: boolean; format: string; timestamp?: { time: string; tsa?: string } }> {
-  const { key, cert, chain } = readP12(o.p12, o.password);
+  let key: forge.pki.PrivateKey | undefined, cert: forge.pki.Certificate, chain: forge.pki.Certificate[];
+  if (o.external) {
+    try { cert = cms.certFromDer(latin1(o.external.certificate)); } catch (e: any) { throw new PdfToolError(`The signing certificate cannot be used: ${e?.message ?? e}`, { why: 'only RSA certificates are supported for signing' }); }
+    chain = (o.external.chain ?? []).flatMap((d) => { try { return [cms.certFromDer(latin1(d))]; } catch { return []; } }).filter((c) => cms.certDer(c) !== cms.certDer(cert));
+  } else {
+    if (!o.p12) throw new PdfToolError('No certificate to sign with', { next: 'give a .p12/.pfx file, or a certificate from the system store / smart card (storeCertificate)' });
+    ({ key, cert, chain } = readP12(o.p12, o.password ?? ''));
+  }
   const now = new Date();
-  if (cert.validity.notAfter < now) throw new PdfToolError(`The certificate expired on ${cert.validity.notAfter.toISOString().slice(0, 10)}`);
+  if (cert.validity.notAfter < now) throw new PdfToolError(`The certificate expired on ${cert.validity.notAfter.toISOString().slice(0, 10)}`, { next: 'sign with a valid certificate; signatures made with an expired one are rejected by readers' });
   const pades = (o.format ?? 'pades') === 'pades';
   const cn = cert.subject.getField('CN') ? utf8(cert.subject.getField('CN').value) : 'Signer';
   const entries: Record<string, any> = {
@@ -272,7 +291,8 @@ export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOpt
       return appearance(doc, fonts, w, h, lines, o.image);
     },
   });
-  const built = cms.buildSignedData({ key: key as forge.pki.rsa.PrivateKey, cert, chain, content: signedBytes(placed), pades, signingTime: now });
+  const sdOpts = { cert, chain, content: signedBytes(placed), pades, signingTime: now };
+  const built = o.external ? await cms.buildSignedDataExternal(sdOpts, (d, oid) => o.external!.signHash(d, oid)) : cms.buildSignedData({ ...sdOpts, key: key as forge.pki.rsa.PrivateKey });
   let derStr = built.der;
   let timestamp: { time: string; tsa?: string } | undefined;
   if (o.timestamp) {
@@ -511,17 +531,34 @@ export interface SignatureReport {
   /** validation data for this signature is stored in the document (DSS) */
   ltv: boolean;
   trust: string;
+  /** certificate chain to a trusted root, validity, revocation, qualified status */
+  chain?: trust.ChainReport;
   problems: string[];
 }
 
-export async function verifySignatures(bytes: Uint8Array): Promise<{ signatures: SignatureReport[]; summary: string; dss?: { certs: number; ocsps: number; crls: number } }> {
+export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki.Certificate[] } = {}): Promise<{ signatures: SignatureReport[]; summary: string; dss?: { certs: number; ocsps: number; crls: number }; trustList: number }> {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any);
+  const roots = o.roots ?? [];
   const reports: SignatureReport[] = [];
   const pages = doc.getPages();
   const dssDict = doc.catalog.lookupMaybe(PDFName.of('DSS'), PDFDict);
   const count = (k: string) => dssDict?.lookupMaybe(PDFName.of(k), PDFArray)?.size() ?? 0;
   const dss = dssDict ? { certs: count('Certs'), ocsps: count('OCSPs'), crls: count('CRLs') } : undefined;
   const vri = dssDict?.lookupMaybe(PDFName.of('VRI'), PDFDict);
+  // validation material stored in the document (DSS)
+  const dssStreams = (k: string): string[] => {
+    const arr = dssDict?.lookupMaybe(PDFName.of(k), PDFArray);
+    const out: string[] = [];
+    for (let i = 0; i < (arr?.size() ?? 0); i++) {
+      const s = arr!.lookup(i);
+      try { if (s instanceof PDFRawStream) out.push(latin1(decodePDFRawStream(s).decode())); } catch { /* skip */ }
+    }
+    return out;
+  };
+  const dssCerts = trust.parseCertificates(dssStreams('Certs')).certs;
+  const dssRev = { ocsps: dssStreams('OCSPs'), crls: dssStreams('CRLs') };
+  const chainOf = (cert: forge.pki.Certificate, certs: forge.pki.Certificate[], extra: trust.Revocation, at: Date, timestamped: boolean) =>
+    trust.validateChain(cert, [...certs, ...dssCerts], roots, { ocsps: [...dssRev.ocsps, ...extra.ocsps], crls: [...dssRev.crls, ...extra.crls] }, at, timestamped);
   let fields: any[] = [];
   try { fields = doc.getForm().getFields(); } catch { /* no form */ }
   const sigEndByField = new Map<string, number>();
@@ -567,8 +604,11 @@ export async function verifySignatures(bytes: Uint8Array): Promise<{ signatures:
         problems.push(...ts.problems);
         const sd = cms.parseSignedData(der);
         const tsaCert = sd.certs.find((c) => c.serialNumber.replace(/^0+/, '') === sd.signers[0]?.serial.replace(/^0+/, '')) ?? sd.certs[0];
-        if (tsaCert) rep.certificate = certInfo(tsaCert);
-        rep.trust = 'time-stamp authority not checked against a trust list';
+        if (tsaCert) {
+          rep.certificate = certInfo(tsaCert);
+          rep.chain = chainOf(tsaCert, sd.certs, { ocsps: [], crls: sd.crls }, ts.time, true);
+          rep.trust = `time-stamp authority ${rep.chain.summary}`;
+        } else rep.trust = 'time-stamp authority certificate not found';
         reports.push(rep);
         continue;
       }
@@ -599,7 +639,11 @@ export async function verifySignatures(bytes: Uint8Array): Promise<{ signatures:
       const at = atStr && !atStr.startsWith('D:') ? new Date(atStr) : new Date();
       rep.certificateValidAtSigning = at >= cert.validity.notBefore && at <= cert.validity.notAfter;
       if (!rep.certificateValidAtSigning) problems.push('the certificate was not valid at signing time');
-      if (rep.certificate.selfSigned) rep.trust = 'self-signed certificate: proves the document is unchanged, but not who signed it';
+      const arch = trust.archivedRevocation(si);
+      rep.chain = chainOf(cert, sd.certs, { ocsps: arch.ocsps, crls: [...sd.crls, ...arch.crls] }, at, !!rep.timestamp?.valid);
+      rep.trust = rep.certificate.selfSigned && !rep.chain.trusted ? 'self-signed certificate: proves the document is unchanged, but not who signed it' : rep.chain.summary;
+      if (rep.chain.qualified !== 'not marked as qualified') rep.trust += ` · ${rep.chain.qualified} certificate`;
+      if (roots.length && !rep.chain.trusted) problems.push(...rep.chain.problems.filter((p) => !problems.includes(p)));
     } catch (e: any) {
       problems.push(`could not parse the signature: ${e?.message ?? e}`);
     }
@@ -626,6 +670,7 @@ export async function verifySignatures(bytes: Uint8Array): Promise<{ signatures:
       sigs.some((r) => r.timestamp?.valid) ? 'Time-stamped by a TSA.' : '',
       dss ? `Long-term validation data present (${dss.certs} certificate(s), ${dss.ocsps} OCSP, ${dss.crls} CRL).` : '',
       reports.some((r) => r.intact && !r.coversWholeDocument && !r.laterChangesAreValidationData) ? 'Some signatures do not cover later changes.' : '',
+      roots.length ? `Trust: ${sigs.filter((r) => r.chain?.trusted).length}/${sigs.length} signer(s) chain to the trust list (${roots.length} root(s)).` : 'No trust list configured: certificate chains were not anchored.',
     ].filter(Boolean).join(' ');
-  return { signatures: reports, summary, dss };
+  return { signatures: reports, summary, dss, trustList: roots.length };
 }

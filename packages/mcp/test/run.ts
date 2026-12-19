@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, pades, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
@@ -136,6 +136,10 @@ async function main() {
   // security
   await call('select_document', { doc: 'rapor-annotated.pdf' });
   await call('open_pdf', { path: 'rapor-annotated.pdf', name: 'guvenlik.pdf' });
+  const verBefore = ctx.ws.get().version;
+  const prev = await call('redact', { sensitive: ['email', 'iban', 'tckn', 'phone'], query: 'Işık Yazılım', preview: true });
+  check((prev.data as any)?.preview && (prev.images?.length ?? 0) > 0 && /Işık Yazılım/.test(prev.text) && ctx.ws.get().version === verBefore, 'redact preview lists matches and changes nothing');
+  check(/IRREVERSIBLE once saved/.test(toolMap.get('redact')!.description), 'irreversible tools say so');
   const red = await call('redact', { sensitive: ['email', 'iban', 'tckn', 'phone'], query: 'Işık Yazılım' });
   check(/Redacted pages/.test(red.text), 'redaction applied');
   const after = await call('search_text', { query: 'example.com' });
@@ -335,13 +339,263 @@ async function main() {
   const same = await call('compare_visual', { a: 'once.pdf', b: 'once.pdf' });
   check(/identical/.test(same.text), 'identical files compare equal');
 
+  // ---------------------------------------------------------------- fonts: serif / mono Turkish, always embed (#5, #6)
+  {
+    const { PDFDocument, PDFName, PDFDict } = await import('@cantoo/pdf-lib');
+    // BaseFont names of every font object (they may sit in compressed object streams)
+    const fontNames = async (b: Uint8Array) => {
+      const d = await PDFDocument.load(b);
+      const out: string[] = [];
+      for (const [, o] of d.context.enumerateIndirectObjects()) if (o instanceof PDFDict && o.get(PDFName.of('Type')) === PDFName.of('Font')) out.push(String(o.get(PDFName.of('BaseFont'))));
+      return out.join(' ');
+    };
+    await call('create_pdf', { name: 'fontlar.pdf' });
+    await call('add_text', { text: 'Çağrı Işık şöyle', x: 72, y: 72, font: { family: 'Times' } });
+    await call('add_text', { text: 'kod: ğüşİ', x: 72, y: 100, font: { family: 'Courier', bold: true } });
+    await call('add_text', { text: 'Plain Latin', x: 72, y: 130, font: { family: 'Helvetica', embed: true } });
+    await call('add_text', { text: 'Standard', x: 72, y: 160 });
+    const fb = await fontNames(ctx.ws.get().bytes);
+    check(/NotoSerif/.test(fb) && /NotoSansMono/.test(fb), `Turkish text in Times / Courier uses Noto Serif / Noto Sans Mono (${fb})`);
+    check(/\/Helvetica\b/.test(fb) && /NotoSans-Regular/.test(fb), 'embed=true embeds even plain Latin; the default keeps the standard font');
+    await call('text_to_pdf', { text: 'Times metni: tarih ve imza', name: 'serif-belge.pdf', family: 'Times' });
+    await call('replace_text', { find: 'tarih', replace: 'doğum tarihi' });
+    const sb = await fontNames(ctx.ws.get().bytes);
+    check(/NotoSerif/.test(sb), `replacing text in a serif document with Turkish letters stays serif (${sb})`);
+    const before = (await fontNames(ctx.ws.get().bytes)).split(' ').length;
+    await call('replace_text', { find: 'imza', replace: 'paraf', embedFont: true });
+    check((await fontNames(ctx.ws.get().bytes)).split(' ').length >= before, 'embedFont accepted');
+    await call('close_document'); await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- errors say why and what next (#38)
+  {
+    const nf = await call('replace_text', { find: 'hiç-olmayan-metin', replace: 'x' }, true);
+    check(/\nWhy: .*scan/.test(nf.text) && /\nNext: .*search_text/.test(nf.text) && (nf.data as any)?.error?.next, 'not-found error explains why and the next step');
+    const typo = await callTool('rotate_page', {}, ctx);
+    check(typo.isError && /did you mean rotate_pages\?/.test(typo.text), 'unknown tool suggests the closest name');
+    const bad = await callTool('rotate_pages', { angle: 'yan' }, ctx);
+    check(bad.isError && /Next: fix the listed arguments/.test(bad.text), 'invalid arguments say what to do');
+  }
+
+  // ---------------------------------------------------------------- e-mail and EPUB → PDF (#32)
+  {
+    const pdfAtt = Buffer.from((await callTool('text_to_pdf', { text: 'Ek dosya sayfası' }, ctx)).data ? (ctx.ws.get().bytes) : new Uint8Array());
+    await call('close_document');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+    const eml = [
+      'From: =?utf-8?B?QXnFn2UgWcSxbG1heg==?= <ayse@example.com>', 'To: Ali <ali@example.com>', 'Subject: =?iso-8859-9?Q?Teklif_g=FCncellemesi?=',
+      'Date: Tue, 1 Dec 2026 10:00:00 +0300', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="b1"', '',
+      '--b1', 'Content-Type: multipart/related; boundary="b2"', '',
+      '--b2', 'Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '',
+      '<html><body><p>Merhaba, g=C3=BCncel teklif ekte.</p><img src=3D"cid:logo1"></body></html>', '',
+      '--b2', 'Content-Type: image/png', 'Content-ID: <logo1>', 'Content-Transfer-Encoding: base64', '', png.toString('base64'), '--b2--', '',
+      '--b1', 'Content-Type: application/pdf; name="teklif.pdf"', 'Content-Disposition: attachment; filename="teklif.pdf"', 'Content-Transfer-Encoding: base64', '',
+      pdfAtt.toString('base64').replace(/(.{76})/g, '$1\r\n'), '--b1--', '',
+    ].join('\r\n');
+    const e1 = await callTool('convert_to_pdf', { base64: Buffer.from(eml).toString('base64'), name: 'teklif.eml' }, ctx);
+    check(!e1.isError && /Embedded attachments: teklif\.pdf/.test(e1.text), `.eml converts with its attachment embedded${e1.isError ? `: ${e1.text}` : ''}`);
+    const t1 = (await callTool('get_text', {}, ctx)).text;
+    check(/Teklif güncellemesi/.test(t1) && /Ayşe Yılmaz/.test(t1) && /güncel teklif ekte/.test(t1), '.eml header and body (encoded words, quoted-printable, charsets)');
+    check(/teklif\.pdf/.test((await callTool('list_attachments', {}, ctx)).text), '.eml attachment is a PDF attachment');
+    await call('close_document');
+    const e2 = await callTool('convert_to_pdf', { base64: Buffer.from(eml).toString('base64'), name: 'teklif.eml', attachments: 'append' }, ctx);
+    check(!e2.isError && ctx.ws.get().pageCount === 2 && /Ek dosya sayfası/.test((await callTool('get_text', { pages: '2' }, ctx)).text), 'attachments=append adds the PDF attachment as pages');
+    await call('close_document');
+
+    // Outlook .msg, built as a real compound file
+    const CFB = (await import('cfb')).default ?? (await import('cfb'));
+    const cfb = CFB.utils.cfb_new();
+    const u16 = (s: string) => Buffer.from(s + '\0', 'utf16le');
+    const add = (p: string, b: Buffer) => CFB.utils.cfb_add(cfb, p, b);
+    add('/__substg1.0_0037001F', u16('Toplantı notları'));
+    add('/__substg1.0_0C1A001F', u16('Çağrı Öztürk'));
+    add('/__substg1.0_5D01001F', u16('cagri@example.com'));
+    add('/__substg1.0_0E04001F', u16('Ekip'));
+    add('/__substg1.0_1000001F', u16('Yarın saat 10:00 şantiyede.\r\n\r\nİyi çalışmalar.'));
+    const props = Buffer.alloc(32 + 16);
+    props.writeUInt32LE(0x00390040, 32);
+    props.writeBigUInt64LE(BigInt(Date.UTC(2026, 11, 2, 9, 30)) * 10000n + 116444736000000000n, 40);
+    add('/__properties_version1.0', props);
+    add('/__attach_version1.0_#00000000/__substg1.0_3707001F', u16('kroki.png'));
+    add('/__attach_version1.0_#00000000/__substg1.0_370E001F', u16('image/png'));
+    add('/__attach_version1.0_#00000000/__substg1.0_37010102', png);
+    const msg = Buffer.from(CFB.write(cfb, { type: 'buffer' }) as Uint8Array);
+    const m1 = await callTool('convert_to_pdf', { base64: msg.toString('base64'), name: 'notlar.msg' }, ctx);
+    const t2 = m1.isError ? m1.text : (await callTool('get_text', {}, ctx)).text;
+    check(!m1.isError && /Toplantı notları/.test(t2) && /Çağrı Öztürk/.test(t2) && /şantiyede/.test(t2) && /2026/.test(t2), `.msg header, body and date${m1.isError ? `: ${m1.text}` : ''}`);
+    check(/kroki\.png/.test(m1.text), '.msg attachment');
+    await call('close_document');
+
+    // EPUB
+    const { zipSync, strToU8 } = await import('fflate');
+    const epub = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8('<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+      'OEBPS/content.opf': strToU8('<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Küçük Kitap</dc:title><dc:creator>Yazar</dc:creator></metadata><manifest><item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/><item id="i" href="img/r.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>'),
+      'OEBPS/text/c1.xhtml': strToU8('<html xmlns="http://www.w3.org/1999/xhtml"><body><h2>Birinci Bölüm</h2><p>Ilık bir sabah.</p><img src="../img/r.png" width="40"/></body></html>'),
+      'OEBPS/text/c2.xhtml': strToU8('<html xmlns="http://www.w3.org/1999/xhtml"><body><h2>İkinci Bölüm</h2><p>Son.</p></body></html>'),
+      'OEBPS/img/r.png': new Uint8Array(png),
+    });
+    const b1 = await callTool('convert_to_pdf', { base64: Buffer.from(epub).toString('base64'), name: 'kitap.epub' }, ctx);
+    const d = b1.isError ? undefined : ctx.ws.get();
+    const p3 = d ? (await callTool('get_text', { pages: String(d.pageCount) }, ctx)).text : '';
+    check(!!d && d.pageCount >= 3 && /İkinci Bölüm/.test(p3) && /Birinci Bölüm/.test((await callTool('get_text', {}, ctx)).text), `EPUB chapters in order, each on a new page${b1.isError ? `: ${b1.text}` : ''}`);
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- smart card / system store signing (#9)
+  if (process.platform === 'win32') {
+    const { windowsCertStore } = await import('../src/certstore.js');
+    const made = await callTool('create_certificate', { name: 'Kart Testi', password: 'pin1', path: path.join(out, 'kart.p12') }, ctx);
+    check(!made.isError, 'test certificate for the store path');
+    const store0 = ctx.certStore;
+    ctx.certStore = windowsCertStore({ pfx: { path: path.join(out, 'kart.p12'), password: 'pin1' } });
+    const ls = await call('list_signing_certificates');
+    check(/Kart Testi/.test(ls.text), 'store certificates are listed');
+    await call('text_to_pdf', { text: 'Akıllı kart ile imza', name: 'kart.pdf' });
+    const sg = await callTool('sign_pdf', { storeCertificate: 'kart testi', reason: 'Onay' }, ctx);
+    check(!sg.isError && /Signed by/.test(sg.text), `signs through the Windows key API (PowerShell / .NET)${sg.isError ? `: ${sg.text}` : ''}`);
+    const vf = await callTool('verify_signatures', {}, ctx);
+    check(/1 intact/.test(vf.text) && /Kart Testi/.test(vf.text), 'the store signature verifies');
+    check((await callTool('sign_pdf', { storeCertificate: 'yok böyle' }, ctx)).isError, 'an unknown store certificate is refused with the list');
+    // the real store can be read (nothing is opened, no PIN)
+    const real = await windowsCertStore().list().then((l) => Array.isArray(l), () => false);
+    check(real, 'the Windows certificate store can be listed');
+    ctx.certStore = store0;
+    await call('close_document');
+  } else {
+    const ls = await call('list_signing_certificates');
+    check(/No system certificate store/.test(ls.text), 'no store outside Windows: the tool says how to sign instead');
+  }
+
+  // ---------------------------------------------------------------- trust chain (#10)
+  {
+    const pki = forge.pki;
+    const mk = (cn: string, issuer: { cert?: forge.pki.Certificate; key?: forge.pki.rsa.PrivateKey }, ca: boolean, serial: string, extra: any[] = []) => {
+      const keys = pki.rsa.generateKeyPair(2048);
+      const c = pki.createCertificate();
+      c.publicKey = keys.publicKey;
+      c.serialNumber = serial;
+      c.validity.notBefore = new Date(Date.now() - 86400e3);
+      c.validity.notAfter = new Date(Date.now() + 365 * 86400e3);
+      c.setSubject([{ name: 'commonName', value: forge.util.encodeUtf8(cn) }, { name: 'countryName', value: 'TR' }]);
+      c.setIssuer((issuer.cert ?? c).subject.attributes);
+      c.setExtensions([{ name: 'basicConstraints', cA: ca }, { name: 'keyUsage', keyCertSign: ca, cRLSign: ca, digitalSignature: true, nonRepudiation: !ca }, { name: 'subjectKeyIdentifier' }, ...extra]);
+      c.sign((issuer.key ?? keys.privateKey) as forge.pki.rsa.PrivateKey, forge.md.sha256.create());
+      return { cert: c, key: keys.privateKey };
+    };
+    const root = mk('Test Kök SM', {}, true, '01');
+    const inter = mk('Test Ara SM', root, true, '02');
+    const qcStatements = { id: '1.3.6.1.5.5.7.1.3', value: forge.asn1.toDer(forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer('0.4.0.1862.1.1').getBytes())]),
+      forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.OID, false, forge.asn1.oidToDer('0.4.0.1862.1.4').getBytes())]),
+    ])).getBytes() };
+    const leaf = mk('Ayşe İmzacı', inter, false, '0a1b', [{ name: 'cRLDistributionPoints', altNames: [{ type: 6, value: 'http://crl.test/ara.crl' }] }, qcStatements]);
+    const p12 = forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(leaf.key, [leaf.cert, inter.cert], 'pw', { algorithm: '3des' })).getBytes();
+    await fs.writeFile(path.join(out, 'kok.pem'), pki.certificateToPem(root.cert));
+    await call('text_to_pdf', { text: 'Güven zinciri testi', name: 'zincir.pdf' });
+    await call('sign_pdf', { certificateBase64: Buffer.from(p12, 'binary').toString('base64'), password: 'pw' });
+    const v0 = await callTool('verify_signatures', {}, ctx);
+    check(/No trust list configured/.test(v0.text) && /chain: Ayşe İmzacı .* → Test Ara SM/.test(v0.text), 'without a trust list the chain is built but not anchored');
+    const v1 = await callTool('verify_signatures', { trustedRoots: [path.join(out, 'kok.pem')] }, ctx);
+    const c1 = (v1.data as any).signatures[0].chain;
+    check(c1?.trusted && c1.root === 'Test Kök SM' && c1.chain.length === 3, `chain to the trusted root${c1 ? '' : `: ${v1.text}`}`);
+    check(/qualified \(key on a secure device\)/.test(v1.text), 'qualified certificate markers (QC statements)');
+    check(/revocation not checked/.test(v1.text), 'says when there is no revocation data');
+    // a CRL from the intermediate that revokes the signer, served to add_ltv
+    const A = forge.asn1, U = A.Class.UNIVERSAL, T = A.Type;
+    const time = (d: Date) => A.create(U, T.UTCTIME, false, A.dateToUtcTime(d));
+    const tbs = A.create(U, T.SEQUENCE, true, [
+      A.create(U, T.INTEGER, false, A.integerToDer(1).getBytes()),
+      A.create(U, T.SEQUENCE, true, [A.create(U, T.OID, false, A.oidToDer('1.2.840.113549.1.1.11').getBytes()), A.create(U, T.NULL, false, '')]),
+      pki.distinguishedNameToAsn1(inter.cert.subject), time(new Date(Date.now() - 3600e3)), time(new Date(Date.now() + 86400e3)),
+      A.create(U, T.SEQUENCE, true, [A.create(U, T.SEQUENCE, true, [A.create(U, T.INTEGER, false, forge.util.hexToBytes('0a1b')), time(new Date(Date.now() - 7200e3))])]),
+    ]);
+    const md = forge.md.sha256.create(); md.update(A.toDer(tbs).getBytes());
+    const crl = A.toDer(A.create(U, T.SEQUENCE, true, [tbs, A.create(U, T.SEQUENCE, true, [A.create(U, T.OID, false, A.oidToDer('1.2.840.113549.1.1.11').getBytes()), A.create(U, T.NULL, false, '')]),
+      A.create(U, T.BITSTRING, false, '\x00' + (inter.key as forge.pki.rsa.PrivateKey).sign(md))])).getBytes();
+    const http0 = ctx.http;
+    ctx.http = async (url: string) => { if (url === 'http://crl.test/ara.crl') return new Uint8Array(Buffer.from(crl, 'binary')); throw new Error(`offline test: ${url}`); };
+    await call('add_ltv');
+    ctx.http = http0;
+    const v2 = await callTool('verify_signatures', { trustedRoots: [path.join(out, 'kok.pem')] }, ctx);
+    const c2 = (v2.data as any).signatures[0].chain;
+    check(c2 && !c2.trusted && c2.chain[0].revocation === 'revoked' && /revoked/.test(v2.text), `a revoked signer certificate (CRL in the DSS) is not trusted${c2 ? '' : `: ${v2.text}`}`);
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- PowerPoint and PDF/X (#33)
+  {
+    await call('text_to_pdf', { text: 'Sunum Başlığı\nİkinci satır metni' , name: 'sunum.pdf' });
+    await call('add_shapes', { pages: '1', shapes: [{ type: 'rectangle', x: 40, y: 400, width: 300, height: 60, fill: '#1E3A8A' }] });
+    await call('add_text', { page: 1, x: 50, y: 420, text: 'Beyaz yazı', size: 20, color: '#FFFFFF' });
+    const ex = await callTool('export_document', { format: 'pptx', path: path.join(out, 'sunum.pptx') }, ctx);
+    check(!ex.isError && /1 slide\(s\), [1-9]\d* editable text box/.test(ex.text), `PDF → PowerPoint with editable text boxes${ex.isError ? `: ${ex.text}` : ''}`);
+    const zip = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'sunum.pptx'))));
+    const slide = new TextDecoder().decode(zip.get('ppt/slides/slide1.xml'));
+    check(zip.has('[Content_Types].xml') && zip.has('ppt/media/page1.jpeg') && /Sunum Başlığı/.test(slide) && /<a:t>Beyaz yazı<\/a:t>/.test(slide), 'slide has the page picture and the text');
+    check(/srgbClr val="F[0-9A-F]F[0-9A-F]F[0-9A-F]"[^]*Beyaz yazı/.test(slide.slice(slide.indexOf('Beyaz') - 400)), 'white text keeps its colour');
+    const back = await callTool('convert_to_pdf', { path: path.join(out, 'sunum.pptx'), engine: 'builtin' }, ctx);
+    check(!back.isError && /Beyaz\s+yazı/.test((await callTool('get_text', {}, ctx)).text), 'the PowerPoint file opens again (round trip)');
+    await call('close_document');
+
+    const x4 = await call('convert_to_pdfx', { bleedMm: 3 });
+    check(!x4.isError && /PDF\/X-4/.test(x4.text), `PDF/X-4${x4.isError ? `: ${x4.text}` : ''}`);
+    const { PDFDocument, PDFName, PDFArray, PDFDict } = await import('@cantoo/pdf-lib');
+    const xd = await PDFDocument.load(ctx.ws.get().bytes, { updateMetadata: false });
+    const oi = (xd.catalog.lookup(PDFName.of('OutputIntents')) as any).lookup(0) as any;
+    const pg = xd.getPage(0).node;
+    const trim = (pg.lookup(PDFName.of('TrimBox')) as any).asArray().map((n: any) => n.asNumber());
+    const bleed = (pg.lookup(PDFName.of('BleedBox')) as any).asArray().map((n: any) => n.asNumber());
+    check(String(oi.get(PDFName.of('S'))) === '/GTS_PDFX' && /PDF\/X-4/.test(String((xd as any).getInfoDict().get(PDFName.of('GTS_PDFXVersion')))), 'output intent and version');
+    check(Math.abs(trim[0] - bleed[0] - 3 / 25.4 * 72) < 0.01, 'trim and bleed boxes');
+    check(/pdfxid:GTS_PDFXVersion>PDF\/X-4/.test(new TextDecoder().decode((xd.catalog.lookup(PDFName.of('Metadata')) as any).getContents())), 'XMP declares PDF/X-4');
+    const x1 = await callTool('convert_to_pdfx', { level: 'x1a' }, ctx);
+    check(x1.isError && /CMYK output profile/.test(x1.text), 'X-1a without a CMYK profile is refused');
+    const cmyk = new Uint8Array(132); cmyk.set(new TextEncoder().encode('CMYK'), 16); cmyk.set(new TextEncoder().encode('acsp'), 36);
+    const x1b = await callTool('convert_to_pdfx', { level: 'x1a', iccProfileBase64: Buffer.from(cmyk).toString('base64') }, ctx);
+    check(x1b.isError && /RGB colour use/.test(x1b.text) && !!(x1b.data as any)?.error?.next, 'X-1a refuses RGB content and says what to do');
+    void PDFArray; void PDFDict;
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- what the AI may read (#12)
+  {
+    await call('text_to_pdf', { text: Array.from({ length: 5 }, (_, i) => `Sayfa ${i + 1} gizli bilgi`).join('\f'), name: 'kapsam.pdf' });
+    const n = ctx.ws.get().pageCount;
+    if (n < 3) await call('insert_blank_pages', { after: 1, count: 3 });
+    ctx.readScope = { pages: '1-2', images: false, maxPages: 2 };
+    const gt = await callTool('get_text', {}, ctx);
+    check(!gt.isError && !/p(age)?\s*3\b/i.test(gt.text.replace(/Sayfa [12]/g, '')), 'get_text without pages reads only the allowed pages');
+    check((await callTool('render_page', { page: 1 }, ctx)).isError, 'page images can be turned off');
+    check((await callTool('get_text_layout', { page: 3 }, ctx)).isError, 'a page outside the scope is refused');
+    ctx.readScope = { maxPages: 1 };
+    const big = await callTool('get_text', { pages: '1-2' }, ctx);
+    check(big.isError && /at most 1/.test(big.text), 'too many pages in one call is refused');
+    ctx.readScope = undefined;
+    await call('close_document');
+  }
+
+  // ---------------------------------------------------------------- backup on overwrite (#3)
+  await call('text_to_pdf', { text: 'ilk hali', name: 'yedek.pdf' });
+  await call('save_pdf', { path: 'yedek.pdf', overwrite: true });
+  await call('add_text', { text: 'ikinci', x: 50, y: 50 });
+  const sv1 = await call('save_pdf');
+  check(/yedek\.bak\.pdf/.test(sv1.text) && (await fs.stat(path.join(out, 'yedek.bak.pdf'))).size > 0, 'overwriting keeps <name>.bak.pdf');
+  const firstBackup = await fs.readFile(path.join(out, 'yedek.bak.pdf'));
+  await call('add_text', { text: 'üçüncü', x: 50, y: 80 });
+  const sv2 = await call('save_pdf');
+  check(!(sv2.data as any).backup && Buffer.compare(firstBackup, await fs.readFile(path.join(out, 'yedek.bak.pdf'))) === 0, 'the backup keeps the version before the first overwrite');
+  await call('close_document');
+
   // ---------------------------------------------------------------- signatures
   await call('create_certificate', { name: 'Ayşe Yılmaz', email: 'ayse@example.com', organization: 'Test A.Ş.', country: 'TR', password: 'imza1234', path: 'ayse.p12' });
   await call('select_document', { doc: 'duzenle.pdf' });
   await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'Onaylıyorum', location: 'İzmir', page: 1, x: 360, y: 720, width: 190, height: 60, imagePath: 'logo.png' });
   const v1 = await call('verify_signatures');
   check(/1 intact/.test(v1.text) && /Ayşe Yılmaz/.test(v1.text), 'signature verifies');
-  await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'İkinci onay' });
+  const sig2 = await call('sign_pdf', { certificatePath: 'ayse.p12', password: 'imza1234', reason: 'İkinci onay' });
+  check(!sig2.signaturesInvalidated, 'a second signature does not warn (incremental)');
   const v2 = await call('verify_signatures');
   check(/2 signature\(s\): 2 intact/.test(v2.text), 'second (incremental) signature keeps the first valid');
   await call('save_pdf', { path: 'imzali.pdf' });
@@ -356,13 +610,33 @@ async function main() {
   check(/Time-stamped/.test(st.text), 'signature time-stamp from the TSA');
   const lt = await call('add_ltv', { timestamp: true, tsaUrl: 'http://tsa.invalid/' });
   check(/Validation data/.test(lt.text) && /certificate/.test(lt.text), 'LTV data embedded (DSS)');
-  await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });
+  const ts2 = await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });
+  check(!lt.signaturesInvalidated && !ts2.signaturesInvalidated && !lt.warnings, 'time stamp and LTV keep signatures, no warning');
   const vt = await call('verify_signatures');
   check(/1 signature\(s\): 1 intact/.test(vt.text) && /2 document time-stamp\(s\), valid/.test(vt.text), 'signature + 2 document time-stamps all intact');
   check(tsa.calls() === 3, 'only the TSA was contacted (3 requests)');
+  // the user's own time-stamp server with a login (#4)
+  const seen: string[] = [];
+  ctx.http = (u, b, ct) => { seen.push(u); return tsa.http(u, b, ct); };
+  ctx.tsa = { url: 'http://kendi-tsa.invalid/ts', username: 'kurum', password: 'gizli şifre' };
+  await call('timestamp_pdf');
+  await call('timestamp_pdf', { tsaUrl: 'http://baska.invalid/', tsaUsername: 'a', tsaPassword: 'b' });
+  await call('timestamp_pdf', { tsaUrl: 'http://baska.invalid/' });
+  check(seen[0] === 'http://kurum:gizli%20%C5%9Fifre@kendi-tsa.invalid/ts' && seen[1] === 'http://a:b@baska.invalid/' && seen[2] === 'http://baska.invalid/', 'configured TSA and its login are used; another server never gets that login');
+  const sc = pades.splitCredentials(seen[0]);
+  check(sc.url === 'http://kendi-tsa.invalid/ts' && sc.auth === `Basic ${Buffer.from('kurum:gizli şifre').toString('base64')}`, 'URL credentials become a basic Authorization header');
+  ctx.tsa = undefined;
   ctx.http = undefined;
   await call('select_document', { doc: 'duzenle.pdf' });
-  await call('add_text', { text: 'sonradan eklendi', x: 50, y: 50 });
+  const reopened = await call('open_pdf', { path: 'imzali.pdf', name: 'imzali-kopya.pdf' });
+  check((reopened.data as any).signatures === 2 && /Digitally signed \(2 signatures\)/.test(reopened.text), 'open_pdf reports signatures');
+  await call('close_document');
+  await call('select_document', { doc: 'duzenle.pdf' });
+  const broke = await call('add_text', { text: 'sonradan eklendi', x: 50, y: 50 });
+  check(broke.signaturesInvalidated === 2 && /no longer valid/.test(broke.text), 'an edit that breaks signatures warns');
+  const again = await call('add_text', { text: 'bir daha', x: 50, y: 70 });
+  check(!again.signaturesInvalidated, 'only the first breaking edit warns');
+  await call('undo');
   const v3 = await call('verify_signatures');
   check(/not valid|broken|changed after/i.test(v3.text), 'editing after signing is detected');
 

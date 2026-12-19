@@ -45,7 +45,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsx test/run.ts",
+    "test": "tsx test/run.ts && node test/api.mjs",
     "start": "node dist/cli.js",
     "prepack": "node scripts/prepack.mjs"
   },
@@ -61,7 +61,8 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "cfb": "^1.2.2"
   },
   "publishConfig": {
     "access": "public"

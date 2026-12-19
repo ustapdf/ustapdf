@@ -1,0 +1,15 @@
+**/node_modules
+**/dist
+apps/editor/vendor
+apps/editor/release
+apps/editor/public/pdfjs
+apps/editor/public/fonts
+packages/mcp/editor
+packaging/mcpb/out
+.git
+.github
+*.log
+*.p12
+*.pfx
+.env
+.env.*

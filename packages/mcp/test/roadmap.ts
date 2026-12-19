@@ -153,4 +153,61 @@ export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, o
     check((s3.data as any).suggestions[0]?.name === '2027-03-05 Proje Yol Haritasi Ceyrek Hedefleri.pdf', `heading and written date, unsafe ':' removed, ascii (${(s3.data as any).suggestions[0]?.name})`);
     await call('close_document'); await call('close_document');
   }
+
+  // ---------------------------------------------------------------- #14 auto_rotate
+  {
+    await call('create_pdf', { pages: 1, name: 'bos-dondur.pdf' });
+    const blank = await call('auto_rotate', { dryRun: true });
+    check(/upright/.test(blank.text), 'auto_rotate leaves a blank page alone (no OCR needed)');
+    await call('close_document');
+    if (process.env.USTAPDF_TEST_OCR) {
+      const para = 'Bu sayfa taranmış bir belgeyi temsil eder. Satırlar okunabilir olmalıdır ki karakter tanıma doğru yönü bulabilsin. Türkçe ve İngilizce sözcükler birlikte kullanılır.';
+      await call('text_to_pdf', { text: [1, 2, 3].map((n) => `# Sayfa ${n}\n\n${para}\n\n${para}\n\n${para}`).join('\n\n\f'), name: 'egik.pdf', fontSize: 14 });
+      await call('compress_as_images', { dpi: 150 });
+      await call('rotate_pages', { pages: '2', angle: 90 });
+      await call('rotate_pages', { pages: '3', angle: 180 });
+      const t0 = Date.now();
+      const ar = await call('auto_rotate', { dryRun: true });
+      const res = ((ar.data as any)?.pages ?? []).map((p: any) => `${p.page}:${p.rotate}${p.sure ? '' : '?'}`).join(' ');
+      check(res === '1:0 2:270 3:180', `orientation found: ${res} in ${Date.now() - t0} ms (${JSON.stringify(((ar.data as any)?.pages ?? []).map((p: any) => p.scores))})`);
+      await call('auto_rotate');
+      const again = ((await call('auto_rotate', { dryRun: true })).data as any).pages.map((p: any) => p.rotate).join();
+      check(again === '0,0,0', 'all pages upright afterwards');
+      await call('close_document');
+    }
+  }
+
+  // ---------------------------------------------------------------- #17 adjust_colors
+  {
+    const d = await PDFDocument.create();
+    const p = d.addPage([200, 200]);
+    p.drawRectangle({ x: 0, y: 100, width: 100, height: 100, color: rgb(0.9, 0.1, 0.1) }); // red, top left
+    p.drawRectangle({ x: 100, y: 0, width: 100, height: 100, color: rgb(0.1, 0.2, 0.9) }); // blue, bottom right
+    p.drawText('Renk', { x: 110, y: 150, size: 20, color: rgb(0, 0.5, 0) });
+    await fs.writeFile(path.join(out, 'renkli.pdf'), await d.save());
+    await call('open_pdf', { path: 'renkli.pdf' });
+    const px = async () => {
+      const r = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 });
+      return (x: number, y: number) => { const i = (y * r.width + x) * 4; return [r.data[i], r.data[i + 1], r.data[i + 2]]; };
+    };
+    const grey = (c: number[]) => Math.max(...c) - Math.min(...c) < 8;
+    await call('adjust_colors', { grayscale: true });
+    let at = await px();
+    check(grey(at(50, 50)) && grey(at(150, 150)) && at(50, 50)[0] < 160 && at(150, 150)[0] < 120 && at(150, 20)[0] > 245, `grayscale keeps brightness, drops colour (${at(50, 50)} / ${at(150, 150)} / paper ${at(150, 20)})`);
+    check(/Renk/.test((await call('get_text')).text), 'vector method keeps the text');
+    await call('undo');
+    await call('adjust_colors', { invert: true });
+    at = await px();
+    check(at(150, 20)[0] < 10 && at(50, 50)[1] > 200 && at(50, 50)[0] < 60, `invert: paper black, red becomes cyan (${at(150, 20)} / ${at(50, 50)})`);
+    await call('undo');
+    await call('adjust_colors', { brightness: -0.5 });
+    at = await px();
+    check(Math.abs(at(150, 20)[0] - 128) < 6, `darker by half: white paper → mid grey (${at(150, 20)})`);
+    await call('undo');
+    const c = await call('adjust_colors', { contrast: 0.5 });
+    at = await px();
+    check(/now images/.test(c.text) && at(50, 50)[0] > 240 && at(50, 50)[1] < 10, `contrast goes raster and stretches colours (${at(50, 50)})`);
+    check((await call('adjust_colors', { contrast: 0.3, method: 'vector' }, true)).isError === true, 'contrast with method vector is refused');
+    await call('close_document');
+  }
 }

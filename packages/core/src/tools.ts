@@ -29,6 +29,7 @@ import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
 import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
+import * as colors from './ops/colors.js';
 
 /* ================================================================== types */
 
@@ -556,6 +557,32 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'auto_rotate', title: 'Auto-rotate pages', category: 'pages', needsEngine: true,
+    description: 'Turn sideways or upside-down scanned pages upright. The direction of the text lines narrows each page to two candidates and OCR decides (readable words only come out upright). Pages it is not sure about are left alone and listed. Slow on long documents (OCR, about 2–5 s per page); skipText=true skips pages that already have a real text layer. dryRun=true only reports.',
+    input: z.object({ doc, pages: pagesSel(), lang: z.string().optional().describe('OCR languages, default "tur+eng"'), skipText: z.boolean().optional(), dryRun: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const found = await scan.detectOrientation(ctx.engine, d.bytes, { pages: a.pages, lang: a.lang, onlyWithoutText: a.skipText });
+      const turn = found.filter((f) => f.sure && f.rotate);
+      const unsure = found.filter((f) => !f.sure);
+      const report = [
+        turn.length ? `Needs turning: ${turn.map((f) => `p${f.page} ${f.rotate}°`).join(', ')}` : 'All checked pages are upright.',
+        unsure.length ? `Not sure (left as is, check with render_page): ${unsure.map((f) => `p${f.page}`).join(', ')}` : '',
+      ].filter(Boolean).join('\n');
+      if (!turn.length || a.dryRun) return { text: `${report}${a.dryRun && turn.length ? '\nNothing changed (dryRun).' : ''}`, data: { pages: found } };
+      const r = await change(ctx, a.doc, `auto-rotate ${turn.length} page(s)`, async (b) => {
+        for (const ang of [90, 180, 270]) {
+          const sel = turn.filter((f) => f.rotate === ang).map((f) => f.page).join(',');
+          if (sel) b = await pages.rotatePages(b, sel, ang);
+        }
+        return b;
+      });
+      r.text += `\n${report}`;
+      r.data = { ...(r.data as object), pages: found };
+      return r;
+    },
+  }),
+  tool({
     name: 'rotate_pages', title: 'Rotate pages', category: 'pages',
     description: 'Rotate pages by a multiple of 90° clockwise (negative = counter-clockwise). absolute=true sets the rotation instead of adding.',
     input: z.object({ doc, pages: pagesSel(), angle: z.number().int().describe('90, 180, 270, -90'), absolute: z.boolean().optional() }),
@@ -994,6 +1021,25 @@ export const tools: ToolDef[] = [
   }),
 
   /* -------------------------------------------------------------- optimise / convert */
+  tool({
+    name: 'adjust_colors', title: 'Grayscale / invert / brightness / contrast', category: 'convert', needsEngine: true,
+    description: 'Change how pages look: grayscale (e.g. for black-and-white printing), invert (dark pages, negatives), brightness and contrast (-1…1, e.g. 0.2). method "vector" (default when possible) keeps text selectable and vectors sharp by blending a full-page layer over the page (comments and form fields are not changed; flatten first to include them); method "raster" redraws the pages as images with the change applied to every pixel (needed for contrast; text becomes part of the picture, run ocr afterwards to search it).',
+    input: z.object({ doc, pages: pagesSel(), grayscale: z.boolean().optional(), invert: z.boolean().optional(), brightness: z.number().min(-1).max(1).optional(), contrast: z.number().min(-1).max(1).optional(), method: z.enum(['auto', 'vector', 'raster']).optional(), dpi: z.number().min(72).max(400).optional() }),
+    async run(a, ctx) {
+      const adj = { grayscale: a.grayscale, invert: a.invert, brightness: a.brightness, contrast: a.contrast };
+      if (!a.grayscale && !a.invert && !a.brightness && !a.contrast) throw new PdfToolError('Nothing to change', { next: 'set grayscale, invert, brightness or contrast' });
+      const raster = a.method === 'raster' || ((a.method ?? 'auto') === 'auto' && !!a.contrast);
+      const what = [a.grayscale && 'grayscale', a.invert && 'invert', a.brightness && `brightness ${a.brightness}`, a.contrast && `contrast ${a.contrast}`].filter(Boolean).join(', ');
+      let done: number[] = [];
+      const r = await change(ctx, a.doc, `${what}${raster ? ' (as images)' : ''}`, async (b) => {
+        const x = raster ? await eng.adjustColorsRaster(ctx.engine, b, a.pages, adj, a.dpi ?? 150) : await colors.adjustColorsVector(b, a.pages, adj);
+        done = x.pages;
+        return x.bytes;
+      });
+      r.text += `\n${done.length} page(s) changed${raster ? ' — now images: text is no longer selectable (run ocr to restore search)' : '; text and vectors kept'}`;
+      return r;
+    },
+  }),
   tool({
     name: 'optimize', title: 'Optimize (lossless)', category: 'convert',
     description: 'Shrink the file without quality loss: compressed object streams and removal of unused objects.',

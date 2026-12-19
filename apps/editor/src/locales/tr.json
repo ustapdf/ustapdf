@@ -243,6 +243,8 @@
     "remove_blank_pages": "Boş sayfaları kaldır",
     "booklet": "Kitapçık dizimi",
     "overlay_pdf": "PDF bindir (antet / arka plan)",
-    "suggest_file_name": "Dosya adı öner"
+    "suggest_file_name": "Dosya adı öner",
+    "auto_rotate": "Sayfaları otomatik döndür",
+    "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast"
   }
 }

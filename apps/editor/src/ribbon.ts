@@ -3,7 +3,7 @@ import { availableTools, ToolDef } from '@ustapdf/core';
 import { app, desktop, ToolName } from './app';
 import { ctx } from './host';
 import { files } from './host';
-import { categoryTitles, lang, t, toolTitle } from './i18n';
+import { categoryTitles, lang, t, toolDescription, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
@@ -151,7 +151,7 @@ export function renderRibbon() {
       if (!def) continue;
       const title = toolTitle(def.name, def.title);
       const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
-      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${def.description}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
+      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${toolDescription(def.name, def.description)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
     }
   }
   buttons.push(h('span', { class: 'sep' }), h('button', { class: 'rbtn cmd', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, icon('alltools'), h('span', {}, t.allTools)));

@@ -2,6 +2,7 @@
   "name": "@ustapdf/editor",
   "version": "0.1.0",
   "description": "UstaPDF - AI-native PDF editor",
+  "homepage": "https://github.com/ustapdf/ustapdf",
   "license": "MIT",
   "private": true,
   "type": "module",

@@ -62,7 +62,9 @@
         "AppImage",
         "deb"
       ],
-      "category": "Office"
+      "category": "Office",
+      "executableName": "ustapdf",
+      "maintainer": "UstaPDF <ustapdf@gmail.com>"
     },
     "directories": {
       "output": "release",

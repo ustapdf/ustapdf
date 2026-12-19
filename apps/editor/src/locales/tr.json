@@ -246,6 +246,7 @@
     "suggest_file_name": "Dosya adı öner",
     "auto_rotate": "Sayfaları otomatik döndür",
     "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast",
-    "repair": "Bozuk PDF'i onar"
+    "repair": "Bozuk PDF'i onar",
+    "split_scanned_photos": "Taranmış fotoğrafları ayır"
   }
 }

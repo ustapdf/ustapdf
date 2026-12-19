@@ -246,5 +246,36 @@ export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, o
     check(!err.isError || /repair/.test(err.text), 'open_pdf failure points at repair');
     if (!err.isError) await call('close_document');
   }
+  // ---------------------------------------------------------------- #20 split_scanned_photos
+  {
+    const grad = async (w: number, h: number) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; data[i] = 40 + (x / w) * 180; data[i + 1] = 30 + (y / h) * 120; data[i + 2] = 150; data[i + 3] = 255; }
+      return ctx.engine!.encodePixels!({ width: w, height: h, data }, 'image/png');
+    };
+    const d = await PDFDocument.create();
+    const p = d.addPage([600, 800]);
+    p.drawRectangle({ x: 0, y: 0, width: 600, height: 800, color: rgb(0.96, 0.96, 0.95) }); // scanner lid
+    const a = await d.embedPng(await grad(200, 140)), b = await d.embedPng(await grad(220, 150));
+    p.drawImage(a, { x: 40, y: 600, width: 200, height: 140 });
+    p.drawImage(b, { x: 260, y: 150, width: 220, height: 150, rotate: degrees(8) });
+    await fs.writeFile(path.join(out, 'fotolar.pdf'), await d.save());
+    await call('open_pdf', { path: 'fotolar.pdf' });
+    const r = await call('split_scanned_photos', { dpi: 144 });
+    const ph = ((r.data as any)?.photos ?? []) as any[];
+    check(ph.length === 2 && ctx.ws.get().pageCount === 2, `two photos found (${ph.length})`);
+    const ratio = (q: any) => q.width / q.height;
+    check(Math.abs(ratio(ph[0]) - 200 / 140) < 0.08 && Math.abs(ph[0].angle) < 1, `photo 1: straight, right shape (${ph[0]?.width}x${ph[0]?.height}, ${ph[0]?.angle}°)`);
+    check(Math.abs(ratio(ph[1]) - 220 / 150) < 0.08 && Math.abs(Math.abs(ph[1].angle) - 8) <= 1, `photo 2: tilt found and removed (${ph[1]?.width}x${ph[1]?.height}, ${ph[1]?.angle}°)`);
+    // straightened: the corners of the cut-out are photo, not scanner background
+    const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 2, { dpi: 72 });
+    const c = (x: number, y: number) => { const i = (y * px.width + x) * 4; return [px.data[i], px.data[i + 1], px.data[i + 2]]; };
+    const notBg = (v: number[]) => Math.abs(v[0] - 245) + Math.abs(v[1] - 245) + Math.abs(v[2] - 242) > 90;
+    const corners = [c(2, 2), c(px.width - 3, 2), c(2, px.height - 3), c(px.width - 3, px.height - 3)];
+    check(corners.every(notBg), `no background left in the corners (${corners.map((v) => v.join('/')).join(' ')})`);
+    const img = await call('split_scanned_photos', { doc: 'fotolar.pdf', output: 'images', dpi: 100 });
+    check(((img.data as any)?.files ?? []).length === 2, 'images output writes one JPEG per photo');
+    await call('close_document'); await call('close_document');
+  }
   async function callTool2(name: string, args: Record<string, unknown>) { const { callTool } = await import('@ustapdf/core'); return callTool(name, args, ctx); }
 }

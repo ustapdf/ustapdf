@@ -1042,6 +1042,39 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'split_scanned_photos', title: 'Split scanned photos', category: 'convert', needsEngine: true,
+    description: 'Several photos scanned together on one page (on the plain scanner background): find each one, cut it out and straighten it (tilts up to 20°). output "pdf" (default) creates a NEW document with one photo per page; "images" writes JPEG files. minSize = smallest photo as a share of the page (default 0.02); tolerance = how different from the background a pixel must be (default 28; raise it for noisy scans, lower it for pale photos).',
+    input: z.object({ doc, pages: pagesSel(), output: z.enum(['pdf', 'images']).optional(), dpi: z.number().min(72).max(600).optional(), minSize: z.number().min(0.001).max(0.9).optional(), tolerance: z.number().min(5).max(120).optional(), outputDir: z.string().optional(), name: z.string().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      if (!e.encodePixels) throw new PdfToolError('This host cannot encode images');
+      const dpi = a.dpi ?? 200;
+      const photos = await scan.findPhotos(e, d.bytes, { pages: a.pages, dpi, minSize: a.minSize, tolerance: a.tolerance });
+      if (!photos.length) return { text: 'No separate photos found (is the background plain? try a lower tolerance or minSize).', data: { photos: [] } };
+      const list = photos.map((p) => `p${p.page} #${p.index}: ${p.width}×${p.height} px, straightened ${p.angle > 0 ? '+' : ''}${p.angle}°`).join('\n');
+      const meta = photos.map(({ pixels: _p, ...rest }) => rest);
+      if (a.output === 'images') {
+        const f = needFiles(ctx);
+        const files: string[] = [];
+        for (const p of photos) {
+          const name = `${baseName(d.name)}-foto-p${p.page}-${p.index}.jpg`;
+          files.push(await f.write(a.outputDir ? `${a.outputDir.replace(/[\\/]$/, '')}/${name}` : name, await e.encodePixels(p.pixels, 'image/jpeg')));
+        }
+        return { text: `${photos.length} photo(s):\n${list}\nWrote:\n${files.join('\n')}`, data: { photos: meta, files } };
+      }
+      const { PDFDocument } = await import('@cantoo/pdf-lib');
+      const out = await PDFDocument.create();
+      for (const p of photos) {
+        const img = await out.embedJpg(await e.encodePixels(p.pixels, 'image/jpeg'));
+        const w = (p.width * 72) / dpi, h = (p.height * 72) / dpi;
+        out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+      }
+      const nd = await ctx.ws.add(await out.save(), a.name ?? `${baseName(d.name)} fotograflar.pdf`, { origin: ctx.origin });
+      return { text: `Created ${describeDoc(ctx, nd)} — ${photos.length} photo(s):\n${list}`, data: { ...ctx.ws.summary(nd), photos: meta } };
+    },
+  }),
+  tool({
     name: 'repair', title: 'Repair damaged PDF', category: 'convert',
     description: 'Rescue a damaged PDF that will not open or shows errors: broken cross-reference table, truncated (half-downloaded) file, missing trailer, lost catalog or page tree. The file is scanned object by object, a new structure is written and the repaired copy is opened as a NEW document; the report says what was rebuilt, cut off or lost. Give path for a file that cannot be opened, or doc for an open one.',
     input: z.object({ path: z.string().optional().describe('File to repair (when it cannot be opened)'), doc, name: z.string().optional() }),

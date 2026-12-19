@@ -150,6 +150,7 @@ export const ICONS: Record<string, string> = {
   auto_rotate: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/><path d="M9 9h6M9 13h4"/>',
   adjust_colors: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   repair: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
+  split_scanned_photos: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="12" width="8" height="7" rx="1" transform="rotate(-8 17 15.5)"/><path d="M3 20h6M15 4h6"/>',
   n_up: '<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/>',
   create_form_field: '<rect x="2" y="7" width="12" height="10" rx="1"/><path d="M5 12h5M19 9v6M16 12h6"/>',
   list_form_fields: '<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9"/>',

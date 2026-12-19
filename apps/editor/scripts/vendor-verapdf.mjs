@@ -52,7 +52,14 @@ if (!existsSync(jreDir)) {
   const jlink = platform === process.platform && arch === process.arch ? findJlink() : undefined;
   if (jlink) {
     log(`jlink: trimmed Java runtime (${jlink})`);
-    execFileSync(jlink, ['--add-modules', MODULES, '--strip-debug', '--no-header-files', '--no-man-pages', '--compress', 'zip-9', '--output', jreDir], { stdio: 'inherit' });
+    const link = (level) => execFileSync(jlink, ['--add-modules', MODULES, '--strip-debug', '--no-header-files', '--no-man-pages', '--compress', level, '--output', jreDir], { stdio: 'inherit' });
+    try {
+      link('zip-9'); // JDK 21+
+    } catch {
+      // JDK 17 knows only the numbered levels
+      await fsp.rm(jreDir, { recursive: true, force: true });
+      link('2');
+    }
   } else {
     await mcp.installJre(vendor, log, platform, arch);
   }

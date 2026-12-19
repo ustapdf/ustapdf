@@ -2,6 +2,7 @@
   "name": "@ustapdf/editor",
   "version": "0.1.0",
   "description": "UstaPDF - AI-native PDF editor",
+  "homepage": "https://github.com/ustapdf/ustapdf",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -63,7 +64,13 @@
         "AppImage",
         "deb"
       ],
-      "category": "Office"
+      "category": "Office",
+      "executableName": "ustapdf",
+      "maintainer": "UstaPDF <ustapdf@gmail.com>"
+    },
+    "deb": {
+      "packageName": "ustapdf",
+      "artifactName": "ustapdf_${version}_${arch}.${ext}"
     },
     "directories": {
       "output": "release",

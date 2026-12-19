@@ -463,6 +463,9 @@ async function main() {
     check(real, 'the Windows certificate store can be listed');
     ctx.certStore = store0;
     await call('close_document');
+  } else {
+    const ls = await call('list_signing_certificates');
+    check(/No system certificate store/.test(ls.text), 'no store outside Windows: the tool says how to sign instead');
   }
 
   // ---------------------------------------------------------------- trust chain (#10)

@@ -251,7 +251,8 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
   return { out, cStart, cEnd, reserve, fieldName, incremental };
 }
 
-const signedBytes = (p: Placed) => latin1(p.out.subarray(0, p.cStart)) + latin1(p.out.subarray(p.cEnd));
+/** The signed byte ranges (everything but the /Contents hole), hashed natively without joining them. */
+const signedParts = (p: Placed) => [p.out.subarray(0, p.cStart), p.out.subarray(p.cEnd)];
 
 function fill(p: Placed, derStr: string) {
   const hex = forge.util.bytesToHex(derStr);
@@ -291,7 +292,7 @@ export async function signPdf(bytes: Uint8Array, fonts: FontProvider, o: SignOpt
       return appearance(doc, fonts, w, h, lines, o.image);
     },
   });
-  const sdOpts = { cert, chain, content: signedBytes(placed), pades, signingTime: now };
+  const sdOpts = { cert, chain, contentDigest: await cms.digestBytes(cms.OID.sha256, signedParts(placed)), pades, signingTime: now };
   const built = o.external ? await cms.buildSignedDataExternal(sdOpts, (d, oid) => o.external!.signHash(d, oid)) : cms.buildSignedData({ ...sdOpts, key: key as forge.pki.rsa.PrivateKey });
   let derStr = built.der;
   let timestamp: { time: string; tsa?: string } | undefined;
@@ -310,7 +311,7 @@ export async function timestampPdf(bytes: Uint8Array, o: { tsa: TsaOptions; http
   const placed = await placeSignature(bytes, { Type: 'DocTimeStamp', Filter: 'Adobe.PPKLite', SubFilter: 'ETSI.RFC3161', Prop_Build: { App: { Name: 'UstaPDF' } } }, {
     reserve: Math.max(4096, o.reserve ?? 20000), fieldName: o.fieldName, defaultName: 'DocTimeStamp',
   });
-  const hash = cms.digest(cms.OID.sha256, signedBytes(placed));
+  const hash = await cms.digestBytes(cms.OID.sha256, signedParts(placed));
   const token = await cms.requestTimestamp(hash, { http: o.http, ...o.tsa });
   const info = cms.checkTimestamp(token, { hash });
   fill(placed, token);
@@ -580,8 +581,8 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
     if (!(br instanceof PDFArray) || !(contents instanceof PDFHexString || contents instanceof PDFString)) { problems.push('malformed signature dictionary'); reports.push(rep); continue; }
     const range = br.asArray().map((n) => (n as PDFNumber).asNumber());
     if (range.length % 2 || range.some((n) => !Number.isFinite(n) || n < 0) || range[range.length - 2] + range[range.length - 1] > bytes.length) { problems.push('invalid byte range'); reports.push(rep); continue; }
-    let signed = '';
-    for (let i = 0; i < range.length; i += 2) signed += latin1(bytes.subarray(range[i], range[i] + range[i + 1]));
+    const parts: Uint8Array[] = [];
+    for (let i = 0; i < range.length; i += 2) parts.push(bytes.subarray(range[i], range[i] + range[i + 1]));
     const end = range[range.length - 2] + range[range.length - 1];
     sigEndByField.set(f.getName(), end);
     rep.coversWholeDocument = end === bytes.length;
@@ -596,7 +597,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
     try {
       const der = stripDer(raw);
       if (kind === 'timestamp') {
-        const ts = cms.checkTimestamp(der, { content: signed });
+        const ts = cms.checkTimestamp(der, await (async () => { const mi = cms.timestampImprintOid(der); return cms.DIGESTS[mi] ? { hash: await cms.digestBytes(mi, parts) } : { hash: '' }; })());
         rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
         rep.signedAt = ts.time.toISOString();
         rep.signer = ts.tsa;
@@ -616,7 +617,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
       const sd = cms.parseSignedData(der);
       const si = sd.signers[0];
       if (!si) { problems.push('no signer information'); reports.push(rep); continue; }
-      const r = cms.verifySignerInfo(si, sd.certs, signed);
+      const r = cms.verifySignerInfo(si, sd.certs, cms.DIGESTS[si.digestOid] ? { digest: await cms.digestBytes(si.digestOid, parts) } : '');
       problems.push(...r.problems);
       if (!r.cert) { reports.push(rep); continue; }
       const cert = r.cert;

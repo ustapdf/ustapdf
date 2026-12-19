@@ -236,19 +236,54 @@ export function round(n: number, d = 1): number {
 
 const latin1 = new TextDecoder('latin1');
 const sigCache = new WeakMap<Uint8Array, number>();
+const BYTE_RANGE = [...'/ByteRange'].map((c) => c.charCodeAt(0));
 
 /**
  * Number of digital signatures in a PDF (filled /ByteRange arrays), found by a byte scan so it
- * is cheap enough to run around every edit. Cached per byte array.
+ * is cheap enough to run around every edit: only the bytes after each "/ByteRange" are decoded,
+ * never the whole file. Cached per byte array.
  */
 export function countSignatures(bytes: Uint8Array): number {
   const hit = sigCache.get(bytes);
   if (hit !== undefined) return hit;
-  const s = latin1.decode(bytes);
   let n = 0;
-  for (const m of s.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)) if (Number(m[2]) > 0 && Number(m[4]) > 0) n++;
+  for (let i = bytes.indexOf(0x2f); i >= 0; i = bytes.indexOf(0x2f, i + 1)) {
+    let k = 1;
+    while (k < BYTE_RANGE.length && bytes[i + k] === BYTE_RANGE[k]) k++;
+    if (k < BYTE_RANGE.length) continue;
+    const m = /^\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/.exec(latin1.decode(bytes.subarray(i, i + 160)));
+    if (m && Number(m[2]) > 0 && Number(m[4]) > 0) n++;
+  }
   sigCache.set(bytes, n);
   return n;
+}
+
+const pageCounts = new WeakMap<Uint8Array, number>();
+/** Remember the page count of bytes just written by pdf-lib, so nothing parses them again to count. */
+export function notePageCount(bytes: Uint8Array, n: number) { pageCounts.set(bytes, n); }
+export function knownPageCount(bytes: Uint8Array): number | undefined { return pageCounts.get(bytes); }
+
+/**
+ * Cheap look at the end of a PDF for signs of truncation: a missing %%EOF, a missing or
+ * out-of-range startxref, or one that does not point at a cross-reference section.
+ * pdf-lib ignores all of these and may then open the file with pages missing.
+ */
+export function tailProblems(bytes: Uint8Array): string[] {
+  const tailStart = Math.max(0, bytes.length - 2048);
+  const tail = latin1.decode(bytes.subarray(tailStart));
+  const out: string[] = [];
+  if (!/%%EOF\s*$/.test(tail.slice(-1024))) out.push('the file does not end with %%EOF');
+  const sx = /startxref\s+(\d+)\s*(?:%%EOF[\s\S]*)?$/.exec(tail);
+  if (!sx) out.push('there is no startxref at the end');
+  else {
+    const off = Number(sx[1]);
+    if (off >= bytes.length) out.push('startxref points past the end of the file');
+    else {
+      const at = latin1.decode(bytes.subarray(off, off + 40)).replace(/^\s+/, '');
+      if (!/^(xref|\d+\s+\d+\s+obj)/.test(at)) out.push('startxref does not point at a cross-reference section');
+    }
+  }
+  return out;
 }
 
 /** True when `after` keeps `before` byte for byte as its start (an incremental update). */

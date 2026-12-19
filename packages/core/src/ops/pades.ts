@@ -42,11 +42,67 @@ export const DIGESTS: Record<string, () => forge.md.MessageDigest> = {
   [OID.sha384]: () => forge.md.sha384.create(),
   [OID.sha512]: () => forge.md.sha512.create(),
 };
+const NATIVE_ALG: Record<string, { node: string; web: string }> = {
+  [OID.sha1]: { node: 'sha1', web: 'SHA-1' },
+  [OID.sha256]: { node: 'sha256', web: 'SHA-256' },
+  [OID.sha384]: { node: 'sha384', web: 'SHA-384' },
+  [OID.sha512]: { node: 'sha512', web: 'SHA-512' },
+};
+
+interface NodeCrypto { createHash(alg: string): { update(d: Uint8Array | string, enc?: string): any; digest(enc: string): string } }
+let nodeCryptoMod: NodeCrypto | null | undefined;
+/** Node's native crypto, without an import statement so browser bundles stay clean. */
+function nodeCrypto(): NodeCrypto | null {
+  if (nodeCryptoMod === undefined) {
+    try { nodeCryptoMod = ((globalThis as any).process?.getBuiltinModule?.('node:crypto') as NodeCrypto | undefined) ?? null; } catch { nodeCryptoMod = null; }
+  }
+  return nodeCryptoMod;
+}
+/** Force the pure-JS (node-forge) hash, for tests that compare it with the native one. */
+export function setNativeHashing(on: boolean) { nodeCryptoMod = on ? undefined : null; webHashing = on; }
+let webHashing = true;
+
+/** Hash of a binary string, as a binary string. Native (Node crypto) when available, else node-forge. */
 export const digest = (oid: string, data: string) => {
   const m = DIGESTS[oid];
   if (!m) throw new PdfToolError(`unsupported digest algorithm ${oid}`);
+  const nc = NATIVE_ALG[oid] && nodeCrypto();
+  if (nc) return nc.createHash(NATIVE_ALG[oid].node).update(data, 'latin1').digest('latin1');
   return m().update(data).digest().getBytes();
 };
+
+/**
+ * Hash of byte ranges taken in order (e.g. a signature's /ByteRange), as a binary string.
+ * Node crypto streams the parts without copying; in the browser, WebCrypto hashes one joined
+ * buffer; node-forge (pure JS, ~15 MB/s) is the last resort. All three give the same bytes.
+ */
+export async function digestBytes(oid: string, parts: Uint8Array[]): Promise<string> {
+  const m = DIGESTS[oid];
+  if (!m) throw new PdfToolError(`unsupported digest algorithm ${oid}`);
+  const alg = NATIVE_ALG[oid];
+  const nc = alg && nodeCrypto();
+  if (nc) {
+    const h = nc.createHash(alg.node);
+    for (const p of parts) h.update(p);
+    return h.digest('latin1');
+  }
+  const subtle = webHashing ? (globalThis as any).crypto?.subtle : undefined;
+  if (alg && subtle?.digest) {
+    try {
+      let joined: Uint8Array;
+      if (parts.length === 1) joined = parts[0];
+      else {
+        joined = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+        let o = 0;
+        for (const p of parts) { joined.set(p, o); o += p.byteLength; }
+      }
+      return latin1(new Uint8Array(await subtle.digest(alg.web, joined)));
+    } catch { /* fall back to forge */ }
+  }
+  const md = m();
+  for (const p of parts) for (let i = 0; i < p.length; i += 1 << 20) md.update(latin1(p.subarray(i, i + (1 << 20))));
+  return md.digest().getBytes();
+}
 
 /* ------------------------------------------------------------------ ASN.1 helpers */
 export const seq = (...v: Asn1[]) => A.create(U, T.SEQUENCE, true, v);
@@ -76,6 +132,8 @@ export interface BuildSignedData {
   chain?: forge.pki.Certificate[];
   /** detached content (binary string) — or `eContent` for encapsulated content (time-stamp tokens) */
   content?: string;
+  /** precomputed digest of the detached content (binary string, `digestOid`): avoids holding the content as a string */
+  contentDigest?: string;
   eContent?: { type: string; der: string };
   digestOid?: string;
   /** PAdES (ETSI.CAdES.detached): signing-certificate-v2, no signing time */
@@ -119,7 +177,7 @@ export function buildSignedData(o: BuildSignedData): { der: string; signatureVal
   if (!o.key) throw new PdfToolError('No private key to sign with');
   const dOid = o.digestOid ?? OID.sha256;
   const eType = o.eContent?.type ?? OID.data;
-  const contentDigest = digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));
+  const contentDigest = !o.eContent && o.contentDigest !== undefined ? o.contentDigest : digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));
   const signed: Asn1[] = [attr(OID.contentType, oid(eType))];
   if (!o.pades && o.signingTime) signed.push(attr(OID.signingTime, A.create(U, T.UTCTIME, false, A.dateToUtcTime(o.signingTime))));
   signed.push(attr(OID.messageDigest, octets(contentDigest)));
@@ -227,13 +285,13 @@ export function attrValues(attrs: Asn1[] | Asn1 | undefined, type: string): Asn1
 const stripZeros = (s: string) => s.replace(/^\x00+/, '');
 
 /** Verify one SignerInfo. `content` is the detached content, or the encapsulated content. */
-export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string): { cert?: forge.pki.Certificate; digestMatches: boolean; signatureValid: boolean; signingTime?: Date; problems: string[] } {
+export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string | { digest: string }): { cert?: forge.pki.Certificate; digestMatches: boolean; signatureValid: boolean; signingTime?: Date; problems: string[] } {
   const problems: string[] = [];
   const cert = certs.find((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial))) ?? (certs.length === 1 ? certs[0] : undefined);
   if (!cert) return { digestMatches: false, signatureValid: false, problems: ['signer certificate not included'] };
   const mk = DIGESTS[si.digestOid];
   if (!mk) return { cert, digestMatches: false, signatureValid: false, problems: [`unsupported digest algorithm ${si.digestOid}`] };
-  const contentDigest = mk().update(content).digest().getBytes();
+  const contentDigest = typeof content === 'string' ? digest(si.digestOid, content) : content.digest;
   let toVerify: string;
   let digestMatches = true;
   let signingTime: Date | undefined;
@@ -243,7 +301,7 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
     const t = attrValues(si.signedAttrs, OID.signingTime)[0];
     if (t) { try { signingTime = t.type === T.UTCTIME ? A.utcTimeToDate(t.value as string) : A.generalizedTimeToDate(t.value as string); } catch { /* ignore */ } }
     const setNode = A.create(U, T.SET, true, kids(si.signedAttrs));
-    toVerify = mk().update(der(setNode)).digest().getBytes();
+    toVerify = digest(si.digestOid, der(setNode));
   } else toVerify = contentDigest;
   const pub = cert.publicKey as forge.pki.rsa.PublicKey;
   let signatureValid = false;
@@ -335,6 +393,13 @@ export async function requestTimestamp(hash: string, o: TsaOptions): Promise<str
   const n = kids(fromDer(parseSignedData(tokenDer).eContent ?? '')).find((x, i) => i > 4 && x.tagClass === U && x.type === T.INTEGER);
   if (n && stripZeros(n.value as string) !== stripZeros(nonce)) throw new PdfToolError('the time-stamp response nonce does not match');
   return tokenDer;
+}
+
+/** Digest algorithm of a time-stamp token's message imprint (to hash the covered data before checkTimestamp). */
+export function timestampImprintOid(tokenDer: string): string {
+  const sd = parseSignedData(tokenDer);
+  if (sd.eContentType !== OID.tstInfo || !sd.eContent) throw new PdfToolError('not a time-stamp token');
+  return oidOf(kids(kids(kids(fromDer(sd.eContent))[2])[0])[0]);
 }
 
 /** Inspect and verify a time-stamp token against the hash it should cover. */

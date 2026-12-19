@@ -443,6 +443,41 @@ async function main() {
     await call('close_document');
   }
 
+  // ---------------------------------------------------------------- PowerPoint and PDF/X (#33)
+  {
+    await call('text_to_pdf', { text: 'Sunum Başlığı\nİkinci satır metni' , name: 'sunum.pdf' });
+    await call('add_shapes', { pages: '1', shapes: [{ type: 'rectangle', x: 40, y: 400, width: 300, height: 60, fill: '#1E3A8A' }] });
+    await call('add_text', { page: 1, x: 50, y: 420, text: 'Beyaz yazı', size: 20, color: '#FFFFFF' });
+    const ex = await callTool('export_document', { format: 'pptx', path: path.join(out, 'sunum.pptx') }, ctx);
+    check(!ex.isError && /1 slide\(s\), [1-9]\d* editable text box/.test(ex.text), `PDF → PowerPoint with editable text boxes${ex.isError ? `: ${ex.text}` : ''}`);
+    const zip = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'sunum.pptx'))));
+    const slide = new TextDecoder().decode(zip.get('ppt/slides/slide1.xml'));
+    check(zip.has('[Content_Types].xml') && zip.has('ppt/media/page1.jpeg') && /Sunum Başlığı/.test(slide) && /<a:t>Beyaz yazı<\/a:t>/.test(slide), 'slide has the page picture and the text');
+    check(/srgbClr val="F[0-9A-F]F[0-9A-F]F[0-9A-F]"[^]*Beyaz yazı/.test(slide.slice(slide.indexOf('Beyaz') - 400)), 'white text keeps its colour');
+    const back = await callTool('convert_to_pdf', { path: path.join(out, 'sunum.pptx'), engine: 'builtin' }, ctx);
+    check(!back.isError && /Beyaz\s+yazı/.test((await callTool('get_text', {}, ctx)).text), 'the PowerPoint file opens again (round trip)');
+    await call('close_document');
+
+    const x4 = await call('convert_to_pdfx', { bleedMm: 3 });
+    check(!x4.isError && /PDF\/X-4/.test(x4.text), `PDF/X-4${x4.isError ? `: ${x4.text}` : ''}`);
+    const { PDFDocument, PDFName, PDFArray, PDFDict } = await import('@cantoo/pdf-lib');
+    const xd = await PDFDocument.load(ctx.ws.get().bytes, { updateMetadata: false });
+    const oi = (xd.catalog.lookup(PDFName.of('OutputIntents')) as any).lookup(0) as any;
+    const pg = xd.getPage(0).node;
+    const trim = (pg.lookup(PDFName.of('TrimBox')) as any).asArray().map((n: any) => n.asNumber());
+    const bleed = (pg.lookup(PDFName.of('BleedBox')) as any).asArray().map((n: any) => n.asNumber());
+    check(String(oi.get(PDFName.of('S'))) === '/GTS_PDFX' && /PDF\/X-4/.test(String((xd as any).getInfoDict().get(PDFName.of('GTS_PDFXVersion')))), 'output intent and version');
+    check(Math.abs(trim[0] - bleed[0] - 3 / 25.4 * 72) < 0.01, 'trim and bleed boxes');
+    check(/pdfxid:GTS_PDFXVersion>PDF\/X-4/.test(new TextDecoder().decode((xd.catalog.lookup(PDFName.of('Metadata')) as any).getContents())), 'XMP declares PDF/X-4');
+    const x1 = await callTool('convert_to_pdfx', { level: 'x1a' }, ctx);
+    check(x1.isError && /CMYK output profile/.test(x1.text), 'X-1a without a CMYK profile is refused');
+    const cmyk = new Uint8Array(132); cmyk.set(new TextEncoder().encode('CMYK'), 16); cmyk.set(new TextEncoder().encode('acsp'), 36);
+    const x1b = await callTool('convert_to_pdfx', { level: 'x1a', iccProfileBase64: Buffer.from(cmyk).toString('base64') }, ctx);
+    check(x1b.isError && /RGB colour use/.test(x1b.text) && !!(x1b.data as any)?.error?.next, 'X-1a refuses RGB content and says what to do');
+    void PDFArray; void PDFDict;
+    await call('close_document');
+  }
+
   // ---------------------------------------------------------------- what the AI may read (#12)
   {
     await call('text_to_pdf', { text: Array.from({ length: 5 }, (_, i) => `Sayfa ${i + 1} gizli bilgi`).join('\f'), name: 'kapsam.pdf' });

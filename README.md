@@ -51,6 +51,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Sayfaları resim olarak ya da metin olarak dışa aktarma
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
+  - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
+  - **PDF/X (baskı):** X-4 renkleri ve saydamlığı olduğu gibi bırakır; eksik yazı tiplerini gömer, kırpma ve taşma payı kutularını, baskı koşulunu (matbaanın ICC profili, örn. FOGRA39) ve sürüm bilgisini ekler. X-1a için içerik zaten CMYK ve saydamlıksız olmalıdır: UstaPDF bunu denetler ama renk dönüştürmez. Ücretsiz bir PDF/X doğrulayıcı olmadığından baskıdan önce ön kontrol (preflight) yapılmalıdır.
   - **Office'ten PDF:** Word (.docx), Excel (.xlsx, .csv), PowerPoint (.pptx), HTML ve Markdown. E-posta (.eml, Outlook .msg) başlık bilgisi ve gövdesiyle dönüştürülür; ekleri PDF eki olarak gömülür ya da (`attachments: "append"`) PDF ve resim ekleri sayfa olarak eklenir. EPUB kitaplar bölüm sırasıyla, her bölüm yeni sayfada başlayacak şekilde dönüştürülür. LibreOffice kuruluysa birebir düzen için o kullanılır ve .doc/.xls/.ppt/.odt/.rtf de dönüştürülür; kurulu değilse yerleşik dönüştürücü çalışır. Yerleşik dönüştürücü şunları çizer:
     - metin, stiller, listeler, tablolar ve resimler
     - **grafikler:** sütun, çubuk (yığılmış, %100), çizgi, alan, pasta, halka, dağılım

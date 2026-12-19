@@ -16,6 +16,8 @@ import * as m3d from './ops/model3d.js';
 import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
 import * as mail from './ops/mail.js';
+import * as pptx from './ops/pptx.js';
+import * as pdfx from './ops/pdfx.js';
 import * as textedit from './ops/textedit.js';
 import * as sign from './ops/sign.js';
 import * as pdfa from './ops/pdfa.js';
@@ -1065,12 +1067,18 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_document', title: 'Convert PDF to Word / Excel / Markdown / HTML', category: 'convert', needsEngine: true,
-    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over.',
-    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)') }),
+    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true,
+    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
+    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
+      if (a.format === 'pptx') {
+        const info = await document.getInfo(d.bytes);
+        const r = await pptx.pdfToPptx(ctx.engine, d.bytes, { pages: a.pages, mode: a.slides, dpi: a.dpi, title: info.metadata.title ?? base });
+        const p = await needFiles(ctx).write(a.path ?? `${base}.pptx`, r.pptx);
+        return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes } };
+      }
       if (a.format === 'xlsx') {
         const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
         const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
@@ -1287,6 +1295,18 @@ export const tools: ToolDef[] = [
   }),
 
   /* -------------------------------------------------------------- archiving & accessibility */
+  tool({
+    name: 'convert_to_pdfx', title: 'Convert to PDF/X (print)', category: 'convert',
+    description: 'Prepare the document for professional printing as PDF/X: embeds missing fonts, sets trim and bleed boxes, adds the output intent (the printing condition with its ICC profile), the PDF/X version in Info and XMP, and removes JavaScript. level x4 (default) keeps colours and transparency as they are. level x1a requires the content to be CMYK/grey without transparency already (it is checked, not converted) and a CMYK profile. Pass the print shop\'s ICC profile (e.g. FOGRA39 / FOGRA51); without one sRGB is used. There is no free PDF/X validator: preflight before printing.',
+    input: z.object({ doc, level: z.enum(['x4', 'x1a']).optional(), iccProfile: z.string().optional().describe('Path of the .icc output profile'), iccProfileBase64: z.string().optional().describe('The .icc profile as base64 (alternative to iccProfile)'), outputCondition: z.string().optional().describe('Output condition identifier, e.g. "FOGRA39" (default: the profile description)'), bleedMm: z.number().min(0).max(20).optional().describe('Bleed around the trim box in mm (default 0)') }),
+    async run(a, ctx) {
+      const icc = a.iccProfileBase64 ? fromBase64(a.iccProfileBase64) : a.iccProfile ? await needFiles(ctx).read(a.iccProfile) : undefined;
+      let res: Awaited<ReturnType<typeof pdfx.convertToPdfx>> | undefined;
+      const r = await change(ctx, a.doc, `convert to PDF/X-${a.level === 'x1a' ? '1a' : '4'}`, async (b) => { res = await pdfx.convertToPdfx(ctx.fonts, b, { level: a.level, iccProfile: icc, outputCondition: a.outputCondition, bleed: (a.bleedMm ?? 0) / 25.4 * 72 }); return res.bytes; });
+      r.text = `✓ ${res!.level}${res!.fixes.length ? `\nFixes:\n- ${res!.fixes.join('\n- ')}` : ''}${res!.warnings.length ? `\nWarnings:\n- ${res!.warnings.join('\n- ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), level: res!.level, fixes: res!.fixes, warnings: res!.warnings } };
+    },
+  }),
   tool({
     name: 'convert_to_pdfa', title: 'Convert to PDF/A (archive)', category: 'convert',
     description: 'Make the document PDF/A for long-term archiving (e-Devlet / KEP / e-Arşiv style requirements): embeds substitutes for non-embedded fonts, removes JavaScript and forbidden actions/multimedia, fixes annotation flags and form appearances, adds sRGB output intent, XMP metadata and file ID. Level 2b by default; 3b keeps any attachments. Pages using fonts that cannot be embedded are rasterised. The result is validated with veraPDF (the reference PDF/A validator) when the host has it.',

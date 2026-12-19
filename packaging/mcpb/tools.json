@@ -320,6 +320,10 @@
     "description": "Add a document time-stamp (RFC 3161, ETSI.RFC3161) from a time-stamp authority: proves the document existed in exactly this form at that time — no certificat..."
   },
   {
+    "name": "convert_to_pdfx",
+    "description": "Prepare the document for professional printing as PDF/X: embeds missing fonts, sets trim and bleed boxes, adds the output intent (the printing condition with..."
+  },
+  {
     "name": "convert_to_pdfa",
     "description": "Make the document PDF/A for long-term archiving (e-Devlet / KEP / e-Arşiv style requirements): embeds substitutes for non-embedded fonts, removes JavaScript ..."
   },

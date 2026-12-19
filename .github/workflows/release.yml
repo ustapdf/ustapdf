@@ -118,6 +118,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The editor build reads fonts through @ustapdf/core and bundles the MCP server, so build both first.
+      - run: npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp
       - name: Record the release tag (update check)
         shell: bash
         run: echo "{\"tag\":\"$GITHUB_REF_NAME\"}" > apps/editor/electron/release.json
@@ -155,6 +157,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The editor build reads fonts through @ustapdf/core and bundles the MCP server, so build both first.
+      - run: npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp
       - name: Record the release tag (update check)
         shell: bash
         run: echo "{\"tag\":\"$GITHUB_REF_NAME\"}" > apps/editor/electron/release.json
@@ -235,6 +239,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp
       - name: Build the Store package
         run: npm run dist:store -w @ustapdf/editor
         env:

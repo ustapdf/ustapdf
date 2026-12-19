@@ -166,7 +166,7 @@ async function build(force = false) {
     app.page = 1;
     viewerEl.scrollTop = 0;
     // on a phone a newly shown document starts at the screen width
-    if (narrowScreen() && views[0] && views[0].w * app.zoom > viewerEl.clientWidth) return fitWidth();
+    if (narrowScreen() && views[0] && Math.abs(views[0].w * app.zoom - (viewerEl.clientWidth - 16)) > 8) return fitWidth();
   }
   void show3dBadges(d, seq);
   app.viewChanged();

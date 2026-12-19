@@ -24,6 +24,21 @@ async function moveInto(file, dir) {
  * modification time stayed the same for `settleMs` (so a copy in progress is not read half-way).
  * process(file) resolves to { ok, error? }; files are handled one at a time.
  */
+/** Starts like a PDF but does not end like one yet. */
+async function stillWriting(file, size) {
+  let fh;
+  try {
+    fh = await fsp.open(file, 'r');
+    const head = Buffer.alloc(5);
+    await fh.read(head, 0, 5, 0);
+    if (head.toString('latin1') !== '%PDF-') return false;
+    const n = Math.min(size, 2048);
+    const tail = Buffer.alloc(n);
+    await fh.read(tail, 0, n, size - n);
+    return !tail.toString('latin1').includes('%%EOF');
+  } catch { return false; } finally { await fh?.close().catch(() => {}); }
+}
+
 function createFolderWatcher({ folder, process, onEvent = () => {}, settleMs = 1500, pollMs = 2000 }) {
   const dir = path.resolve(folder);
   const seen = new Map(); // file -> { size, mtime, since }
@@ -46,8 +61,11 @@ function createFolderWatcher({ folder, process, onEvent = () => {}, settleMs = 1
         let st;
         try { st = await fsp.stat(file); } catch { continue; }
         const prev = seen.get(file);
-        if (!prev || prev.size !== st.size || prev.mtime !== st.mtimeMs) { seen.set(file, { size: st.size, mtime: st.mtimeMs, since: now }); continue; }
+        if (!prev || prev.size !== st.size || prev.mtime !== st.mtimeMs) { seen.set(file, { size: st.size, mtime: st.mtimeMs, since: now, first: prev?.first ?? now }); continue; }
         if (now - prev.since < settleMs || st.size === 0) continue;
+        // a PDF still being copied (a slow network share pauses longer than settleMs) has no %%EOF
+        // at its end yet: wait for it, up to a minute, before giving up and processing it anyway
+        if (now - prev.first < 60_000 && await stillWriting(file, st.size)) continue;
         // settled: process it
         seen.delete(file);
         let res;

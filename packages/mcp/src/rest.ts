@@ -8,7 +8,7 @@
  */
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { availableTools, callTool, PdfToolError, toBase64, toolJsonSchema, Workspace, type FileHost, type ToolContext, type ToolDef, type ToolResult } from '@ustapdf/core';
+import { availableTools, callTool, isPdf, PdfToolError, toBase64, toolJsonSchema, Workspace, type FileHost, type ToolContext, type ToolDef, type ToolResult } from '@ustapdf/core';
 import type { ApiAuth } from './auth.js';
 
 const MAX_BODY = 200 * 1024 * 1024;
@@ -46,7 +46,9 @@ export function createRestApi(base: ToolContext, o: RestOptions) {
   async function run(tool: ToolDef, args: Record<string, unknown>, uploads: Map<string, Uint8Array>, main?: { name: string; bytes: Uint8Array; password?: string }) {
     const files = new MemoryFiles(uploads);
     const ctx: ToolContext = { ...base, ws: new Workspace(), files, origin: 'api', readScope: undefined };
-    if (main) {
+    // the uploaded "file" is the document to work on only for tools that take one
+    const takesDoc = 'doc' in ((toolJsonSchema(tool) as any).properties ?? {});
+    if (main && takesDoc && isPdf(main.bytes)) {
       const r = await callTool('open_pdf', { base64: toBase64(main.bytes), name: main.name, ...(main.password ? { password: main.password } : {}) }, ctx);
       if (r.isError) return { r, ctx, files, changed: false };
     }

@@ -51,7 +51,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const fd = fs.openSync(path.join(inDir, 'yavas.pdf'), 'w'); fs.writeSync(fd, pdf.subarray(0, 100));
   fs.writeFileSync(path.join(inDir, 'bozuk.pdf'), 'not a pdf');
   fs.writeFileSync(path.join(inDir, 'notlar.txt'), 'x');
-  await sleep(2500); fs.writeSync(fd, pdf.subarray(100)); fs.closeSync(fd);
+  await sleep(5000); fs.writeSync(fd, pdf.subarray(100)); fs.closeSync(fd); // longer than settle + poll
   await sleep(7000);
   const out = fs.existsSync(path.join(inDir, 'ustapdf-out')) ? fs.readdirSync(path.join(inDir, 'ustapdf-out')).sort() : [];
   check(out.join() === 'once-damgali.pdf,yavas-damgali.pdf', `outputs: ${out.join(', ')}`);

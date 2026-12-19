@@ -28,6 +28,7 @@ import * as autotag from './ops/autotag.js';
 import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
 import * as codec from './ops/imagecodec.js';
+import * as naming from './ops/naming.js';
 
 /* ================================================================== types */
 
@@ -330,6 +331,22 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const d = ctx.ws.rename(a.doc, a.name);
       return { text: `Renamed → ${describeDoc(ctx, d)}` };
+    },
+  }),
+  tool({
+    name: 'suggest_file_name', title: 'Suggest file name', category: 'document',
+    description: 'Suggest a file name from the document itself: document type and date found on page 1 (invoice, lease agreement, bank statement… in Turkish or English), the metadata title or the largest heading, e.g. "2026-12-19 Kira Sözleşmesi.pdf". Turkish letters are kept unless ascii=true. apply=true renames the open document to the first suggestion (save_pdf then uses it).',
+    input: z.object({ doc, lang: z.enum(['tr', 'en']).optional().describe('Language of the type names (default tr)'), ascii: z.boolean().optional(), apply: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const list = await naming.suggestFileName(ctx.engine, d.bytes, { lang: a.lang, ascii: a.ascii });
+      if (!list.length) return { text: `No name found in ${d.name}: no document type, date, title or heading on page 1 (scanned? run ocr first).`, data: { suggestions: [] } };
+      const lines = list.map((s, i) => `${i + 1}. ${s.name} — from ${s.source}`).join('\n');
+      if (a.apply) {
+        const r = ctx.ws.rename(d.id, list[0].name);
+        return { text: `Renamed → ${describeDoc(ctx, r)}\n${lines}`, data: { suggestions: list, applied: list[0].name } };
+      }
+      return { text: `Suggested names for ${d.name}:\n${lines}\nUse apply=true or rename_document to take one.`, data: { suggestions: list } };
     },
   }),
   tool({

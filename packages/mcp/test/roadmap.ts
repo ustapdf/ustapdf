@@ -140,4 +140,17 @@ export async function roadmapTests(call: Call, check: Check, ctx: ToolContext, o
     for (let i = 0; i < 11; i++) await callClose();
     async function callClose() { if (ctx.ws.list().length) await call('close_document'); }
   }
+
+  // ---------------------------------------------------------------- #21 suggest_file_name
+  {
+    await call('text_to_pdf', { text: '# KİRA SÖZLEŞMESİ\n\nDüzenleme tarihi: 19.12.2026\n\nKiraya veren ile kiracı arasında, kira bedeli her ay fatura karşılığı ödenir. Önceki sözleşme 01.01.2020 tarihlidir.', name: 'scan_0001.pdf' });
+    const s1 = await call('suggest_file_name');
+    check((s1.data as any).suggestions[0]?.name === '2026-12-19 Kira Sözleşmesi.pdf', `type and labelled date (${(s1.data as any).suggestions[0]?.name})`);
+    const s2 = await call('suggest_file_name', { ascii: true, lang: 'en', apply: true });
+    check(ctx.ws.get().name === '2026-12-19 Lease Agreement.pdf' && /Renamed/.test(s2.text), `apply renames, English names (${ctx.ws.get().name})`);
+    await call('text_to_pdf', { text: '# Proje Yol Haritası: Çeyrek Hedefleri\n\nAnkara, 5 Mart 2027\n\nBu belge ekibin önümüzdeki dönem planını özetler.', name: 'belge1.pdf' });
+    const s3 = await call('suggest_file_name', { ascii: true });
+    check((s3.data as any).suggestions[0]?.name === '2027-03-05 Proje Yol Haritasi Ceyrek Hedefleri.pdf', `heading and written date, unsafe ':' removed, ascii (${(s3.data as any).suggestions[0]?.name})`);
+    await call('close_document'); await call('close_document');
+  }
 }

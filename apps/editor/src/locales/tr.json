@@ -242,6 +242,7 @@
     "show_javascript": "JavaScript'i göster",
     "remove_blank_pages": "Boş sayfaları kaldır",
     "booklet": "Kitapçık dizimi",
-    "overlay_pdf": "PDF bindir (antet / arka plan)"
+    "overlay_pdf": "PDF bindir (antet / arka plan)",
+    "suggest_file_name": "Dosya adı öner"
   }
 }

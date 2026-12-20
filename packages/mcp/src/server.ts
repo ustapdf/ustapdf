@@ -44,7 +44,7 @@ export interface ServerOptions {
 
 export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpServer {
   const server = new McpServer(
-    { name: 'ustapdf', title: 'UstaPDF', version: o.version ?? '0.1.0' },
+    { name: 'ustapdf', title: 'UstaPDF', version: o.version ?? BUILD.version },
     { instructions: SERVER_INSTRUCTIONS, capabilities: { logging: {}, resources: { listChanged: true }, tools: { listChanged: false }, prompts: {} } },
   );
 

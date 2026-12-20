@@ -808,9 +808,30 @@ function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
     segs.push({ text: text.replace(/\s+/g, ' ').trim(), rect: { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...cur.map((p) => p.y + p.h)) - y) } });
     cur = [];
   };
+  // a drawn vertical line between two pieces (a table or title-block cell border) also ends a segment
+  const canvas = v.el.querySelector('canvas.pdf') as HTMLCanvasElement | null;
+  let px: Uint8ClampedArray | undefined, cw = 0, ch = 0, k = 1;
+  try {
+    const c2 = canvas?.getContext('2d', { willReadFrequently: true });
+    if (canvas && c2) { cw = canvas.width; ch = canvas.height; k = cw / v.w; px = c2.getImageData(0, 0, cw, ch).data; }
+  } catch { px = undefined; }
+  const ruled = (x0: number, x1: number, y0: number, y1: number) => {
+    if (!px) return false;
+    const ya = Math.max(0, Math.round(y0 * k)), yb = Math.min(ch - 1, Math.round(y1 * k));
+    for (let x = Math.max(0, Math.round(x0 * k)); x <= Math.min(cw - 1, Math.round(x1 * k)); x++) {
+      let dark = 0;
+      for (let y = ya; y <= yb; y++) {
+        const i = (y * cw + x) * 4;
+        if (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11 < 140) dark++;
+      }
+      if (yb > ya && dark >= (yb - ya + 1) * 0.85) return true;
+    }
+    return false;
+  };
   let end = -Infinity;
   for (const p of pieces) {
-    if (cur.length && p.x - end > Math.max(p.h, 6) * 1.5) flush();
+    const gap = p.x - end;
+    if (cur.length && (gap > Math.max(p.h, 6) * 1.5 || (gap > 0.8 && ruled(end + 0.2, p.x - 0.2, row.y, row.y + row.height)))) flush();
     cur.push(p);
     end = Math.max(end, p.x + p.w);
   }

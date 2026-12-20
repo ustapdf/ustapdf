@@ -110,18 +110,22 @@ function drawFormatted(form: PDFForm, f: PDFTextField, s: FieldScripts, font: PD
   const { text, red } = displayValue(raw, s);
   if (text === raw && !red) return false;
   const da = f.acroField.getDefaultAppearance();
+  let drawn = false;
   try {
     if (red && da) f.acroField.setDefaultAppearance(`${da.replace(/(?:[\d.]+\s+){3}rg|[\d.]+\s+g|(?:[\d.]+\s+){4}k/g, '').trim()} 1 0 0 rg`);
     f.setText(text);
     f.updateAppearances(font);
+    drawn = true;
   } catch {
-    return false; // e.g. longer than the field's character limit: keep the plain value
+    // e.g. longer than the field's character limit: the plain value is drawn instead (the field stays dirty,
+    // so its appearance is redrawn from the stored value)
   } finally {
     if (red && da) f.acroField.setDefaultAppearance(da);
     f.acroField.setValue(PDFHexString.fromText(raw));
-    form.markFieldAsClean(f.ref);
+    if (drawn) form.markFieldAsClean(f.ref);
+    else form.markFieldAsDirty(f.ref);
   }
-  return true;
+  return drawn;
 }
 
 /**

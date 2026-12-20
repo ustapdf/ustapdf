@@ -48,6 +48,10 @@ export async function acrobatForm(): Promise<Uint8Array> {
   city.addToPage(page, { x: 250, y, width: 200, height: 22, font });
   y -= 34;
   add('balance', 'Bakiye', { F: 'AFNumber_Format(2, 0, 3, 0, "$", true);', C: '/** BVCALC 100 - total EVCALC **/' }, true);
+  add('short', 'Kisa (en fazla 6)', { F: 'AFNumber_Format(2, 0, 0, 0, "$", true);' });
+  fields.short.setMaxLength(6);
+  add('broken', 'Bozuk eylem', {});
+  fields.broken.acroField.dict.set(PDFName.of('AA'), doc.context.obj([1]));
   form.acroForm.dict.set(PDFName.of('CO'), doc.context.obj(['line1', 'line2', 'subtotal', 'vat', 'total'].map((n) => fields[n].ref)));
   return doc.save();
 }

@@ -38,6 +38,29 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     for (const p of pendingFiles.splice(0)) sendFile(p);
   });
+  // right-click: Electron shows no menu by itself. Copy for selected page text, cut/paste in text boxes.
+  win.webContents.on('context-menu', async (_e, p) => {
+    const f = p.editFlags || {};
+    const hasSel = !!(p.selectionText && p.selectionText.trim());
+    if (!hasSel && !p.isEditable) return;
+    let code = 'en';
+    try { code = String(await win.webContents.executeJavaScript("localStorage.getItem('ustapdf.lang') || navigator.language", true)).toLowerCase(); } catch { /* keep English */ }
+    const tr = code.startsWith('tr');
+    const L = (a, b) => (tr ? a : b);
+    const items = p.isEditable
+      ? [
+        { role: 'undo', label: L('Geri al', 'Undo'), enabled: !!f.canUndo },
+        { role: 'redo', label: L('Yinele', 'Redo'), enabled: !!f.canRedo },
+        { type: 'separator' },
+        { role: 'cut', label: L('Kes', 'Cut'), enabled: !!f.canCut },
+        { role: 'copy', label: L('Kopyala', 'Copy'), enabled: !!f.canCopy },
+        { role: 'paste', label: L('Yapıştır', 'Paste'), enabled: !!f.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: L('Tümünü seç', 'Select all') },
+      ]
+      : [{ role: 'copy', label: L('Kopyala', 'Copy') }];
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
   // open external links in the system browser, never inside the app
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);

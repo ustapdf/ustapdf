@@ -18,7 +18,7 @@ const sel = () => pagesArg();
 
 const CATS: Record<Cat, Item[]> = {
   edit: [
-    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { mode: 'whiteout' },
+    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { tool: 'link_toc' }, { mode: 'whiteout' },
     { tool: 'replace_text' }, { tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }, { tool: 'add_qr_code' }, { tool: 'add_attachment' },
   ],
   comment: [
@@ -68,7 +68,7 @@ const CAT_TITLES: Record<Cat, string> = {
 /** Short toolbar labels; the dialog title keeps the full tool name. */
 const SHORT: Record<string, [string, string]> = {
   replace_text: ['Metni değiştir', 'Replace text'], add_watermark: ['Filigran', 'Watermark'], add_header_footer: ['Üst/alt bilgi', 'Header/footer'],
-  add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'],
+  add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'], link_toc: ['İçindekileri bağla', 'Link contents'],
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],

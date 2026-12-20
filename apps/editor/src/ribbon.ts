@@ -44,8 +44,8 @@ const CATS: Record<Cat, Item[]> = {
     { tool: 'merge_documents' }, { tool: 'split_document' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'reverse_pages' }, { tool: 'n_up' }, { tool: 'booklet' }, { tool: 'overlay_pdf' }, { tool: 'remove_blank_pages' }, { tool: 'auto_rotate' },
   ],
   forms: [
-    { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
-    { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' },
+    { mode: 'field' }, { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
+    { tool: 'detect_form_fields' }, { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' },
   ],
   protect: [
     { mode: 'redact' },
@@ -73,7 +73,7 @@ const SHORT: Record<string, [string, string]> = {
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
   remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
-  create_form_field: ['Alan oluştur', 'Add field'], list_form_fields: ['Alanları listele', 'List fields'],
+  create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],

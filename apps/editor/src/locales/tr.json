@@ -133,7 +133,8 @@
     "tsaKeep": "(kayıtlı şifre korunur)",
     "tsaSaved": "Zaman damgası sunucusu kaydedildi",
     "tsaCleared": "Varsayılan zaman damgası sunucusu kullanılacak",
-    "activity": "Günlük"
+    "activity": "Günlük",
+    "t_field": "Alan çiz"
   },
   "categories": {
     "document": "Belge",
@@ -253,7 +254,8 @@
     "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast",
     "repair": "Bozuk PDF'i onar",
     "split_scanned_photos": "Taranmış fotoğrafları ayır",
-    "link_toc": "İçindekileri bağla"
+    "link_toc": "İçindekileri bağla",
+    "detect_form_fields": "Form alanlarını bul"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -361,7 +363,8 @@
     "undo": "Belgede yapılan son değişiklikleri geri alın.",
     "verify_signatures": "Her dijital imzayı ve belge zaman damgasını denetleyin: imzalayan ve sertifikası, imzalama zamanı, RFC 3161 zaman damgaları, imzalanan baytların bozulmamış olup olmadığı, belgenin imzadan sonra değiştirilip değiştirilmediği (sonraki imzalara, doğrulama verilerine ve zaman damgalarına izin verilir) ve uzun süreli doğrulama verilerinin (DSS) gömülü olup olmadığı. Sertifika zinciri güven listesine (sistemin güvenilir kök sertifikaları, ör. Kamu SM, artı trustedRoots) kadar kurulur; her sertifikanın imzalama anındaki geçerliliği ve belgeye gömülü OCSP/CRL verilerinden iptal durumu (ağ kullanılmadan) kontrol edilir ve nitelikli sertifika işaretleri (ETSI QC ifadeleri) raporlanır.",
     "whiteout": "Alanları opak bir renkle örtün (görsel amaçlıdır: alttaki metin dosyada durmaya devam eder — gerçekten kaldırmak için karartma (redact) kullanın).",
-    "link_toc": "Basılı bir içindekiler sayfasını tıklanabilir yapın: \"Başlık ..... 12\" satırlarını bulur (ilk sayfalarda ya da verilen sayfalarda), her basılı sayfa numarasının hangi PDF sayfası olduğunu bulur (sayfa etiketlerinden, yoksa başlıkları bularak; Roma rakamları da) ve her satıra bir bağlantı ekler. Zaten bağlantısı olan satırlara dokunmaz. Planı görmek için dryRun kullanın; tahmin yanlışsa offset verin (PDF sayfası = basılı numara + offset)."
+    "link_toc": "Basılı bir içindekiler sayfasını tıklanabilir yapın: \"Başlık ..... 12\" satırlarını bulur (ilk sayfalarda ya da verilen sayfalarda), her basılı sayfa numarasının hangi PDF sayfası olduğunu bulur (sayfa etiketlerinden, yoksa başlıkları bularak; Roma rakamları da) ve her satıra bir bağlantı ekler. Zaten bağlantısı olan satırlara dokunmaz. Planı görmek için dryRun kullanın; tahmin yanlışsa offset verin (PDF sayfası = basılı numara + offset).",
+    "detect_form_fields": "Düz (basılı tarzdaki) bir formu Acrobat'taki \"Formu hazırla\" gibi doldurulabilir yapın: sayfadaki boş kutuları ve tablo hücrelerini, küçük kareleri (onay kutuları), noktalı ya da altı çizili boşlukları ve \"Etiket:\" sonrası boşlukları bulur; her birine bir metin alanı, onay kutusu veya imza alanı ekler ve etiketiyle (solundaki hücre, üstündeki sütun başlığı ya da yanındaki yazı) adlandırır. Zaten alanı olan yerler atlanır. Planı görmek için dryRun kullanın; sonra gerekirse alanları create_form_field / list_form_fields ile düzenleyin."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -485,7 +488,10 @@
     "true = grid every 50 pt, or a step in pt": "true = her 50 puntoda bir ızgara ya da punto cinsinden bir aralık",
     "Contents pages, e.g. \"3-8\". Default: found automatically": "İçindekiler sayfaları, ör. \"3-8\". Varsayılan: otomatik bulunur",
     "PDF page = printed page number + offset. Default: found automatically": "PDF sayfası = basılı sayfa numarası + offset. Varsayılan: otomatik bulunur",
-    "Only report what would be linked": "Yalnızca nelerin bağlanacağını bildir, belgeyi değiştirme"
+    "Only report what would be linked": "Yalnızca nelerin bağlanacağını bildir, belgeyi değiştirme",
+    "Only report what would be added": "Yalnızca eklenecekleri raporla",
+    "Read labels that are drawn, not text, with OCR. Default: when the page has too little text": "Metin değil çizim olan etiketleri OCR ile oku. Varsayılan: sayfada yeterli metin yoksa",
+    "OCR language, default \"tur+eng\"": "OCR dili, varsayılan \"tur+eng\""
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -680,6 +686,7 @@
     "years": "Geçerlilik (yıl)",
     "zip": "ZIP dosyası",
     "zoom": "Yakınlaştırma",
-    "offset": "Sayfa farkı"
+    "offset": "Sayfa farkı",
+    "ocr": "Etiketleri OCR ile oku"
   }
 }

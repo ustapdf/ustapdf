@@ -1,6 +1,6 @@
 /* A form made the way Acrobat makes one: fields whose Format / Validate / Calculate tabs use the built-in options,
  * stored as AF* JavaScript calls, and a calculation order (/CO). */
-import { PDFDocument, PDFName, PDFHexString, StandardFonts } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFHexString, StandardFonts, rgb } from '@cantoo/pdf-lib';
 
 export async function acrobatForm(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -53,5 +53,32 @@ export async function acrobatForm(): Promise<Uint8Array> {
   add('broken', 'Bozuk eylem', {});
   fields.broken.acroField.dict.set(PDFName.of('AA'), doc.context.obj([1]));
   form.acroForm.dict.set(PDFName.of('CO'), doc.context.obj(['line1', 'line2', 'subtotal', 'vat', 'total'].map((n) => fields[n].ref)));
+  return doc.save();
+}
+
+/** A flat form as printed forms are made: drawn boxes and lines with labels next to them, no fields. */
+export async function flatForm(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([595, 842]);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  // top-left coordinates, as the tools use them
+  const box = (x: number, y: number, w: number, h: number) => page.drawRectangle({ x, y: 842 - y - h, width: w, height: h, borderWidth: 0.8, borderColor: rgb(0, 0, 0) });
+  const text = (s: string, x: number, y: number, size = 10) => page.drawText(s, { x, y: 842 - y - size, size, font });
+  const line = (x1: number, x2: number, y: number) => page.drawLine({ start: { x: x1, y: 842 - y }, end: { x: x2, y: 842 - y }, thickness: 0.8, color: rgb(0, 0, 0) });
+  // label | empty cell rows
+  box(50, 60, 120, 24); text('Ad Soyad', 55, 67); box(170, 60, 375, 24);
+  box(50, 84, 120, 24); text('Telefon', 55, 91); box(170, 84, 150, 24); box(320, 84, 80, 24); text('E-posta', 325, 91); box(400, 84, 145, 24);
+  // a column table: heading row, two empty rows
+  box(50, 140, 300, 20); text('Urun', 55, 145); box(350, 140, 100, 20); text('Adet', 355, 145);
+  for (const y of [160, 180]) { box(50, y, 300, 20); box(350, y, 100, 20); }
+  // check boxes with their label on the right
+  box(50, 230, 10, 10); text('Onayliyorum', 65, 230);
+  box(200, 230, 10, 10); text('Kabul etmiyorum', 215, 230);
+  // "Label:" then empty space, an underline, a dotted blank
+  text('Tarih:', 50, 270);
+  text('Imza', 50, 310); line(80, 260, 320);
+  text('Adres', 50, 350); text('.'.repeat(60), 80, 350);
+  // a big box with its label inside, at the top
+  box(50, 400, 495, 90); text('Notlar', 56, 406);
   return doc.save();
 }

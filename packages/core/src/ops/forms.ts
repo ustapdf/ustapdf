@@ -196,22 +196,36 @@ export async function flattenForm(bytes: Uint8Array): Promise<Uint8Array> {
   return save(doc);
 }
 
-export async function createField(bytes: Uint8Array, fonts: FontProvider, o: {
+export interface NewField {
   type: 'text' | 'checkbox' | 'dropdown' | 'listbox' | 'radio' | 'signature';
   name: string; page: number; x: number; y: number; width: number; height: number;
   options?: string[]; value?: string | boolean; multiline?: boolean; required?: boolean; fontSize?: number;
   borderColor?: string; backgroundColor?: string;
-}): Promise<Uint8Array> {
+}
+
+export async function createField(bytes: Uint8Array, fonts: FontProvider, o: NewField): Promise<Uint8Array> {
+  return createFields(bytes, fonts, [o]);
+}
+
+/** Add several fields in one pass (one load, one save). */
+export async function createFields(bytes: Uint8Array, fonts: FontProvider, list: NewField[]): Promise<Uint8Array> {
   const doc = await load(bytes);
   const form = doc.getForm();
+  const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
+  for (const o of list) placeField(doc, form, font, o);
+  form.updateFieldAppearances(font);
+  return save(doc);
+}
+
+function placeField(doc: PDFDocument, form: PDFForm, font: PDFFont, o: NewField) {
   const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
   const f = pageFrame(page);
   const [x1, y1, x2, y2] = f.rectToUser(o.x, o.y, o.width, o.height);
-  const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
   const place = {
     x: x1, y: y1, width: x2 - x1, height: y2 - y1, font,
-    borderColor: parseColor(o.borderColor ?? '#7a8699'), backgroundColor: o.backgroundColor ? parseColor(o.backgroundColor) : undefined,
-    borderWidth: 1,
+    // "none": the page already draws the box (fields found by detect_form_fields)
+    borderColor: o.borderColor === 'none' ? undefined : parseColor(o.borderColor ?? '#7a8699'), backgroundColor: o.backgroundColor ? parseColor(o.backgroundColor) : undefined,
+    borderWidth: o.borderColor === 'none' ? 0 : 1,
   };
   switch (o.type) {
     case 'text': {
@@ -258,6 +272,4 @@ export async function createField(bytes: Uint8Array, fonts: FontProvider, o: {
       break;
     }
   }
-  form.updateFieldAppearances(font);
-  return save(doc);
 }

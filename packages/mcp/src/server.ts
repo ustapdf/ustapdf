@@ -13,7 +13,7 @@ Workflow: open_pdf (or create_pdf / text_to_pdf) → inspect (get_info, get_text
 - Turkish and any Unicode text work everywhere (embedded Noto Sans, Noto Serif for Times-like and Noto Sans Mono for Courier-like text).
 - If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.
 Recipes (which tools, in which order):
-- Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat form)? add_text at positions found with get_text_layout / render_page grid=true.
+- Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat, printed-style form)? detect_form_fields (dryRun first) makes its empty boxes, check boxes and blanks fillable fields named after their labels; or add_text at positions found with get_text_layout / render_page grid=true.
 - Change existing text: search_text (exact spelling) → replace_text (keeps font, size and colour) → render_page. Scanned page: ocr mode=editable first.
 - Scanned document: ocr (lang tur+eng) → search_text to verify → save_pdf.
 - Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.

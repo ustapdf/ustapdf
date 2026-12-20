@@ -6,7 +6,7 @@ import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/c
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
-import { acrobatForm } from './formfx.js';
+import { acrobatForm, flatForm } from './formfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -826,6 +826,21 @@ async function main() {
   await call('render_page', { page: 1 });
   const bad = await call('fill_form', { values: { qty1: '150', date: '31.02.2026', code: 'T1-20' } }, true);
   check(/must be greater than or equal to 0 and less than or equal to 100/.test(bad.text) && /Invalid date/.test(bad.text) && /AA-9999/.test(bad.text), 'range, date and mask rejected');
+  await call('close_document', {});
+
+  // a flat (printed-style) form: find its boxes, check boxes and blanks and make them fields named after their labels
+  await fs.writeFile(path.join(out, 'flat-form.pdf'), await flatForm());
+  await call('open_pdf', { path: 'flat-form.pdf' });
+  const fdPlan = await call('detect_form_fields', { dryRun: true, ocr: false });
+  const pf = Object.fromEntries(((fdPlan.data as any).fields as any[]).map((f) => [f.name, f]));
+  check(['Ad Soyad', 'Telefon', 'E-posta', 'Urun 1', 'Adet 2', 'Tarih', 'Adres', 'Notlar'].every((n) => pf[n]?.type === 'text'), 'detect_form_fields names cells, columns, "Label:" gaps and dotted blanks after their labels');
+  check(pf.Onayliyorum?.type === 'checkbox' && pf['Kabul etmiyorum']?.type === 'checkbox' && pf.Imza?.type === 'signature' && pf.Notlar?.multiline === true, 'check boxes, signature line and a big box with its label inside');
+  check(Object.keys(pf).length === 13 && Math.abs(pf['Ad Soyad'].x - 171.4) < 2 && Math.abs(pf['Ad Soyad'].width - 371) < 3, 'one field per box, inside the drawn box');
+  await call('detect_form_fields', { ocr: false });
+  await call('fill_form', { values: { 'Ad Soyad': 'Ayşe Yılmaz', Onayliyorum: true, 'Adet 1': '3' } });
+  const fdv = Object.fromEntries(((await call('list_form_fields')).data as any).fields.map((f: any) => [f.name, f]));
+  check(fdv['Ad Soyad'].value === 'Ayşe Yılmaz' && fdv.Onayliyorum.value === true && fdv['Adet 1'].value === '3', 'detected fields can be filled by name');
+  check(/No empty boxes/.test((await call('detect_form_fields', { dryRun: true, ocr: false })).text), 'boxes that already have a field are skipped');
   await call('close_document', {});
 
   await roadmapTests(call, check, ctx, out);

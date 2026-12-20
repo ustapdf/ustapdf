@@ -1,8 +1,8 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
-import { annotations, content, model3d as m3d, toBase64 } from '@ustapdf/core';
+import { annotations, content, formdetect, forms, model3d as m3d, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
-import { pdfjs, ws } from './host';
+import { engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -422,10 +422,12 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'pen']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'pen', 'field']);
 const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser']);
 
 export function updateOverlays() {
+  // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
+  if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
   viewerEl?.querySelectorAll('.overlay').forEach((o) => {
     o.classList.toggle('passive', passive);
@@ -556,7 +558,110 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
     }
     case 'model3d':
       return void place3dModel(page, tiny(r) ? undefined : r);
+    case 'field':
+      return void drawField(v, r);
   }
+}
+
+/* ------------------------------------------------------------------ form fields drawn by hand */
+
+let detected: { key: string; fields: Promise<formdetect.DetectedField[]> } | undefined;
+
+/** The boxes and labels found on a page (cached: adding fields does not change the page's drawing). */
+function detectedOn(d: DocEntry, page: number): Promise<formdetect.DetectedField[]> {
+  const key = `${d.id}:${d.version}:${page}`;
+  if (detected?.key !== key) {
+    const entry = { key, fields: formdetect.detectFields(engine, d.bytes, page).catch((e) => {
+      console.warn('UstaPDF: field detection failed', e);
+      if (detected === entry) detected = undefined; // try again next time
+      return [] as formdetect.DetectedField[];
+    }) };
+    detected = entry;
+  }
+  return detected.fields;
+}
+
+const FIELD_TYPES: [string, string, string][] = [
+  ['text', 'Metin', 'Text'], ['multiline', 'Çok satırlı metin', 'Multi-line text'], ['checkbox', 'Onay kutusu', 'Check box'],
+  ['dropdown', 'Açılır liste', 'Drop-down list'], ['listbox', 'Liste kutusu', 'List box'], ['radio', 'Seçenek düğmeleri', 'Radio buttons'], ['signature', 'İmza alanı', 'Signature area'],
+];
+
+async function drawField(v: PageView, drawnRect: Rect) {
+  const d = activeDoc();
+  if (!d) return;
+  const tr = lang === 'tr';
+  const page = v.n;
+  // a click without a drag: a usual single-line box from there
+  const r = tiny(drawnRect) ? { x: drawnRect.x, y: drawnRect.y - 8, width: 140, height: 16 } : drawnRect;
+  const mark = h('div', { class: 'field-mark', style: { left: `${r.x * app.zoom}px`, top: `${r.y * app.zoom}px`, width: `${r.width * app.zoom}px`, height: `${r.height * app.zoom}px` } });
+  v.el.append(mark);
+
+  const type = h('select', {}, ...FIELD_TYPES.map(([k, a, b]) => h('option', { value: k }, tr ? a : b))) as HTMLSelectElement;
+  const name = h('input', { placeholder: tr ? 'Etiket okunuyor…' : 'Reading the label…', style: { width: '100%' } }) as HTMLInputElement;
+  const options = h('textarea', { rows: 3, placeholder: tr ? 'Her satıra bir seçenek' : 'One option per line', style: { width: '100%' } }) as HTMLTextAreaElement;
+  const required = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
+  const optRow = h('label', { style: { display: 'none' } }, tr ? 'Seçenekler' : 'Options', options);
+  const showOpts = () => { optRow.style.display = ['dropdown', 'listbox', 'radio'].includes(type.value) ? '' : 'none'; };
+  type.addEventListener('change', showOpts);
+  const body = h('div', { class: 'field-form' },
+    h('label', {}, tr ? 'Tür' : 'Type', type),
+    h('label', {}, tr ? 'Alan adı' : 'Field name', name),
+    optRow,
+    h('label', { class: 'check' }, required, tr ? 'Zorunlu' : 'Required'),
+    note);
+  if (drawnRect.width <= 24 && drawnRect.height <= 24 && !tiny(drawnRect)) type.value = 'checkbox';
+
+  let place = { ...r } as Rect & { fontSize?: number; borderColor?: string };
+  let typed = false;
+  name.addEventListener('input', () => { typed = true; });
+  type.addEventListener('change', () => { typed = true; });
+  // snap to the box under the drawing, named after its label (may take a moment the first time)
+  void (async () => {
+    const s = await formdetect.suggestField(engine, d.bytes, page, r, await detectedOn(d, page)).catch(() => undefined);
+    if (!s || !mark.isConnected) return;
+    if (s.snapped) {
+      place = { x: s.x, y: s.y, width: s.width, height: s.height, fontSize: s.fontSize, borderColor: s.borderColor };
+      Object.assign(mark.style, { left: `${s.x * app.zoom}px`, top: `${s.y * app.zoom}px`, width: `${s.width * app.zoom}px`, height: `${s.height * app.zoom}px` });
+      note.textContent = tr ? 'Sayfadaki kutuya oturtuldu.' : 'Fitted to the box on the page.';
+    }
+    if (!typed) {
+      if (s.name) name.value = s.name;
+      type.value = s.type === 'text' && s.multiline ? 'multiline' : s.type;
+      showOpts();
+    }
+    name.placeholder = tr ? 'Ör. Ad Soyad' : 'e.g. Full name';
+  })();
+
+  let ok = false;
+  await modal(tr ? 'Form alanı ekle' : 'Add form field', body, [
+    { label: t.close },
+    {
+      label: tr ? 'Ekle' : 'Add', primary: true, onClick: async () => {
+        const base = name.value.trim().replace(/\./g, '');
+        if (!base) { name.classList.add('bad'); name.focus(); note.textContent = tr ? 'Alana bir ad verin (doldururken bu adla bulunur).' : 'Give the field a name (it is filled by this name).'; return false; }
+        const opts = options.value.split('\n').map((x) => x.trim()).filter(Boolean);
+        if (['dropdown', 'listbox', 'radio'].includes(type.value) && !opts.length) { note.textContent = tr ? 'En az bir seçenek yazın.' : 'Enter at least one option.'; options.focus(); return false; }
+        // a name already in use would make the new box share that field's value
+        const used = new Set((await forms.listFields(activeDoc()!.bytes)).map((f) => f.name));
+        let fieldName = base, k = 2;
+        while (used.has(fieldName)) fieldName = `${base} ${k++}`;
+        const multiline = type.value === 'multiline';
+        const r2 = await run('create_form_field', {
+          type: multiline ? 'text' : type.value, name: fieldName, page, x: place.x, y: place.y, width: place.width, height: place.height,
+          ...(multiline ? { multiline: true } : {}), ...(opts.length ? { options: opts } : {}), ...(required.checked ? { required: true } : {}),
+          ...(place.fontSize ? { fontSize: multiline ? 10 : place.fontSize } : {}), ...(place.borderColor ? { borderColor: place.borderColor } : {}),
+        }, { quiet: true });
+        ok = !r2.isError;
+        if (!ok) { note.textContent = r2.text; return false; }
+        if (fieldName !== base) toast(tr ? `"${base}" adı kullanılıyordu; alan "${fieldName}" adıyla eklendi.` : `"${base}" was taken; the field was added as "${fieldName}".`);
+      },
+    },
+  ]);
+  mark.remove();
+  // our own field does not change the page's boxes: keep what was found for the next one
+  const now = activeDoc();
+  if (ok && now && detected?.key === `${d.id}:${d.version}:${page}`) detected.key = `${now.id}:${now.version}:${page}`;
 }
 
 async function clickTool(tool: string, v: PageView, x: number, y: number) {

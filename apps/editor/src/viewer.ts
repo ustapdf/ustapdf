@@ -1,6 +1,7 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
 import { annotations, content, model3d as m3d, toBase64 } from '@ustapdf/core';
+import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { pdfjs, ws } from './host';
 import { app, activeDoc, getPdf } from './app';
 import { lang, t } from './i18n';
@@ -24,6 +25,22 @@ let views: PageView[] = [];
 let shown: { id: string; version: number; zoom: number } | undefined;
 let io: IntersectionObserver | undefined;
 let buildSeq = 0;
+
+/* pdf.js's own link handling (as in Firefox's viewer): the annotation layer makes every link clickable, and the link
+ * service resolves its target: named and explicit destinations (table of contents, cross references), page actions,
+ * web and mail addresses. The service drives this viewer through the small adapter below. */
+const linkService = new PDFLinkService({ eventBus: new EventBus(), externalLinkTarget: LinkTarget.BLANK });
+linkService.setViewer({
+  get currentPageNumber() { return app.page; },
+  set currentPageNumber(n: number) { goto(n); },
+  pagesRotation: 0,
+  isInPresentationMode: false,
+  optionalContentConfigPromise: null,
+  pageLabelToPageNumber: () => null,
+  nextPage: () => { if (app.page < views.length) goto(app.page + 1); },
+  previousPage: () => { if (app.page > 1) goto(app.page - 1); },
+  scrollPageIntoView: ({ pageNumber, destArray }: { pageNumber: number; destArray?: any[] }) => scrollToDest(pageNumber, destArray),
+});
 
 export function mountViewer(el: HTMLElement) {
   viewerEl = el;
@@ -99,6 +116,7 @@ async function build(force = false) {
     return;
   }
   if (seq !== buildSeq) return;
+  linkService.setDocument(pdf);
   const next: PageView[] = [];
   const container = h('div', { class: 'pages' });
   for (let i = 1; i <= pdf.numPages; i++) {
@@ -166,6 +184,32 @@ async function paint(v: PageView | undefined, d: DocEntry) {
     await layer.render();
     v.textLayer = layer;
   } catch { /* text layer is optional */ }
+  // links and comment pop-ups; form fields stay painted on the canvas (the Form panel edits them)
+  if (v.key !== key) return;
+  try {
+    const annotations = await v.proxy.getAnnotations({ intent: 'display' });
+    if (v.key !== key || !annotations.length) return;
+    v.el.querySelector('.annotationLayer')?.remove();
+    const div = h('div', { class: 'annotationLayer' });
+    v.el.insertBefore(div, v.el.querySelector('.overlay'));
+    const viewport = vp.clone({ dontFlip: true });
+    const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap: null, annotationEditorUIManager: null, structTreeLayer: null } as any);
+    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: false, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
+  } catch (e) { console.warn('annotation layer', e); }
+}
+
+/** Scroll to a link's target: a page, and on it the point a destination names (XYZ left top, FitH top, FitR …). */
+function scrollToDest(page: number, dest?: any[]) {
+  const v = views[page - 1];
+  if (!v) return;
+  const kind = dest?.[1]?.name;
+  const num = (x: unknown) => (typeof x === 'number' ? x : undefined);
+  const left = kind === 'XYZ' ? num(dest![2]) : kind === 'FitV' || kind === 'FitBV' || kind === 'FitR' ? num(dest![2]) : undefined;
+  const top = kind === 'XYZ' ? num(dest![3]) : kind === 'FitH' || kind === 'FitBH' ? num(dest![2]) : kind === 'FitR' ? num(dest![5]) : undefined;
+  const [x, y] = v.proxy.getViewport({ scale: app.zoom }).convertToViewportPoint(left ?? 0, top ?? v.proxy.view[3]);
+  app.page = page;
+  viewerEl.scrollTo({ top: v.el.offsetTop + (top === undefined ? 0 : Math.max(0, y)) - 10, left: left === undefined ? viewerEl.scrollLeft : v.el.offsetLeft + Math.max(0, x) - 10 });
+  app.viewChanged();
 }
 
 function welcome() {

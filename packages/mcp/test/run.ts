@@ -6,6 +6,7 @@ import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/c
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
+import { acrobatForm } from './formfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -806,6 +807,22 @@ async function main() {
   const tocLinks = ((await call('list_annotations', { pages: '2' })).data as any).annotations.filter((x: any) => x.type === 'Link');
   check(tocLinks.length === 4, 'link_toc adds a link on each contents line');
   check(/Nothing to link/.test((await call('link_toc', {})).text), 'link_toc leaves lines that already have a link');
+
+  // Acrobat's built-in field options: format, keystroke, range, calculations (no script is run)
+  await fs.writeFile(path.join(out, 'acrobat-form.pdf'), await acrobatForm());
+  await call('open_pdf', { path: 'acrobat-form.pdf' });
+  const rules = await call('list_form_fields');
+  check(/"line1".*\[number, 2 decimal\(s\), €; = qty1\*price1\]/.test(rules.text) && /"subtotal".*= SUM\(line1, line2\)/.test(rules.text) && /"note".*custom script/.test(rules.text), 'list_form_fields describes formats and calculations');
+  const af = await call('fill_form', { values: { qty1: '3', price1: '1.234,5', qty2: 2, price2: '10.25', discount: '5%', date: '7.3.2026', time: '9:05 pm', phone: '(555) 123 45 67', code: 'TR-2026' } });
+  check(/Calculated: line1, line2, subtotal, vat, total/.test(af.text), 'calculations run in the calculation order');
+  const fv = Object.fromEntries(((await call('list_form_fields')).data as any).fields.map((f: any) => [f.name, f]));
+  check(fv.price1.value === '1234.5' && fv.price1.display === '1.234,50 €', 'number stored plain, shown formatted');
+  check(fv.subtotal.value === '3724' && fv.vat.value === '558.6' && fv.total.display === '4.282,60 TL', 'SUM and simplified field notation');
+  check(fv.discount.value === '0.05' && fv.date.value === '07.03.2026' && fv.time.value === '21:05' && fv.phone.display === '(555) 123-4567', 'percent, date, time and phone formats');
+  check(fv.balance.display === '($4,182.60)', 'negative number in parentheses');
+  const bad = await call('fill_form', { values: { qty1: '150', date: '31.02.2026', code: 'T1-20' } }, true);
+  check(/must be greater than or equal to 0 and less than or equal to 100/.test(bad.text) && /Invalid date/.test(bad.text) && /AA-9999/.test(bad.text), 'range, date and mask rejected');
+  await call('close_document', {});
 
   await roadmapTests(call, check, ctx, out);
 

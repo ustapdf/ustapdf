@@ -895,29 +895,31 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- forms */
   tool({
     name: 'list_form_fields', title: 'Form fields', category: 'forms',
-    description: 'List fillable form fields: name, type, current value, options, required, position.',
+    description: 'List fillable form fields: name, type, current value (and how it is shown), options, required, position, and the field\'s built-in rules (number/date/… format, allowed range, calculation such as "= SUM(a, b)"). Calculated fields fill themselves.',
     input: z.object({ doc }),
     annotations: { readOnly: true, idempotent: true },
     async run(a, ctx) {
       const f = await forms.listFields(ctx.ws.get(a.doc).bytes);
       return {
-        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
+        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.display ? ` shown as "${x.display}"` : ''}${x.rules ? ` [${x.rules}]` : ''}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
         data: { fields: f },
       };
     },
   }),
   tool({
     name: 'fill_form', title: 'Fill form', category: 'forms',
-    description: 'Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. flatten=true makes the result non-editable.',
+    description: 'Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. The form\'s built-in rules apply as in Acrobat (scripts are not run): values are checked against the field\'s format and range, calculated fields (totals…) update, numbers and dates are shown formatted. Do not fill calculated fields. flatten=true makes the result non-editable.',
     input: z.object({ doc, values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])), flatten: z.boolean().optional() }),
     async run(a, ctx) {
-      let info = { filled: [] as string[], errors: [] as string[] };
+      let info = { filled: [] as string[], errors: [] as string[], calculated: [] as string[] };
       const r = await change(ctx, a.doc, `fill ${Object.keys(a.values).length} field(s)`, async (b) => {
         const x = await forms.fillFields(b, ctx.fonts, a.values, a.flatten);
+        // nothing accepted: an error, and no change to undo
+        if (!x.filled.length && x.errors.length && !a.flatten) throw new PdfToolError(`No field filled:\n${x.errors.join('\n')}`, { next: 'check the values against list_form_fields (format, range) and the field names' });
         info = x;
         return x.bytes;
       });
-      r.text += `\nFilled: ${info.filled.length}${info.errors.length ? `\nProblems:\n${info.errors.join('\n')}` : ''}`;
+      r.text += `\nFilled: ${info.filled.length}${info.calculated.length ? `\nCalculated: ${info.calculated.join(', ')}` : ''}${info.errors.length ? `\nProblems:\n${info.errors.join('\n')}` : ''}`;
       r.data = { ...(r.data as object), ...info };
       return r;
     },

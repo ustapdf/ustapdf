@@ -48,7 +48,8 @@ export const bridge = {
 };
 
 function url(): string {
-  const custom = localStorage.getItem('ustapdf.bridge');
+  // a development server can be pointed elsewhere (e.g. a test server) with VITE_USTAPDF_BRIDGE in .env.local
+  const custom = localStorage.getItem('ustapdf.bridge') ?? (import.meta as any).env?.VITE_USTAPDF_BRIDGE;
   if (custom) return custom;
   // served by the MCP server itself: same origin
   if (location.protocol.startsWith('http') && location.pathname.startsWith('/') && location.port === (localStorage.getItem('ustapdf.bridgePort') ?? '7801')) {

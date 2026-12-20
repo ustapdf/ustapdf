@@ -1360,7 +1360,7 @@ Burn annotations (and with includeForms, form fields) into the page so they can 
 
 **Form fields** · _read-only_
 
-List fillable form fields: name, type, current value, options, required, position.
+List fillable form fields: name, type, current value (and how it is shown), options, required, position, and the field's built-in rules (number/date/… format, allowed range, calculation such as "= SUM(a, b)"). Calculated fields fill themselves.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1370,7 +1370,7 @@ List fillable form fields: name, type, current value, options, required, positio
 
 **Fill form**
 
-Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. flatten=true makes the result non-editable.
+Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. The form's built-in rules apply as in Acrobat (scripts are not run): values are checked against the field's format and range, calculated fields (totals…) update, numbers and dates are shown formatted. Do not fill calculated fields. flatten=true makes the result non-editable.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

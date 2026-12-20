@@ -344,8 +344,11 @@ async function formPanel() {
       getters[f.name] = () => [...sel.selectedOptions].map((o) => o.value);
       input = sel;
     } else {
-      const inp = (f.multiline ? h('textarea', { rows: 3 }, String(f.value ?? '')) : h('input', { value: String(f.value ?? ''), maxLength: f.maxLength })) as HTMLInputElement;
-      inp.disabled = f.readOnly;
+      // a calculated field fills itself: shown as the form shows it, not typed into
+      const shown = f.calculated ? String(f.display ?? f.value ?? '') : String(f.value ?? '');
+      const inp = (f.multiline ? h('textarea', { rows: 3 }, shown) : h('input', { value: shown, maxLength: f.maxLength })) as HTMLInputElement;
+      inp.disabled = f.readOnly || !!f.calculated;
+      if (f.rules) inp.title = f.rules;
       getters[f.name] = () => inp.value;
       input = inp;
     }
@@ -358,7 +361,7 @@ async function formPanel() {
     e.preventDefault();
     const values: Record<string, unknown> = {};
     for (const f of usable) {
-      if (f.readOnly) continue;
+      if (f.readOnly || f.calculated) continue;
       const v = getters[f.name]();
       const before = f.value ?? (f.type === 'checkbox' ? false : '');
       if (JSON.stringify(v) !== JSON.stringify(before)) values[f.name] = v;

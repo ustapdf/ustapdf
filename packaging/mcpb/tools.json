@@ -200,6 +200,10 @@
     "description": "Make an area clickable: open a URL or jump to a page."
   },
   {
+    "name": "link_toc",
+    "description": "Make a printed table of contents clickable: finds its \"Title ..... 12\" lines (on the first pages, or the given pages), works out which PDF page each printed ..."
+  },
+  {
     "name": "list_annotations",
     "description": "List comments, highlights, links etc. with page, index, type, rect, text and author."
   },

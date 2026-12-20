@@ -25,6 +25,7 @@ let views: PageView[] = [];
 let shown: { id: string; version: number; zoom: number } | undefined;
 let io: IntersectionObserver | undefined;
 let buildSeq = 0;
+let pendingFocus: { page: number; id: string; value?: string; start?: number; end?: number } | undefined;
 
 /* pdf.js's own link handling (as in Firefox's viewer): the annotation layer makes every link clickable, and the link
  * service resolves its target: named and explicit destinations (table of contents, cross references), page actions,
@@ -107,6 +108,13 @@ async function build(force = false) {
   const anchorPage = sameDoc ? app.page : 1;
   const anchorOffset = sameDoc && views[anchorPage - 1] ? viewerEl.scrollTop - views[anchorPage - 1].el.offsetTop : 0;
   const zoomChanged = sameDoc && shown!.zoom !== app.zoom;
+  // a form field being typed in keeps its focus (and what is typed) across the rebuild that an edit causes
+  const fe = document.activeElement as HTMLInputElement | null;
+  const fid = fe && viewerEl.contains(fe) ? fe.closest('.annotationLayer [data-element-id]')?.getAttribute('data-element-id') : null;
+  if (fe && fid && sameDoc) {
+    const page = Number(fe.closest<HTMLElement>('.page')?.dataset.page);
+    pendingFocus = { page, id: fid, value: 'value' in fe && fe.type !== 'checkbox' && fe.type !== 'radio' ? fe.value : undefined, start: fe.selectionStart ?? undefined, end: fe.selectionEnd ?? undefined };
+  } else pendingFocus = undefined;
 
   let pdf: any;
   try {
@@ -162,11 +170,15 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   const canvas = h('canvas', { class: 'pdf' }) as HTMLCanvasElement;
   canvas.width = Math.floor(vp.width * dpr);
   canvas.height = Math.floor(vp.height * dpr);
+  // check boxes and radio buttons: their on/off looks are drawn here and shown by the annotation layer
+  const annotationCanvasMap = new Map<string, HTMLCanvasElement>();
   try {
     await v.proxy.render({
       canvas, canvasContext: canvas.getContext('2d')!, viewport: vp,
       transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      annotationMode: pdfjs.AnnotationMode.ENABLE,
+      // form fields are HTML inputs on the annotation layer: the canvas leaves them out
+      annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+      annotationCanvasMap,
     }).promise;
   } catch (e: any) {
     if (e?.name !== 'RenderingCancelledException') console.warn(e);
@@ -184,7 +196,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
     await layer.render();
     v.textLayer = layer;
   } catch { /* text layer is optional */ }
-  // links and comment pop-ups; form fields stay painted on the canvas (the Form panel edits them)
+  // links, comment pop-ups and form fields (filled right on the page)
   if (v.key !== key) return;
   try {
     const annotations = await v.proxy.getAnnotations({ intent: 'display' });
@@ -193,9 +205,59 @@ async function paint(v: PageView | undefined, d: DocEntry) {
     const div = h('div', { class: 'annotationLayer' });
     v.el.insertBefore(div, v.el.querySelector('.overlay'));
     const viewport = vp.clone({ dontFlip: true });
-    const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap: null, annotationEditorUIManager: null, structTreeLayer: null } as any);
-    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: false, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
+    const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap, annotationEditorUIManager: null, structTreeLayer: null } as any);
+    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: true, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
+    wireForm(div, annotations);
+    if (pendingFocus?.page === v.n) {
+      const el = div.querySelector<HTMLInputElement>(`[data-element-id="${CSS.escape(pendingFocus.id)}"]`);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (pendingFocus.value !== undefined && 'value' in el) {
+          el.value = pendingFocus.value;
+          try { el.setSelectionRange(pendingFocus.start ?? el.value.length, pendingFocus.end ?? el.value.length); } catch { /* not a text input */ }
+        }
+      }
+      pendingFocus = undefined;
+    }
   } catch (e) { console.warn('annotation layer', e); }
+}
+
+/** Filling on the page: a changed field goes through fill_form, so the form's formats, ranges and calculations
+ *  apply exactly as for the Form panel and the AI (the document is then redrawn with the results). */
+function wireForm(div: HTMLElement, annotations: any[]) {
+  const byId = new Map(annotations.map((a) => [a.id, a]));
+  // as in Acrobat, a formatted field shows its plain value while typed in ("1234.5" for "1.234,50 €")
+  div.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.type === 'checkbox' || el.type === 'radio') return;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (typeof a?.fieldValue !== 'string') return;
+    setTimeout(() => {
+      if (document.activeElement !== el || el.value === a.fieldValue) return;
+      el.dataset.shown = el.value;
+      el.value = a.fieldValue;
+    });
+  });
+  div.addEventListener('focusout', (e) => {
+    const el = e.target as HTMLInputElement;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (el.dataset.shown !== undefined && el.value === a?.fieldValue) el.value = el.dataset.shown;
+    delete el.dataset.shown;
+  });
+  div.addEventListener('change', (e) => {
+    const el = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (!a?.fieldName || a.readOnly) return;
+    let value: unknown;
+    if (el instanceof HTMLSelectElement) value = el.multiple ? [...el.selectedOptions].map((o) => o.textContent ?? '') : el.selectedOptions[0]?.textContent ?? '';
+    else if (el instanceof HTMLInputElement && el.type === 'checkbox') value = el.checked;
+    else if (el instanceof HTMLInputElement && el.type === 'radio') { if (!el.checked) return; value = a.buttonValue; }
+    else value = el.value;
+    void run('fill_form', { values: { [a.fieldName]: value } }, { quiet: true }).then((r) => {
+      // refused (format, range): back to the field's value, as Acrobat does
+      if (r.isError && 'value' in el && el.isConnected) el.value = String(a.fieldValue ?? '');
+    });
+  });
 }
 
 /** Scroll to a link's target: a page, and on it the point a destination names (XYZ left top, FitH top, FitR …). */

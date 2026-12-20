@@ -29,7 +29,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - **Metni yerinde değiştirme:** eski karakterler sayfa içeriğinden gerçekten çıkarılır. Yeni metin aynı yere benzer font, boyut ve renkte yazılır; satırın geri kalanı yeni metnin uzunluğuna göre kayar. Satır sütuna sığmazsa önce kelime aralıkları biraz daraltılır, gerekirse yeni metin hafifçe küçültülür. Metin çıkarıldığında okuma sırası korunur. Form nesnesi (XObject) ya da Type3 font içindeki metin düzenlenemez; bunlar arka plan rengiyle örtülür. `secure` seçeneği sayfayı resme çevirerek eski metni kesin olarak yok eder.
   - Vektör QR kod
 - **Açıklamalar:** vurgulama, altını çizme, üstünü çizme, yapışkan not, düzenlenebilir metin kutusu, bağlantı; açıklamaları listeleme, silme ve düzleştirme
-- **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
+- **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), editörde sayfanın üzerinde doğrudan doldurma, yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
+  - Acrobat'ta formu hazırlayanın seçtiği hazır seçenekler, belgedeki betik çalıştırılmadan uygulanır: sayı, yüzde, tarih, saat ve özel biçimler (posta kodu, telefon, kimlik numarası, serbest maske), değer aralığı denetimi, hesaplamalar (toplam, çarpım, ortalama, en küçük, en büyük ve basit alan gösterimiyle yazılmış formüller, formun hesaplama sırasıyla). Bunların dışındaki özel betikler listelenir ama çalıştırılmaz.
 - **Güvenlik:**
   - **Gerçek karartma:** altındaki metin ve görüntü yok edilir.
   - Kişisel veri bulma: e-posta, telefon, TCKN (sağlama kontrollü), IBAN (mod-97), kredi kartı (Luhn), IP adresi, tarih

@@ -1,6 +1,7 @@
 import {
-  PDFCheckBox, PDFDropdown, PDFOptionList, PDFRadioGroup, PDFTextField, PDFButton, PDFSignature, PDFField, PDFDocument,
+  PDFCheckBox, PDFDropdown, PDFOptionList, PDFRadioGroup, PDFTextField, PDFButton, PDFSignature, PDFField, PDFDocument, PDFForm, PDFFont, PDFHexString,
 } from '@cantoo/pdf-lib';
+import { FieldValueError, calculationOrder, describeScripts, displayValue, normalizeInput, readFieldScripts, runCalculations, type FieldScripts } from './formscript.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parseColor, parsePages, PdfToolError, round } from '../util.js';
 import { load, save } from './common.js';
@@ -14,6 +15,12 @@ export interface FieldInfo {
   required: boolean;
   multiline?: boolean;
   maxLength?: number;
+  /** Acrobat's built-in options in words: format, range, calculation ("number, 2 decimal(s), €; = SUM(a, b)") */
+  rules?: string;
+  /** the value as the field shows it, when a format changes it ("1.234,50 €" for 1234.5) */
+  display?: string;
+  /** filled in by a calculation: do not type into it */
+  calculated?: boolean;
   widgets: { page: number; x: number; y: number; width: number; height: number }[];
 }
 
@@ -55,6 +62,7 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
   const doc = await load(bytes);
   let fields: PDFField[] = [];
   try { fields = doc.getForm().getFields(); } catch { return []; }
+  const scripts = readFieldScripts(doc);
   return fields.map((f) => {
     const type = fieldType(f);
     let value: FieldInfo['value'] = null;
@@ -68,7 +76,13 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
       else if (f instanceof PDFDropdown) { value = f.getSelected(); options = f.getOptions(); }
       else if (f instanceof PDFOptionList) { value = f.getSelected(); options = f.getOptions(); }
     } catch { /* malformed field: keep null */ }
-    return { name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength, widgets: widgetsOf(doc, f) };
+    const sc = scripts.get(f.getName());
+    const display = sc && typeof value === 'string' ? displayValue(value, sc).text : undefined;
+    return {
+      name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength,
+      rules: sc ? describeScripts(sc) : undefined, display: display !== undefined && display !== value ? display : undefined, calculated: sc?.calc ? true : undefined,
+      widgets: widgetsOf(doc, f),
+    };
   });
 }
 
@@ -76,20 +90,66 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
  * Fill fields by name. Values: string for text/radio/dropdown, boolean (or "yes"/"true"/"x") for checkbox,
  * string[] for multi-select list boxes. Unknown names are reported, not fatal.
  */
-export async function fillFields(bytes: Uint8Array, fonts: FontProvider, values: Record<string, unknown>, flatten = false): Promise<{ bytes: Uint8Array; filled: string[]; errors: string[] }> {
+/** A field's value as calculations read it: text, a checked box's export value ("Off" when not), a selected option. */
+function calcValue(f: PDFField): string {
+  try {
+    if (f instanceof PDFTextField) return f.getText() ?? '';
+    if (f instanceof PDFCheckBox) return f.isChecked() ? (f.acroField.getOnValue()?.decodeText() ?? 'Yes') : 'Off';
+    if (f instanceof PDFRadioGroup) return f.getSelected() ?? 'Off';
+    if (f instanceof PDFDropdown || f instanceof PDFOptionList) return f.getSelected()[0] ?? '';
+  } catch { /* malformed */ }
+  return '';
+}
+
+const NOT_WIN_ANSI = /[^\x20-\x7e\xa0-\xff\n\r\t€]/;
+
+/** Draw a formatted field: the appearance shows the display text ("1.234,50 €", red when negative), while the
+ *  stored value stays the plain one ("1234.5"), as Acrobat does. */
+function drawFormatted(form: PDFForm, f: PDFTextField, s: FieldScripts, font: PDFFont): boolean {
+  const raw = f.getText() ?? '';
+  const { text, red } = displayValue(raw, s);
+  if (text === raw && !red) return false;
+  const da = f.acroField.getDefaultAppearance();
+  try {
+    if (red && da) f.acroField.setDefaultAppearance(`${da.replace(/(?:[\d.]+\s+){3}rg|[\d.]+\s+g|(?:[\d.]+\s+){4}k/g, '').trim()} 1 0 0 rg`);
+    f.setText(text);
+    f.updateAppearances(font);
+  } catch {
+    return false; // e.g. longer than the field's character limit: keep the plain value
+  } finally {
+    if (red && da) f.acroField.setDefaultAppearance(da);
+    f.acroField.setValue(PDFHexString.fromText(raw));
+    form.markFieldAsClean(f.ref);
+  }
+  return true;
+}
+
+/**
+ * Fill fields by name. Values: string for text/radio/dropdown, boolean (or "yes"/"true"/"x") for checkbox,
+ * string[] for multi-select list boxes. Unknown names are reported, not fatal.
+ * Acrobat's built-in field options are honoured without running scripts: typed text is checked against the field's
+ * format and range (and stored as Acrobat stores it), calculations run in the form's order, formats are shown.
+ */
+export async function fillFields(bytes: Uint8Array, fonts: FontProvider, values: Record<string, unknown>, flatten = false): Promise<{ bytes: Uint8Array; filled: string[]; errors: string[]; calculated: string[] }> {
   const doc = await load(bytes);
   let form;
   try { form = doc.getForm(); } catch { throw new PdfToolError('This PDF has no form', { why: 'the document has no fillable fields (it may only look like a form)', next: 'write the values onto the page with add_text (find the spots with get_text_layout or render_page grid=true), or add real fields with create_form_field' }); }
+  const scripts = readFieldScripts(doc);
   const filled: string[] = [];
   const errors: string[] = [];
+  const calculated: string[] = [];
+  const formatted = new Set<string>();
   let needsUnicode = false;
   for (const [name, v] of Object.entries(values)) {
     try {
       const f = form.getField(name);
+      const sc = scripts.get(f.getName());
       if (f instanceof PDFTextField) {
-        const s = v == null ? '' : String(v);
-        if (/[^\x20-\x7e\xa0-\xff\n\r\t]/.test(s)) needsUnicode = true;
+        let s = v == null ? '' : String(v);
+        if (sc) s = normalizeInput(s, sc);
+        if (NOT_WIN_ANSI.test(s)) needsUnicode = true;
         f.setText(s);
+        if (sc?.format) formatted.add(f.getName());
       } else if (f instanceof PDFCheckBox) {
         const on = v === true || /^(true|yes|evet|on|x|1|checked)$/i.test(String(v));
         on ? f.check() : f.uncheck();
@@ -99,15 +159,31 @@ export async function fillFields(bytes: Uint8Array, fonts: FontProvider, values:
       else throw new Error(`field type "${fieldType(f)}" cannot be filled`);
       filled.push(name);
     } catch (e: any) {
-      errors.push(`${name}: ${e?.message ?? e}`);
+      errors.push(`${name}: ${e instanceof FieldValueError ? e.message : e?.message ?? e}`);
     }
   }
-  if (needsUnicode) {
-    const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
-    form.updateFieldAppearances(font);
+  // calculations, in the form's calculation order
+  const order = calculationOrder(doc, scripts);
+  if (order.length) {
+    const current = new Map(form.getFields().map((f) => [f.getName(), calcValue(f)]));
+    for (const [name, v] of runCalculations(order, scripts, current)) {
+      const f = form.getField(name);
+      if (!(f instanceof PDFTextField)) continue;
+      try { f.setText(v); } catch (e: any) { errors.push(`${name}: ${e?.message ?? e}`); continue; }
+      calculated.push(name);
+      if (scripts.get(name)?.format) formatted.add(name);
+    }
   }
+  for (const name of formatted) {
+    const sc = scripts.get(name)!;
+    const f = form.getField(name) as PDFTextField;
+    if (NOT_WIN_ANSI.test(displayValue(f.getText() ?? '', sc).text)) needsUnicode = true;
+  }
+  const font = needsUnicode ? await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ') : undefined;
+  for (const name of formatted) drawFormatted(form, form.getField(name) as PDFTextField, scripts.get(name)!, font ?? form.getDefaultFont());
+  if (font) form.updateFieldAppearances(font);
   if (flatten) form.flatten();
-  return { bytes: await save(doc), filled, errors };
+  return { bytes: await save(doc), filled, errors, calculated };
 }
 
 export async function flattenForm(bytes: Uint8Array): Promise<Uint8Array> {

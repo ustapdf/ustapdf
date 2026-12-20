@@ -820,6 +820,10 @@ async function main() {
   check(fv.subtotal.value === '3724' && fv.vat.value === '558.6' && fv.total.display === '4.282,60 TL', 'SUM and simplified field notation');
   check(fv.discount.value === '0.05' && fv.date.value === '07.03.2026' && fv.time.value === '21:05' && fv.phone.display === '(555) 123-4567', 'percent, date, time and phone formats');
   check(fv.balance.display === '($4,182.60)', 'negative number in parentheses');
+  await call('fill_form', { values: { short: '123456', broken: 'x' } });
+  const sv = Object.fromEntries(((await call('list_form_fields')).data as any).fields.map((f: any) => [f.name, f]));
+  check(sv.short.value === '123456' && sv.broken.value === 'x', 'too long to format: plain value kept; a malformed action does not stop filling');
+  await call('render_page', { page: 1 });
   const bad = await call('fill_form', { values: { qty1: '150', date: '31.02.2026', code: 'T1-20' } }, true);
   check(/must be greater than or equal to 0 and less than or equal to 100/.test(bad.text) && /Invalid date/.test(bad.text) && /AA-9999/.test(bad.text), 'range, date and mask rejected');
   await call('close_document', {});

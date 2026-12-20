@@ -172,8 +172,14 @@ export async function linkTableOfContents(engine: Engine | undefined, bytes: Uin
     const limit = Math.min(count, Math.max(40, Math.ceil(count * 0.1)));
     for (let p = 1; p <= limit; p++) {
       const pr = await parsedRows(p);
+      const nums = pr.flatMap((x) => (x.e && /^\d+$/.test(x.e.printed) ? [Number(x.e.printed)] : []));
       const hits = pr.filter((x) => x.e).length;
-      const isToc = hits >= 4 && hits >= pr.length * 0.3;
+      // page numbers of a contents page rise (an invoice, a table of figures or an index does not read like that)
+      let rising = 0;
+      for (let k = 1; k < nums.length; k++) if (nums[k] >= nums[k - 1]) rising++;
+      const ordered = nums.length < 2 || rising >= (nums.length - 1) * 0.7;
+      // the last page of the contents may hold only a line or two
+      const isToc = ordered && hits >= pr.length * 0.3 && (hits >= 4 || (tocPages.length > 0 && hits >= 1));
       if (isToc) tocPages.push(p);
       else if (tocPages.length) break; // the contents ended
     }
@@ -236,14 +242,17 @@ export async function linkTableOfContents(engine: Engine | undefined, bytes: Uin
   };
   /** Follow the contents in order: each title is looked for near where the current offset puts it, and where it is
    *  found the offset follows (e-books often drop blank pages, so the offset drifts through the book). */
-  const track = async (group: TocEntry[], start: number) => {
-    let cur = start, last = 0;
+  const track = async (group: TocEntry[], start: number, search: boolean) => {
+    let cur = start, last = 0, prev = -Infinity;
     const seen: number[] = [];
     for (const e of group) {
       const v = value(e)!;
+      // numbering starts again (a list of figures after the contents): search from the start again
+      if (v < prev) { cur = start; last = 0; }
+      prev = v;
       const expected = v + cur;
       let hit: number | undefined;
-      if (o.offset === undefined && fold(e.title).length >= 5) {
+      if (search && fold(e.title).length >= 5) {
         for (let d = 0; d <= 10 && hit === undefined; d++) {
           for (const p of d ? [expected - d, expected + d] : [expected]) {
             if (p >= Math.max(1, last) && p <= count && !tocPages.includes(p) && (await hasTitle(p, e.title))) { hit = p; break; }
@@ -262,23 +271,30 @@ export async function linkTableOfContents(engine: Engine | undefined, bytes: Uin
   };
   const arabic = entries.filter((e) => !isRoman(e));
   const roman = entries.filter(isRoman);
-  let offset = o.offset, romanOffset = o.offset;
+  let offset = o.offset, romanOffset: number | undefined;
   let offsetRange: [number, number] | undefined;
+  let useLabels = false;
   if (labels) {
     for (const e of entries) {
       const i = labels.findIndex((l) => l.toLowerCase() === e.printed.toLowerCase());
       if (i >= 0) { e.target = i + 1; e.how = 'label'; }
     }
-  } else {
-    if (o.offset === undefined) {
-      offset = arabic.length ? await findOffset(arabic) : undefined;
-      romanOffset = roman.length ? await findOffset(roman) : undefined;
-    }
+    // labels are trusted only when the titles are found where they point (some files label pages 1…n regardless)
+    const sample = entries.filter((e) => e.target && fold(e.title).length >= 5).slice(0, 12);
+    let ok = 0;
+    for (const e of sample) if (await hasTitle(e.target!, e.title)) ok++;
+    useLabels = sample.length > 0 && ok >= Math.max(1, Math.ceil(sample.length * 0.3));
+    if (!useLabels) for (const e of entries) { e.target = undefined; e.how = undefined; }
+  }
+  if (!useLabels) {
+    // a given offset is for the arabic numbers; roman front matter keeps its own, found automatically
+    if (o.offset === undefined) offset = arabic.length ? await findOffset(arabic) : undefined;
+    romanOffset = roman.length ? await findOffset(roman) : undefined;
     if (offset !== undefined) {
-      const seen = await track(arabic, offset);
+      const seen = await track(arabic, offset, o.offset === undefined);
       if (seen.length) offsetRange = [Math.min(...seen), Math.max(...seen)];
     }
-    if (romanOffset !== undefined) await track(roman, romanOffset);
+    if (romanOffset !== undefined) await track(roman, romanOffset, true);
   }
 
   // 4. links, except where the line already has one

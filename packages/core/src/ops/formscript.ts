@@ -5,7 +5,7 @@
  * notation /** BVCALC a*b EVCALC **∕ …). These are recognised here and carried out by our own code, so forms with
  * totals, number/date formats and ranges behave as in Acrobat while scripts in the file never run. A custom script
  * (anything else) is reported, not run. */
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, decodePDFRawStream } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFForm, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, decodePDFRawStream } from '@cantoo/pdf-lib';
 
 /* ------------------------------------------------------------------ what a field asks for */
 
@@ -34,7 +34,9 @@ function jsOf(action: unknown, doc: PDFDocument): string | undefined {
   if (!(a instanceof PDFDict)) return undefined;
   const js = a.lookup(PDFName.of('JS'));
   if (js instanceof PDFString || js instanceof PDFHexString) return js.decodeText();
-  if (js instanceof PDFRawStream) return new TextDecoder('latin1').decode(decodePDFRawStream(js).decode());
+  if (js instanceof PDFRawStream) {
+    try { return new TextDecoder('latin1').decode(decodePDFRawStream(js).decode()); } catch { return undefined; } // unreadable stream
+  }
   if (js instanceof PDFStream) return undefined;
   return undefined;
 }
@@ -86,10 +88,15 @@ export function readFieldScripts(doc: PDFDocument): Map<string, FieldScripts> {
   let fields;
   try { fields = doc.getForm().getFields(); } catch { return out; }
   for (const f of fields) {
+    try { readOne(f); } catch { /* a malformed field: no rules, still fillable */ }
+  }
+  return out;
+
+  function readOne(f: ReturnType<PDFForm['getFields']>[number]) {
     // the field dictionary, or (for a field merged with its widget, or with one kid) the widget
     const dicts: PDFDict[] = [f.acroField.dict, ...f.acroField.getWidgets().map((w) => w.dict)];
-    const aa = dicts.map((d) => d.lookupMaybe(PDFName.of('AA'), PDFDict)).find(Boolean);
-    if (!aa) continue;
+    const aa = dicts.map((d) => d.lookup(PDFName.of('AA'))).find((x): x is PDFDict => x instanceof PDFDict);
+    if (!aa) return;
     const s: FieldScripts = {};
     const custom = new Set<NonNullable<FieldScripts['custom']>[number]>();
     const F = jsOf(aa.get(PDFName.of('F')), doc), K = jsOf(aa.get(PDFName.of('K')), doc);
@@ -101,7 +108,6 @@ export function readFieldScripts(doc: PDFDocument): Map<string, FieldScripts> {
     if (custom.size) s.custom = [...custom];
     if (s.format || s.keystroke || s.range || s.calc || s.custom) out.set(f.getName(), s);
   }
-  return out;
 }
 
 /** Field names in the order the form says calculations run (/CO), then any other calculated field. */
@@ -144,11 +150,15 @@ const SEPS: Record<number, [string, string]> = { 0: [',', '.'], 1: ['', '.'], 2:
 export function makeNumber(v: unknown, sep?: number): number | undefined {
   if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
   if (typeof v === 'boolean' || v == null) return undefined;
-  let s = String(v).trim();
-  if (!s) return undefined;
-  const neg = /^\(.*\)$/.test(s) || /^-|−/.test(s.replace(/^[^\d(−-]*/, ''));
-  s = s.replace(/[^\d.,']/g, '');
-  if (!/\d/.test(s)) return undefined;
+  const t = String(v).trim();
+  if (!t) return undefined;
+  if (/^[-+]?(\d+\.?\d*|\.\d+)e[-+]?\d+$/i.test(t)) return Number(t); // a stored value such as 1e+21
+  // currency or other text may come before and after, the sign before or after it, or parentheses around;
+  // the number itself is one run of digits and separators ("12-15" or "0532 123 45 67" is not a number)
+  const m = /^(\()?\s*([-−+])?\s*([^\d\s()+\-−.,']*)\s*([-−+])?\s*((?:\d|[.,]\d)[\d.,']*)\s*([^\d()]*?)\s*(\))?$/u.exec(t);
+  if (!m || !!m[1] !== !!m[7] || /[\d]/.test(m[6])) return undefined;
+  const neg = !!m[1] || m[2] === '-' || m[2] === '−' || m[4] === '-' || m[4] === '−';
+  let s = m[5];
   s = s.replace(/'/g, '');
   const comma = s.lastIndexOf(','), dot = s.lastIndexOf('.');
   const commas = s.split(',').length - 1, dots = s.split('.').length - 1;
@@ -174,7 +184,11 @@ function groupDigits(n: number, decimals: number, sep: number): string {
 
 /** The stored value of a number: plain, rounded away from float noise ("0.30000000000000004" → "0.3"). */
 export function numberValue(n: number): string {
-  return String(Number(n.toPrecision(15)));
+  let x = Number(n.toPrecision(15));
+  if (Math.abs(x) < 1e-10) x = 0; // 0.3 - 0.1 - 0.2
+  if (Math.abs(x) >= 1e21) return String(x);
+  const s = x.toFixed(10).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return s === '-0' ? '0' : s;
 }
 
 /* ------------------------------------------------------------------ dates and times */
@@ -208,14 +222,29 @@ export function parseDate(input: string, format: string): Date | undefined {
   // day, month and year in the order the format writes them (a weekday name is not a number: no harm)
   const order: string[] = [];
   for (const x of format.replace(/\\./g, '').matchAll(/y+|m+|d+/g)) if (!order.includes(x[0][0])) order.push(x[0][0]);
-  const words = s.toLocaleLowerCase('tr');
+  // a month by name, only when the format writes one ("mmm"), and only as a whole word ("Mart", "Mar", "march")
   let month: number | undefined;
-  const mi = MONTHS.findIndex((n) => words.includes(n.slice(0, 3).toLowerCase()));
-  const ti = TR_MONTHS.findIndex((n) => words.includes(n.slice(0, 3)));
-  if (mi >= 0) month = mi + 1; else if (ti >= 0) month = ti + 1;
+  if (/mmm/.test(format)) {
+    for (const w of s.toLocaleLowerCase('tr').match(/\p{L}+/gu) ?? []) {
+      if (w.length < 3) continue;
+      const i = MONTHS.findIndex((n) => n.toLowerCase().startsWith(w));
+      const j = TR_MONTHS.findIndex((n) => n.startsWith(w));
+      if (i >= 0 || j >= 0) { month = (i >= 0 ? i : j) + 1; break; }
+    }
+  }
   const time = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap]\.?m?\.?)?/i.exec(s);
   const datePart = time ? s.slice(0, time.index) + s.slice(time.index + time[0].length) : s;
-  const nums = [...datePart.matchAll(/\d+/g)].map((x) => +x[0]);
+  let nums = [...datePart.matchAll(/\d+/g)].map((x) => +x[0]);
+  // no separators ("20240305" for yyyymmdd): cut the digits by the widths the format gives
+  const widths = [...format.replace(/\\./g, '').matchAll(/y+|m+|d+/g)].map((x) => x[0]).filter((k) => !/^m{3,}$/.test(k));
+  const digits = datePart.match(/\d+/g);
+  if (digits?.length === 1 && widths.length > 1 && widths.every((k) => k.length === 2 || k === 'yyyy')) {
+    const total = widths.reduce((a, k) => a + k.length, 0);
+    if (digits[0].length === total) {
+      let at = 0;
+      nums = widths.map((k) => { const v = +digits[0].slice(at, at + k.length); at += k.length; return v; });
+    }
+  }
   let d: number | undefined, m: number | undefined = month, y: number | undefined;
   const fields = order.filter((c) => !(c === 'm' && month));
   fields.forEach((c, i) => { const v = nums[i]; if (v === undefined) return; if (c === 'd') d = v; else if (c === 'm') m = v; else y = v; });

@@ -114,6 +114,9 @@ async function build(force = false) {
   if (fe && fid && sameDoc) {
     const page = Number(fe.closest<HTMLElement>('.page')?.dataset.page);
     pendingFocus = { page, id: fid, value: 'value' in fe && fe.type !== 'checkbox' && fe.type !== 'radio' ? fe.value : undefined, start: fe.selectionStart ?? undefined, end: fe.selectionEnd ?? undefined };
+    // a page that never repaints (scrolled away, closed) must not keep catching keys
+    const pf = pendingFocus;
+    setTimeout(() => { if (pendingFocus === pf) pendingFocus = undefined; }, 3000);
   } else pendingFocus = undefined;
 
   let pdf: any;
@@ -140,6 +143,9 @@ async function build(force = false) {
     // keep the old page image visible until the new one is painted (no flicker on edits)
     const old = sameDoc && !zoomChanged ? views[i - 1]?.el.querySelector('canvas.pdf') : undefined;
     if (old) el.append(old);
+    // and its form fields (shown, not usable) until the new layer is ready
+    const oldLayer = old ? views[i - 1]?.el.querySelector<HTMLElement>('.annotationLayer') : undefined;
+    if (oldLayer) { oldLayer.inert = true; el.append(oldLayer); }
     const v: PageView = { n: i, el, w: vp.width, h: vp.height, proxy };
     attachOverlay(v);
     next.push(v);
@@ -208,7 +214,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
     const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap, annotationEditorUIManager: null, structTreeLayer: null } as any);
     await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: true, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
     wireForm(div, annotations);
-    if (pendingFocus?.page === v.n) {
+    if (pendingFocus?.page === v.n && views[v.n - 1] === v) {
       const el = div.querySelector<HTMLInputElement>(`[data-element-id="${CSS.escape(pendingFocus.id)}"]`);
       if (el) {
         el.focus({ preventScroll: true });
@@ -222,10 +228,26 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   } catch (e) { console.warn('annotation layer', e); }
 }
 
+/** Keys typed while the page is redrawn after a field was filled (the field is briefly gone) go into that
+ *  field when it comes back, not to the editor's shortcuts. */
+document.addEventListener('keydown', (e) => {
+  const p = pendingFocus;
+  if (!p || p.value === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target as HTMLElement;
+  if (t.closest?.('input, textarea, select, [contenteditable]')) return;
+  const start = p.start ?? p.value.length, end = p.end ?? start;
+  if (e.key.length === 1) p.value = p.value.slice(0, start) + e.key + p.value.slice(end), p.start = p.end = start + 1;
+  else if (e.key === 'Backspace') { const s0 = start === end ? Math.max(0, start - 1) : start; p.value = p.value.slice(0, s0) + p.value.slice(end); p.start = p.end = s0; }
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
 /** Filling on the page: a changed field goes through fill_form, so the form's formats, ranges and calculations
  *  apply exactly as for the Form panel and the AI (the document is then redrawn with the results). */
 function wireForm(div: HTMLElement, annotations: any[]) {
   const byId = new Map(annotations.map((a) => [a.id, a]));
+  for (const el of div.querySelectorAll<HTMLInputElement>('input, textarea')) el.dataset.initial = el.value;
   // as in Acrobat, a formatted field shows its plain value while typed in ("1234.5" for "1.234,50 €")
   div.addEventListener('focusin', (e) => {
     const el = e.target;
@@ -233,7 +255,8 @@ function wireForm(div: HTMLElement, annotations: any[]) {
     const a = byId.get(el.getAttribute('data-element-id') ?? '');
     if (typeof a?.fieldValue !== 'string') return;
     setTimeout(() => {
-      if (document.activeElement !== el || el.value === a.fieldValue) return;
+      // only while it still shows the formatted text (not text being typed, e.g. kept across a redraw)
+      if (document.activeElement !== el || el.value === a.fieldValue || el.value !== el.dataset.initial) return;
       el.dataset.shown = el.value;
       el.value = a.fieldValue;
     });
@@ -253,9 +276,17 @@ function wireForm(div: HTMLElement, annotations: any[]) {
     else if (el instanceof HTMLInputElement && el.type === 'checkbox') value = el.checked;
     else if (el instanceof HTMLInputElement && el.type === 'radio') { if (!el.checked) return; value = a.buttonValue; }
     else value = el.value;
+    // nothing really changed (e.g. focus showed the plain value, then left)
+    const same = Array.isArray(a.fieldValue) ? Array.isArray(value) && value.join('\n') === a.fieldValue.join('\n') || (!Array.isArray(value) && a.fieldValue.length === 1 && a.fieldValue[0] === value) : typeof value === 'string' && value === (a.fieldValue ?? '');
+    if (same) return;
     void run('fill_form', { values: { [a.fieldName]: value } }, { quiet: true }).then((r) => {
       // refused (format, range): back to the field's value, as Acrobat does
-      if (r.isError && 'value' in el && el.isConnected) el.value = String(a.fieldValue ?? '');
+      if (!r.isError || !el.isConnected) return;
+      if (el instanceof HTMLSelectElement) {
+        const keep = new Set([a.fieldValue ?? []].flat().map(String));
+        for (const o of el.options) o.selected = keep.has(o.textContent ?? '') || keep.has(o.value);
+      } else if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) el.checked = !el.checked;
+      else el.value = String(a.fieldValue ?? '');
     });
   });
 }

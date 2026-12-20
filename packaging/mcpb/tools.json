@@ -217,11 +217,11 @@
   },
   {
     "name": "list_form_fields",
-    "description": "List fillable form fields: name, type, current value, options, required, position."
+    "description": "List fillable form fields: name, type, current value (and how it is shown), options, required, position, and the field's built-in rules (number/date/… format..."
   },
   {
     "name": "fill_form",
-    "description": "Fill form fields by name: {\"Ad Soyad\": \"Ayşe Yılmaz\", \"Onay\": true, \"Şehir\": \"İzmir\"}. Use list_form_fields first. flatten=true makes the result non-editable."
+    "description": "Fill form fields by name: {\"Ad Soyad\": \"Ayşe Yılmaz\", \"Onay\": true, \"Şehir\": \"İzmir\"}. Use list_form_fields first."
   },
   {
     "name": "create_form_field",

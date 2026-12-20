@@ -792,6 +792,21 @@ async function main() {
   check(c4.code === 0 && JSON.parse(c4.out).workflows.length >= 1, 'cli: workflows export');
   check(/--angle/.test((await cli(['help', 'rotate_pages'])).out) && /batch_process/.test((await cli(['tools'])).out), 'cli: help and tools');
 
+  // a printed table of contents: page numbers right-aligned, printed page n = PDF page n + 1 (a cover page before)
+  await call('create_pdf', { pages: 6, name: 'icindekiler.pdf' });
+  const chapters = ['Giriş ve Amaç', 'Yöntem ve Malzemeler', 'Bulgular ve Tartışma', 'Sonuç ve Öneriler'];
+  for (const [i, c] of chapters.entries()) {
+    await call('add_text', { pages: '2', text: `${i + 1}  ${c} .................`, x: 72, y: 120 + i * 30, size: 13 });
+    await call('add_text', { pages: '2', text: String(i + 2), x: 480, y: 120 + i * 30, size: 13 });
+    await call('add_text', { pages: String(i + 3), text: `${i + 1}  ${c}`, x: 72, y: 90, size: 20 });
+  }
+  const plan = await call('link_toc', { dryRun: true });
+  check(/4 contents line\(s\) on page\(s\) 2; 4 matched \(PDF page = printed \+ 1/.test(plan.text), 'link_toc finds the contents and the page offset');
+  await call('link_toc', {});
+  const tocLinks = ((await call('list_annotations', { pages: '2' })).data as any).annotations.filter((x: any) => x.type === 'Link');
+  check(tocLinks.length === 4, 'link_toc adds a link on each contents line');
+  check(/Nothing to link/.test((await call('link_toc', {})).text), 'link_toc leaves lines that already have a link');
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

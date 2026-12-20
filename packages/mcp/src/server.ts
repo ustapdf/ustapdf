@@ -19,6 +19,7 @@ Recipes (which tools, in which order):
 - Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.
 - Sign: all edits first → sign_pdf (timestamp=true, ltv=true for long-term) → verify_signatures → save_pdf. Never edit after signing.
 - Archive: convert_to_pdfa → check_pdfa. Merge / split / reorder: merge_documents, split_document, move_pages / reorder_pages.
+- Printed table of contents that does not click: link_toc (dryRun first to see how printed page numbers map to PDF pages).
 - Same steps for many files: save_workflow once, then batch_process (folder or paths) or run_workflow per document.
 - Several edits that must succeed together: run_pipeline.`;
 

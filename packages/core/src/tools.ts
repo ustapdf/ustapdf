@@ -27,6 +27,7 @@ import * as validation from './ops/validate.js';
 import * as autotag from './ops/autotag.js';
 import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
+import * as toc from './ops/toclinks.js';
 import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
 import * as colors from './ops/colors.js';
@@ -825,6 +826,40 @@ export const tools: ToolDef[] = [
     description: `Make an area clickable: open a URL or jump to a page. Tip: use search_text to get the rect of a word. ${COORDS}`,
     input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), url: z.string().optional(), toPage: z.number().int().optional() }),
     run: (a, ctx) => change(ctx, a.doc, `link on p${a.page} → ${a.url ?? `page ${a.toPage}`}`, (b) => annots.addLink(b, a)),
+  }),
+  tool({
+    name: 'link_toc', title: 'Link table of contents', category: 'annotate', needsEngine: true,
+    description: 'Make a printed table of contents clickable: finds its "Title ..... 12" lines (on the first pages, or the given pages), works out which PDF page each printed page number is (page labels, else by locating the titles; roman numerals too) and adds a link on each line. Lines that already have a link are left as they are. Use dryRun to see the plan; pass offset (PDF page = printed + offset) if the guess is wrong.',
+    input: z.object({
+      doc,
+      pages: z.string().optional().describe('Contents pages, e.g. "3-8". Default: found automatically'),
+      offset: z.number().int().optional().describe('PDF page = printed page number + offset. Default: found automatically'),
+      dryRun: z.boolean().optional().describe('Only report what would be linked'),
+    }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      let r = await toc.linkTableOfContents(e, d.bytes, { ...a, dryRun: true });
+      const found = r.entries.filter((x) => x.target).length;
+      const missing = r.entries.filter((x) => !x.target);
+      const already = r.entries.filter((x) => x.linked).length;
+      const map = r.offset !== undefined || r.romanOffset !== undefined
+        ? `PDF page = printed${r.offset !== undefined ? ` ${r.offset >= 0 ? '+' : '−'} ${Math.abs(r.offset)}${r.offsetRange && r.offsetRange[0] !== r.offsetRange[1] ? ` at first, drifting between ${r.offsetRange[0]} and ${r.offsetRange[1]} through the book` : ''}` : ' (arabic: not found)'}${r.romanOffset !== undefined ? `; roman numerals ${r.romanOffset >= 0 ? '+' : '−'} ${Math.abs(r.romanOffset)}` : ''}`
+        : r.entries.some((x) => x.how === 'label') ? 'by the page labels' : 'page numbers could not be matched to PDF pages';
+      const summary = `${r.entries.length} contents line(s) on page(s) ${r.tocPages.join(', ')}; ${found} matched (${map})${already ? `, ${already} already linked` : ''}${missing.length ? `, ${missing.length} not matched` : ''}.`;
+      const sample = r.entries.filter((x) => x.target).slice(0, 12).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed} → page ${x.target}${x.how === 'nearby' ? ' (title found nearby)' : ''}`).join('\n');
+      const unmatched = missing.slice(0, 6).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed}`).join('\n');
+      const details = `${sample ? `\n${sample}` : ''}${unmatched ? `\nNot matched:\n${unmatched}` : ''}`;
+      if (a.dryRun || found - already === 0) {
+        return { text: `${a.dryRun ? 'Plan (nothing changed): ' : 'Nothing to link: '}${summary}${details}`, data: { tocPages: r.tocPages, entries: r.entries, offset: r.offset, romanOffset: r.romanOffset } };
+      }
+      const res = await change(ctx, a.doc, 'link table of contents', async (b) => {
+        r = await toc.linkTableOfContents(e, b, a);
+        return r.bytes ?? b;
+      }, `${found - already} link(s) added. ${summary}`);
+      res.text += details;
+      return res;
+    },
   }),
   tool({
     name: 'list_annotations', title: 'List annotations', category: 'annotate',

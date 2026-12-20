@@ -135,6 +135,7 @@ export const ICONS: Record<string, string> = {
   add_watermark: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 17l7-7" stroke-dasharray="2 2"/>',
   add_header_footer: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 6.5h8M8 17.5h8"/>',
   add_page_numbers: '<path d="M6 3h9l4 4v14H6z"/><path d="M10.5 10.5l-1 7M14 10.5l-1 7M8.5 12.5h6.5M8 15.5h6.5"/>',
+  link_toc: '<path d="M4 6h9M4 11h6M4 16h8"/><path d="M15.5 13.5l2-2a2.1 2.1 0 013 3l-2 2a2.1 2.1 0 01-3 0M18.5 18.5l-2 2a2.1 2.1 0 01-3-3l2-2a2.1 2.1 0 013 0"/>',
   add_qr_code: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 20h2M18 14h2"/>',
   add_attachment: '<path d="M20 11l-8 8a5 5 0 01-7-7l8-8a3.5 3.5 0 015 5l-8 8a2 2 0 01-3-3l7-7"/>',
   remove_annotations: '<path d="M5 4h14v12l-4 4H5z"/><path d="M9.5 8.5l5 5M14.5 8.5l-5 5"/>',

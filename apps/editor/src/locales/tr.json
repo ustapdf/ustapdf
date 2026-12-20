@@ -252,7 +252,8 @@
     "auto_rotate": "Sayfaları otomatik döndür",
     "adjust_colors": "Gri ton / ters çevir / parlaklık / kontrast",
     "repair": "Bozuk PDF'i onar",
-    "split_scanned_photos": "Taranmış fotoğrafları ayır"
+    "split_scanned_photos": "Taranmış fotoğrafları ayır",
+    "link_toc": "İçindekileri bağla"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -359,7 +360,8 @@
     "timestamp_pdf": "Bir zaman damgası otoritesinden belge zaman damgası (RFC 3161, ETSI.RFC3161) ekleyin: belgenin o anda tam olarak bu hâliyle var olduğunu kanıtlar; sertifika gerekmez. TSA'ya yalnızca belgenin özeti gönderilir. Artımlı güncelleme olarak eklenir, bu nedenle mevcut imzalar geçerli kalır.",
     "undo": "Belgede yapılan son değişiklikleri geri alın.",
     "verify_signatures": "Her dijital imzayı ve belge zaman damgasını denetleyin: imzalayan ve sertifikası, imzalama zamanı, RFC 3161 zaman damgaları, imzalanan baytların bozulmamış olup olmadığı, belgenin imzadan sonra değiştirilip değiştirilmediği (sonraki imzalara, doğrulama verilerine ve zaman damgalarına izin verilir) ve uzun süreli doğrulama verilerinin (DSS) gömülü olup olmadığı. Sertifika zinciri güven listesine (sistemin güvenilir kök sertifikaları, ör. Kamu SM, artı trustedRoots) kadar kurulur; her sertifikanın imzalama anındaki geçerliliği ve belgeye gömülü OCSP/CRL verilerinden iptal durumu (ağ kullanılmadan) kontrol edilir ve nitelikli sertifika işaretleri (ETSI QC ifadeleri) raporlanır.",
-    "whiteout": "Alanları opak bir renkle örtün (görsel amaçlıdır: alttaki metin dosyada durmaya devam eder — gerçekten kaldırmak için karartma (redact) kullanın)."
+    "whiteout": "Alanları opak bir renkle örtün (görsel amaçlıdır: alttaki metin dosyada durmaya devam eder — gerçekten kaldırmak için karartma (redact) kullanın).",
+    "link_toc": "Basılı bir içindekiler sayfasını tıklanabilir yapın: \"Başlık ..... 12\" satırlarını bulur (ilk sayfalarda ya da verilen sayfalarda), her basılı sayfa numarasının hangi PDF sayfası olduğunu bulur (sayfa etiketlerinden, yoksa başlıkları bularak; Roma rakamları da) ve her satıra bir bağlantı ekler. Zaten bağlantısı olan satırlara dokunmaz. Planı görmek için dryRun kullanın; tahmin yanlışsa offset verin (PDF sayfası = basılı numara + offset)."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -480,7 +482,10 @@
     "pptx: picture resolution (default 150)": "pptx: resim çözünürlüğü (varsayılan 150)",
     "reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size": "reflow (varsayılan): satırın geri kalanı yeni metne göre kayar; shrink: yeni metni eski genişliğe sığdırır; overflow: boyutu korur",
     "searchable (default): invisible text layer, page unchanged · editable: words become real visible text": "searchable (varsayılan): görünmez metin katmanı, sayfa değişmez · editable: sözcükler gerçek, görünür metne dönüşür",
-    "true = grid every 50 pt, or a step in pt": "true = her 50 puntoda bir ızgara ya da punto cinsinden bir aralık"
+    "true = grid every 50 pt, or a step in pt": "true = her 50 puntoda bir ızgara ya da punto cinsinden bir aralık",
+    "Contents pages, e.g. \"3-8\". Default: found automatically": "İçindekiler sayfaları, ör. \"3-8\". Varsayılan: otomatik bulunur",
+    "PDF page = printed page number + offset. Default: found automatically": "PDF sayfası = basılı sayfa numarası + offset. Varsayılan: otomatik bulunur",
+    "Only report what would be linked": "Yalnızca nelerin bağlanacağını bildir, belgeyi değiştirme"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -674,6 +679,7 @@
     "yaw": "Yatay açı",
     "years": "Geçerlilik (yıl)",
     "zip": "ZIP dosyası",
-    "zoom": "Yakınlaştırma"
+    "zoom": "Yakınlaştırma",
+    "offset": "Sayfa farkı"
   }
 }

@@ -28,6 +28,7 @@ import * as autotag from './ops/autotag.js';
 import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
 import * as toc from './ops/toclinks.js';
+import * as formdetect from './ops/formdetect.js';
 import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
 import * as colors from './ops/colors.js';
@@ -929,6 +930,43 @@ export const tools: ToolDef[] = [
     description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field. ${COORDS}`,
     input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional() }),
     run: (a, ctx) => change(ctx, a.doc, `create ${a.type} field "${a.name}"`, (b) => forms.createField(b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'detect_form_fields', title: 'Find form fields', category: 'forms', needsEngine: true,
+    description: 'Make a flat (printed-style) form fillable, like Acrobat\'s "Prepare Form": finds the empty boxes and table cells, small squares (check boxes), dotted or underlined blanks and "Label:" gaps on the page, and adds a text field, check box or signature area on each, named after its label (the cell on its left, the column heading above, or the text beside it). Areas that already have a field are skipped. Use dryRun to see the plan; then rename or remove fields as needed with create_form_field / list_form_fields.',
+    input: z.object({
+      doc,
+      pages: pagesSel(),
+      dryRun: z.boolean().optional().describe('Only report what would be added'),
+      ocr: z.boolean().optional().describe('Read labels that are drawn, not text, with OCR. Default: when the page has too little text'),
+      lang: z.string().optional().describe('OCR language, default "tur+eng"'),
+    }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      const existing = await forms.listFields(d.bytes);
+      const taken = existing.flatMap((f) => f.widgets);
+      const count = await e.pageCount(d.bytes);
+      const pages = a.pages ? parsePages(a.pages, count).map((i) => i + 1) : Array.from({ length: count }, (_, i) => i + 1);
+      const found: formdetect.DetectedField[] = [];
+      for (const p of pages) found.push(...await formdetect.detectFields(e, d.bytes, p, { ocr: a.ocr, lang: a.lang }, taken.filter((w) => w.page === p)));
+      // names must not clash with fields already in the document (or each other across pages)
+      const used = new Set(existing.map((f) => f.name));
+      for (const f of found) {
+        let n = f.name, k = 2;
+        while (used.has(n)) n = `${f.name} ${k++}`;
+        used.add(n); f.name = n;
+      }
+      const list = found.map((f) => `  p${f.page} ${f.type} "${f.name}" @${f.x},${f.y} ${f.width}x${f.height}${f.label === 'none' ? ' (no label found)' : ''}`).join('\n');
+      const kinds = ['text', 'checkbox', 'signature'].map((t) => [t, found.filter((f) => f.type === t).length] as const).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', ');
+      if (a.dryRun || !found.length) {
+        return { text: found.length ? `Plan (nothing changed): ${found.length} field(s) (${kinds}):\n${list}` : 'No empty boxes, check boxes or blanks found.', data: { fields: found } };
+      }
+      const r = await change(ctx, a.doc, `add ${found.length} form field(s)`, (b) => forms.createFields(b, ctx.fonts, found), `${found.length} field(s) added (${kinds}).`);
+      r.text += `\n${list}`;
+      r.data = { ...(r.data as object), fields: found };
+      return r;
+    },
   }),
 
   /* -------------------------------------------------------------- document properties */

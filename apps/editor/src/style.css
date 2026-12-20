@@ -147,8 +147,11 @@ details.tool > summary::-webkit-details-marker { display: none; }
 details.tool[open] > summary { border-bottom: 1px solid var(--line); background: var(--accent-soft); border-radius: var(--radius) var(--radius) 0 0; }
 .tform { padding: 8px 9px; display: grid; gap: 7px; }
 .tform .desc { color: var(--muted); font-size: 12px; }
+.tform .hint { font-size: 12px; padding: 6px 8px; border-radius: 6px; background: var(--accent-soft, rgba(26, 115, 232, .1)); }
 .tform label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
 .tform label.check { display: flex; align-items: center; gap: 6px; }
+.tform label.bad { color: var(--danger); }
+.tform label.bad input, .tform label.bad select, .tform label.bad textarea { border-color: var(--danger); outline: 1px solid var(--danger); }
 .tform input:not([type=checkbox]), .tform select, .tform textarea { width: 100%; }
 .result { white-space: pre-wrap; font-size: 12px; background: var(--bg); border-radius: 6px; padding: 7px; max-height: 260px; overflow: auto; font-family: ui-monospace, Consolas, monospace; }
 .result.err { color: var(--danger); }
@@ -205,3 +208,10 @@ ul.tree li > a:hover { color: var(--accent); }
 
 #doc-attachments.flash { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; transition: outline-color .4s; }
 .langsel { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px 6px; max-width: 120px; }
+
+/* form field being drawn */
+.field-mark { position: absolute; border: 1.5px dashed var(--accent, #1a73e8); background: rgba(26, 115, 232, .08); pointer-events: none; z-index: 5; }
+.field-form { display: grid; gap: 8px; width: min(380px, 80vw); }
+.field-form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.field-form label.check { display: flex; align-items: center; gap: 6px; }
+.field-form input.bad { outline: 1px solid var(--danger); }

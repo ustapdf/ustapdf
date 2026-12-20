@@ -4,7 +4,7 @@ import { pdfjs, ws, ASSET_BASE } from './host';
 
 export type ToolName =
   | 'select' | 'hand' | 'text' | 'edittext' | 'highlight' | 'underline' | 'strike' | 'note' | 'pen' | 'rect' | 'ellipse' | 'arrow' | 'line'
-  | 'image' | 'signature' | 'whiteout' | 'redact' | 'link' | 'stamp' | 'model3d' | 'eraser';
+  | 'image' | 'signature' | 'whiteout' | 'redact' | 'link' | 'stamp' | 'model3d' | 'eraser' | 'field';
 
 export interface Selection { page: number; text: string; rects: Rect[] }
 

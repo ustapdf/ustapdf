@@ -133,7 +133,8 @@
     "tsaKeep": "(stored password is kept)",
     "tsaSaved": "Time-stamp server saved",
     "tsaCleared": "The default time-stamp server will be used",
-    "activity": "Log"
+    "activity": "Log",
+    "t_field": "Draw field"
   },
   "categories": {
     "document": "Document",

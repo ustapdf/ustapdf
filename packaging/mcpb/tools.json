@@ -228,6 +228,10 @@
     "description": "Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field."
   },
   {
+    "name": "detect_form_fields",
+    "description": "Make a flat (printed-style) form fillable, like Acrobat's \"Prepare Form\": finds the empty boxes and table cells, small squares (check boxes), dotted or under..."
+  },
+  {
     "name": "set_metadata",
     "description": "Set title, author, subject, keywords, creator, producer, language (e.g. \"tr-TR\")."
   },

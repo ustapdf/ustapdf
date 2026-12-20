@@ -130,6 +130,10 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   const required = new Set<string>(schema.required ?? []);
   const form = h('form', { class: 'tform' }) as HTMLFormElement;
   form.append(h('div', { class: 'desc' }, toolDescription(tl.name, tl.description)));
+  // people place fields with the mouse; coordinates are for the AI and workflows
+  if (tl.name === 'create_form_field') form.append(h('div', { class: 'hint' }, lang === 'tr'
+    ? 'İpucu: Alanı fareyle sayfaya çizmek için Form › Alan çiz; formun tüm boş kutularını bir kerede doldurulabilir yapmak için Form › Alanları bul.'
+    : 'Tip: to draw the field on the page with the mouse use Form › Draw field; to make every empty box of the form fillable at once use Form › Find fields.'));
   const getters: Record<string, () => unknown> = {};
   // files still being read: Apply waits for them
   const reading = new Set<Promise<void>>();
@@ -159,16 +163,16 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     if (p.enum) {
       const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;
-      form.append(h('label', { title: tip }, label, sel));
+      form.append(h('label', { title: tip, 'data-key': key }, label, sel));
     } else if (type === 'boolean') {
       const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
       getters[key] = () => (cb.checked ? true : undefined);
-      form.append(h('label', { class: 'check', title: tip }, cb, label));
+      form.append(h('label', { class: 'check', title: tip, 'data-key': key }, cb, label));
     } else if (type === 'number' || type === 'integer') {
       const inp = h('input', { type: 'number', step: type === 'integer' ? '1' : 'any', placeholder: desc ?? '' }) as HTMLInputElement;
       if (key === 'page') inp.value = String(app.page);
       getters[key] = () => (inp.value === '' ? undefined : Number(inp.value));
-      form.append(h('label', { title: tip }, label, inp));
+      form.append(h('label', { title: tip, 'data-key': key }, label, inp));
     } else if (type === 'string' && /path$/i.test(key) && !(key === 'path' && /^(save_pdf|extract_|export_|split_)/.test(tl.name))) {
       // input files come from the user's computer
       const fi = h('input', { type: 'file' }) as HTMLInputElement;
@@ -180,7 +184,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         name = f.name;
       })()));
       getters[key] = () => name || undefined;
-      form.append(h('label', { title: tip }, label, fi));
+      form.append(h('label', { title: tip, 'data-key': key }, label, fi));
     } else if (type === 'array' && p.items?.type === 'string' && /path/i.test(key)) {
       const fi = h('input', { type: 'file', multiple: true }) as HTMLInputElement;
       let names: string[] = [];
@@ -189,13 +193,13 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         for (const f of fi.files ?? []) { files.add(f.name, await fileBytes(f)); names.push(f.name); }
       })()));
       getters[key] = () => (names.length ? names : undefined);
-      form.append(h('label', { title: tip }, label, fi));
+      form.append(h('label', { title: tip, 'data-key': key }, label, fi));
     } else if (type === 'string') {
       const long = /text|content|markdown|description/i.test(key);
       const inp = (long ? h('textarea', { rows: 3, placeholder: desc ?? '' }) : h('input', { placeholder: desc ?? '' })) as HTMLInputElement;
       if (key === 'pages' && tl.category === 'pages') inp.value = pagesArg();
       getters[key] = () => (inp.value === '' ? undefined : inp.value);
-      form.append(h('label', { title: tip }, label, inp));
+      form.append(h('label', { title: tip, 'data-key': key }, label, inp));
     } else {
       // arrays, objects, unions: JSON (or plain text for string unions)
       const ta = h('textarea', { rows: 2, placeholder: `JSON${desc ? ` — ${desc}` : ''}` }) as HTMLTextAreaElement;
@@ -204,7 +208,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
         if (!v) return undefined;
         try { return JSON.parse(v); } catch { return v; }
       };
-      form.append(h('label', { title: tip }, label, ta));
+      form.append(h('label', { title: tip, 'data-key': key }, label, ta));
     }
   }
   const out = h('div', {});
@@ -217,6 +221,15 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     for (const [k, g] of Object.entries(getters)) {
       const v = g();
       if (v !== undefined) args[k] = v;
+    }
+    // check here, with the form's own labels, instead of sending the tool an incomplete call
+    for (const el of form.querySelectorAll('label.bad')) el.classList.remove('bad');
+    const problems = formProblems(tl, args, Object.keys(getters));
+    if (problems.length) {
+      for (const p of problems) form.querySelector(`label[data-key="${CSS.escape(p.key)}"]`)?.classList.add('bad');
+      (form.querySelector('label.bad input, label.bad select, label.bad textarea') as HTMLElement | null)?.focus();
+      showResult(out, { isError: true, text: `${lang === 'tr' ? 'Lütfen düzeltin:' : 'Please fix:'}\n${problems.map((p) => `• ${p.text}`).join('\n')}` } as ToolResult);
+      return;
     }
     btn.disabled = true;
     btn.textContent = t.running;
@@ -234,6 +247,38 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     }
   });
   return form;
+}
+
+/** What is wrong with a form's values, in the form's own words (labels, not parameter names). */
+function formProblems(tl: ToolDef, args: Record<string, unknown>, shown: string[]): { key: string; text: string }[] {
+  const tr = lang === 'tr';
+  const input = (tl as any).input;
+  if (!input?.safeParse) return [];
+  const r = input.safeParse({ doc: activeDoc()?.id, ...args });
+  if (r.success) return [];
+  const out: { key: string; text: string }[] = [];
+  const missing: string[] = [];
+  for (const i of r.error.issues as { path: (string | number)[]; code: string; message: string; expected?: string; values?: unknown[]; options?: unknown[] }[]) {
+    const key = String(i.path[0] ?? '');
+    if (!shown.includes(key) || out.some((o) => o.key === key) || missing.includes(key)) continue;
+    const name = paramLabel(key);
+    if (args[key] === undefined) { missing.push(key); continue; }
+    let text: string;
+    const opts = i.values ?? i.options;
+    if (opts?.length) text = tr ? `${name}: şunlardan biri olmalı: ${opts.join(', ')}` : `${name}: must be one of ${opts.join(', ')}`;
+    else if (i.code === 'invalid_type' && typeof args[key] === 'string' && /array|object|record/.test(i.expected ?? i.message)) text = tr ? `${name}: geçerli JSON yazın (ör. ["a","b"])` : `${name}: enter valid JSON (e.g. ["a","b"])`;
+    else if (i.code === 'invalid_type') text = tr ? `${name}: geçersiz değer (${typeName(i.expected ?? '', tr)} bekleniyor)` : `${name}: invalid value (${typeName(i.expected ?? '', tr)} expected)`;
+    else if (i.code === 'too_small') text = tr ? `${name}: değer çok küçük` : `${name}: too small`;
+    else if (i.code === 'too_big') text = tr ? `${name}: değer çok büyük` : `${name}: too large`;
+    else text = `${name}: ${i.message}`;
+    out.push({ key, text });
+  }
+  if (missing.length) out.unshift(...missing.map((key) => ({ key, text: tr ? `${paramLabel(key)} gerekli` : `${paramLabel(key)} is required` })));
+  return out;
+}
+function typeName(t: string, tr: boolean): string {
+  const m: Record<string, [string, string]> = { number: ['sayı', 'a number'], string: ['metin', 'text'], boolean: ['evet/hayır', 'yes/no'], array: ['liste', 'a list'], object: ['JSON nesnesi', 'a JSON object'], integer: ['tam sayı', 'a whole number'] };
+  return (m[t] ?? [t, t])[tr ? 0 : 1];
 }
 
 export function showResult(out: HTMLElement, r: ToolResult) {

@@ -154,6 +154,8 @@ export const ICONS: Record<string, string> = {
   repair: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
   split_scanned_photos: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="12" width="8" height="7" rx="1" transform="rotate(-8 17 15.5)"/><path d="M3 20h6M15 4h6"/>',
   n_up: '<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/>',
+  field: '<rect x="3" y="8" width="13" height="8" rx="1" stroke-dasharray="2.5 2"/><path d="M6 12h4M19 5v6M16 8h6"/>',
+  detect_form_fields: '<rect x="2" y="5" width="10" height="5" rx="1"/><rect x="2" y="13" width="10" height="5" rx="1"/><circle cx="17.5" cy="14.5" r="3"/><path d="M19.7 16.7L22 19"/>',
   create_form_field: '<rect x="2" y="7" width="12" height="10" rx="1"/><path d="M5 12h5M19 9v6M16 12h6"/>',
   list_form_fields: '<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9"/>',
   find_sensitive_data: '<circle cx="10" cy="10" r="6.5"/><path d="M15 15l5.5 5.5"/><circle cx="10" cy="8.3" r="1.7"/><path d="M7.2 13.2a2.8 2.8 0 015.6 0"/>',

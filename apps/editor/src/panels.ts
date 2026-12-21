@@ -1,6 +1,6 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
-import { app, activeDoc } from './app';
+import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { fileBytes, h, run } from './ui';
@@ -135,6 +135,8 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     ? 'İpucu: Alanı fareyle sayfaya çizmek için Form › Alan çiz; formun tüm boş kutularını bir kerede doldurulabilir yapmak için Form › Alanları bul.'
     : 'Tip: to draw the field on the page with the mouse use Form › Draw field; to make every empty box of the form fillable at once use Form › Find fields.'));
   const getters: Record<string, () => unknown> = {};
+  /** run after any change: default file names follow the chosen format */
+  const formRefresh: (() => void)[] = [];
   // files still being read: Apply waits for them
   const reading = new Set<Promise<void>>();
   const track = (p: Promise<void>) => { reading.add(p); void p.finally(() => reading.delete(p)); };
@@ -173,6 +175,32 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       if (key === 'page') inp.value = String(app.page);
       getters[key] = () => (inp.value === '' ? undefined : Number(inp.value));
       form.append(h('label', { title: tip, 'data-key': key }, label, inp));
+    } else if (type === 'string' && tl.output?.param === key) {
+      // the file the tool writes: named after the open document, with the right extension; Browse… on the desktop
+      const o = tl.output;
+      const inp = h('input', { placeholder: desc ?? '' }) as HTMLInputElement;
+      let typed = false;
+      inp.addEventListener('input', () => { typed = inp.value !== ''; });
+      const ext = () => (o.extFrom ? String(getters[o.extFrom]?.() ?? '') : o.ext ?? '');
+      const suggest = () => {
+        if (typed) return;
+        const base = (activeDoc()?.name ?? '').replace(/\.pdf$/i, '');
+        const e = ext();
+        const dir = /[\\/]/.test(inp.value) ? inp.value.replace(/[^\\/]*$/, '') : ''; // keep a folder picked with Browse…
+        inp.value = base && e ? `${dir}${base}.${e}` : dir;
+      };
+      formRefresh.push(suggest);
+      getters[key] = () => (inp.value === '' ? undefined : inp.value);
+      const browse = desktop?.pickSavePath && h('button', {
+        type: 'button',
+        onclick: async () => {
+          const e = ext();
+          const name = inp.value || `${(activeDoc()?.name ?? 'output').replace(/\.pdf$/i, '')}${e ? `.${e}` : ''}`;
+          const p = await desktop!.pickSavePath!({ name, ext: e || undefined, title: shown });
+          if (p) { inp.value = p; typed = true; }
+        },
+      }, lang === 'tr' ? 'Gözat…' : 'Browse…');
+      form.append(h('label', { title: tip, 'data-key': key }, label, h('div', { class: 'row' }, inp, browse || null)));
     } else if (type === 'string' && /path$/i.test(key) && !(key === 'path' && /^(save_pdf|extract_|export_|split_)/.test(tl.name))) {
       // input files come from the user's computer
       const fi = h('input', { type: 'file' }) as HTMLInputElement;
@@ -211,6 +239,17 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       form.append(h('label', { title: tip, 'data-key': key }, label, ta));
     }
   }
+  // show only what applies to the choices made (tool.when): e.g. slide options only for PowerPoint
+  const applies = (key: string) => Object.entries(tl.when?.[key] ?? {}).every(([other, values]) => values.includes(getters[other]?.()));
+  formRefresh.push(() => {
+    for (const key of Object.keys(tl.when ?? {})) {
+      const el = form.querySelector(`label[data-key="${CSS.escape(key)}"]`) as HTMLElement | null;
+      if (el) el.hidden = !applies(key);
+    }
+  });
+  const refresh = () => { for (const f of formRefresh) f(); };
+  form.addEventListener('change', refresh);
+  refresh();
   const out = h('div', {});
   const btn = h('button', { class: 'primary', type: 'submit' }, t.run);
   form.append(btn, out);
@@ -219,6 +258,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
     await Promise.all([...reading]);
     const args: Record<string, unknown> = {};
     for (const [k, g] of Object.entries(getters)) {
+      if (tl.when?.[k] && !applies(k)) continue; // hidden: does not apply to this choice
       const v = g();
       if (v !== undefined) args[k] = v;
     }

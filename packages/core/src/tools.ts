@@ -133,6 +133,13 @@ export interface ToolDef<S extends z.ZodObject<any> = z.ZodObject<any>> {
   needsFiles?: boolean;
   /** needs the pdf.js engine */
   needsEngine?: boolean;
+  /**
+   * For forms (editor): parameters that only matter for some values of another, e.g.
+   * `{ slides: { format: ['pptx'] } }` shows "slides" only when format is pptx.
+   */
+  when?: Record<string, Record<string, unknown[]>>;
+  /** For forms: a parameter that names an OUTPUT file (offered with a save dialog and a default name). */
+  output?: { param: string; ext?: string; extFrom?: string };
   run(args: z.infer<S>, ctx: ToolContext): Promise<ToolResult>;
 }
 
@@ -1023,7 +1030,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true,
+    name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true, output: { param: 'path' },
     description: 'Save an embedded file to disk.',
     input: z.object({ doc, name: z.string(), path: z.string().optional().describe('Default: the attachment name in the working folder') }),
     async run(a, ctx) {
@@ -1270,7 +1277,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true,
+    name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true, when: { multipage: { format: ['tiff'] } },
     description: 'Save pages as image files (thumbnails, slides, social posts, archiving): PNG, JPEG, WEBP or TIFF. TIFF writes ONE multi-page file unless multipage=false.',
     input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg', 'webp', 'tiff']).optional(), multipage: z.boolean().optional().describe('TIFF only: all pages in one file (default true)'), outputDir: z.string().optional().describe('Default: working folder') }),
     async run(a, ctx) {
@@ -1305,7 +1312,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true,
+    name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true, output: { param: 'path', ext: 'txt' },
     description: 'Write the document text to a .txt or .md file.',
     input: z.object({ doc, path: z.string().optional(), pages: pagesSel() }),
     async run(a, ctx) {
@@ -1377,7 +1384,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true,
+    name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true, output: { param: 'path' },
     description: 'Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for UstaPDF models, the U3D/PRC stream for PDF 3D made elsewhere. stream=true saves the U3D/PRC stream Acrobat reads.',
     input: z.object({ doc, page: pageNum, index: z.number().int().optional().describe('From list_3d_models; default: first model on the page'), path: z.string().optional(), stream: z.boolean().optional().describe('Save the PDF 3D (U3D/PRC) stream instead of the original file') }),
     async run(a, ctx) {
@@ -1389,7 +1396,7 @@ export const tools: ToolDef[] = [
 
   /* -------------------------------------------------------------- structure & export */
   tool({
-    name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true,
+    name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true, output: { param: 'path', ext: 'xlsx' },
     description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.',
     input: z.object({ doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
     annotations: { readOnly: true },
@@ -1411,7 +1418,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true,
+    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
     description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
     input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {

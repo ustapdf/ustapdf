@@ -291,6 +291,21 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keyup', (e) => { if (e.key === ' ') document.body.classList.remove('space-pan'); });
 window.addEventListener('blur', () => document.body.classList.remove('space-pan'));
 
+/* ------------------------------------------------------------------ files tools write (desktop) */
+// A path chosen with Browse… is written as is; any other name opens the save dialog with that name.
+if (desktop?.pickSavePath && desktop.writePath) {
+  files.onWrite = async (p, bytes) => {
+    if (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)) {
+      try { return await desktop!.writePath!(p, bytes); } catch { /* not chosen in a dialog: ask */ }
+    }
+    const name = files.basename(p);
+    const ext = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1];
+    const chosen = await desktop!.pickSavePath!({ name, ext });
+    if (!chosen) throw new Error(lang === 'tr' ? 'Kaydetme iptal edildi' : 'Saving was cancelled');
+    return desktop!.writePath!(chosen, bytes);
+  };
+}
+
 /* ------------------------------------------------------------------ drag & drop files */
 
 document.addEventListener('dragover', (e) => {

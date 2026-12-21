@@ -149,6 +149,28 @@ ipcMain.handle('ustapdf:pick-folder', async (_e, title) => {
   allowedFolders.add(f);
   return f;
 });
+// Output files the user named in a save dialog (tool forms: "Browse…"): only these paths may be written.
+const allowedFiles = new Set();
+ipcMain.handle('ustapdf:pick-save-path', async (_e, o = {}) => {
+  const ext = typeof o.ext === 'string' && /^[a-z0-9]{1,8}$/i.test(o.ext) ? o.ext.toLowerCase() : '';
+  const r = await dialog.showSaveDialog(win, {
+    title: typeof o.title === 'string' ? o.title : undefined,
+    defaultPath: typeof o.name === 'string' ? o.name : undefined,
+    filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }, { name: '*', extensions: ['*'] }] : [],
+  });
+  if (r.canceled || !r.filePath) return null;
+  const f = path.resolve(r.filePath);
+  allowedFiles.add(f);
+  return f;
+});
+ipcMain.handle('ustapdf:write-path', async (_e, file, data) => {
+  const target = path.resolve(String(file));
+  if (!allowedFiles.has(target)) throw new Error('This file was not chosen in a save dialog in this session');
+  const tmp = `${target}.ustapdf-tmp`;
+  await fs.writeFile(tmp, Buffer.from(data));
+  await fs.rename(tmp, target);
+  return target;
+});
 /** Write one file into a picked folder; an existing name gets " (2)", " (3)"… unless overwrite. */
 ipcMain.handle('ustapdf:write-in-folder', async (_e, folder, name, data, overwrite) => {
   if (!allowed(folder)) throw new Error('This folder was not chosen in this session');

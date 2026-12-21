@@ -57,6 +57,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - **Bozuk PDF onarma:** bozuk çapraz başvuru tablosu, yarım inmiş dosya, kayıp katalog ya da sayfa ağacı; neyin kurtarıldığı ve neyin kaybolduğu raporlanır
   - Belgenin içeriğinden dosya adı önerme (örn. `2026-12-19 Kira Sözleşmesi.pdf`)
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
+  - **Bozuk metni düzeltme:** sayfada doğru görünen ama kopyalanınca anlamsız çıkan metin (karakter tablosu olmayan yazı tipleri; IBM EBCDIC banka ekstreleri gibi). Her kodun hangi harf olduğu OCR ile sayfadan öğrenilir ve yazı tipine eklenir; sayfanın görünümü değişmez. Böyle bir belge açılınca editör düzeltmeyi önerir. Harflerin arasına yanlışlıkla giren boşluklar da kopyalanmaz.
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
   - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
   - **PDF/X (baskı):** X-4 renkleri ve saydamlığı olduğu gibi bırakır; eksik yazı tiplerini gömer, kırpma ve taşma payı kutularını, baskı koşulunu (matbaanın ICC profili, örn. FOGRA39) ve sürüm bilgisini ekler. X-1a için içerik zaten CMYK ve saydamlıksız olmalıdır: UstaPDF bunu denetler ama renk dönüştürmez. Ücretsiz bir PDF/X doğrulayıcı olmadığından baskıdan önce ön kontrol (preflight) yapılmalıdır.

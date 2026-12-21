@@ -54,7 +54,7 @@ const CATS: Record<Cat, Item[]> = {
     ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
   convert: [
-    { tool: 'ocr' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
+    { tool: 'ocr' }, { tool: 'fix_text_encoding' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
     { tool: 'extract_tables' }, { tool: 'compress_as_images' }, { tool: 'adjust_colors' }, { tool: 'optimize' }, { tool: 'repair' }, { tool: 'split_scanned_photos' }, { tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' },
     { tool: 'check_accessibility' }, { tool: 'auto_tag' },
   ],
@@ -67,6 +67,7 @@ const CAT_TITLES: Record<Cat, string> = {
 
 /** Short toolbar labels; the dialog title keeps the full tool name. */
 const SHORT: Record<string, [string, string]> = {
+  fix_text_encoding: ['Metni düzelt', 'Fix text'],
   replace_text: ['Metni değiştir', 'Replace text'], add_watermark: ['Filigran', 'Watermark'], add_header_footer: ['Üst/alt bilgi', 'Header/footer'],
   add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'], link_toc: ['İçindekileri bağla', 'Link contents'],
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],

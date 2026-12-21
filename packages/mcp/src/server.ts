@@ -16,6 +16,7 @@ Recipes (which tools, in which order):
 - Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat, printed-style form)? detect_form_fields (dryRun first) makes its empty boxes, check boxes and blanks fillable fields named after their labels; or add_text at positions found with get_text_layout / render_page grid=true.
 - Change existing text: search_text (exact spelling) → replace_text (keeps font, size and colour) → render_page. Scanned page: ocr mode=editable first.
 - Scanned document: ocr (lang tur+eng) → search_text to verify → save_pdf.
+- Text that looks right but copies, searches or extracts as garbage (open_pdf warns; mainframe statements): fix_text_encoding → get_text to check → save_pdf.
 - Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.
 - Sign: all edits first → sign_pdf (timestamp=true, ltv=true for long-term) → verify_signatures → save_pdf. Never edit after signing.
 - Archive: convert_to_pdfa → check_pdfa. Merge / split / reorder: merge_documents, split_document, move_pages / reorder_pages.

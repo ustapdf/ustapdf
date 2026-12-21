@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   readWorkflows: () => ipcRenderer.invoke('ustapdf:workflows-read'),
   writeWorkflows: (text) => ipcRenderer.invoke('ustapdf:workflows-write', text),
   pickFolder: (title) => ipcRenderer.invoke('ustapdf:pick-folder', title),
+  pickSavePath: (o) => ipcRenderer.invoke('ustapdf:pick-save-path', o),
+  writePath: (file, data) => ipcRenderer.invoke('ustapdf:write-path', file, data),
   writeInFolder: (folder, name, data, overwrite) => ipcRenderer.invoke('ustapdf:write-in-folder', folder, name, data, overwrite),
   showFolder: (folder) => ipcRenderer.invoke('ustapdf:show-folder', folder),
   watchReady: () => ipcRenderer.invoke('ustapdf:watch-ready'),

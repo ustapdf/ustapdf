@@ -167,6 +167,7 @@ export const ICONS: Record<string, string> = {
   verify_signatures: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   timestamp_pdf: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   add_ltv: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M12 8v4l2.5 1.5"/>',
+  fix_text_encoding: '<path d="M4 7V5h10v2M9 5v12M7 17h4"/><path d="M14 14l2 2 4-5"/>',
   ocr: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 10h8M8 14h6"/>',
   export_document: '<path d="M14 3H6v18h12v-5M14 3l4 4v2"/><path d="M11 12.5h10M18 9.5l3 3-3 3"/>',
   convert_to_pdf: '<path d="M10 3h5l4 4v14H6v-5M6 9V3h4"/><path d="M2 12.5h10M9 9.5l3 3-3 3"/>',

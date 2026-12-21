@@ -4,7 +4,7 @@ import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
+import { ask, fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
@@ -185,6 +185,13 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
   if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  // text that copies as garbage (fonts without a character map): offer the OCR fix, it takes a while
+  if ((r.data as { brokenText?: boolean } | undefined)?.brokenText) {
+    void modal(t.brokenTextTitle, h('p', {}, t.brokenText), [
+      { label: t.notNow },
+      { label: t.fixText, primary: true, onClick: () => { void run('fix_text_encoding', {}); } },
+    ]);
+  }
 }
 
 async function openDialog() {

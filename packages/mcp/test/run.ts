@@ -7,6 +7,7 @@ import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
 import { acrobatForm, flatForm } from './formfx.js';
+import { ebcdicDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -841,6 +842,17 @@ async function main() {
   const fdv = Object.fromEntries(((await call('list_form_fields')).data as any).fields.map((f: any) => [f.name, f]));
   check(fdv['Ad Soyad'].value === 'Ayşe Yılmaz' && fdv.Onayliyorum.value === true && fdv['Adet 1'].value === '3', 'detected fields can be filled by name');
   check(/No empty boxes/.test((await call('detect_form_fields', { dryRun: true, ocr: false })).text), 'boxes that already have a field are skipped');
+  await call('close_document', {});
+
+  // text stored in IBM EBCDIC codes (mainframe statements): copies as garbage until fixed
+  await fs.writeFile(path.join(out, 'ebcdic.pdf'), await ebcdicDoc());
+  const eo = await call('open_pdf', { path: 'ebcdic.pdf' });
+  check((eo.data as any).brokenText === true && /fix_text_encoding/.test(eo.text), 'open_pdf notices text that copies as garbage');
+  check(!/TALIMAT/.test((await call('get_text', {})).text), 'before the fix the text is garbage');
+  const ef = await call('fix_text_encoding', { ocr: false });
+  const et = (await call('get_text', {})).text;
+  check((ef.data as any).fixed === true && /TALIMAT BOSLUK 5990/.test(et) && /HESAP OZETI DETAYLARI/.test(et), 'fix_text_encoding gives the fonts a character map: real text, no spaces from the blank spacer glyphs');
+  check(/Nothing to fix/.test((await call('fix_text_encoding', { ocr: false })).text), 'a fixed document is left alone');
   await call('close_document', {});
 
   await roadmapTests(call, check, ctx, out);

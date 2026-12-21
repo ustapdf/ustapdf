@@ -1,6 +1,6 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
-import { annotations, content, formdetect, forms, model3d as m3d, toBase64 } from '@ustapdf/core';
+import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf } from './app';
@@ -198,7 +198,9 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   const tl = h('div', { class: 'textLayer' });
   v.el.insertBefore(tl, v.el.querySelector('.overlay'));
   try {
-    const layer = new pdfjs.TextLayer({ textContentSource: v.proxy.streamTextContent(), container: tl, viewport: vp });
+    const tc = await v.proxy.getTextContent();
+    tc.items = dropFakeSpaces(tc.items as any[]); // no spaces inside words when copied
+    const layer = new pdfjs.TextLayer({ textContentSource: tc, container: tl, viewport: vp });
     await layer.render();
     v.textLayer = layer;
   } catch { /* text layer is optional */ }

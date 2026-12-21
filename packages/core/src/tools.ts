@@ -33,6 +33,7 @@ import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
 import * as colors from './ops/colors.js';
 import * as repairOps from './ops/repair.js';
+import * as textenc from './ops/textenc.js';
 
 /* ================================================================== types */
 
@@ -258,10 +259,16 @@ export const tools: ToolDef[] = [
       }
       const info = probe.info;
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
+      // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
+      const brokenText = !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
+      if (brokenText) {
+        r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
+        r.data = { ...(r.data as object), brokenText: true };
+      }
       if (damage) {
         r.text += `\n⚠ ${damage.warning}\nNext: ${damage.next}`;
         r.warnings = [damage.warning];
@@ -1184,6 +1191,20 @@ export const tools: ToolDef[] = [
       }
       const nd = await ctx.ws.add(await out.save(), a.name ?? `${baseName(d.name)} fotograflar.pdf`, { origin: ctx.origin });
       return { text: `Created ${describeDoc(ctx, nd)} — ${photos.length} photo(s):\n${list}`, data: { ...ctx.ws.summary(nd), photos: meta } };
+    },
+  }),
+  tool({
+    name: 'fix_text_encoding', title: 'Fix garbled text', category: 'convert', needsEngine: true,
+    description: 'Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". The tool reads the pages with OCR, learns which character every code of those fonts is, and adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.',
+    input: z.object({ doc, lang: z.string().optional(), pages: z.number().int().min(1).max(20).optional().describe('How many pages to read with OCR to learn the characters (default 3)'), ocr: z.boolean().optional().describe('false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes'), force: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const fix = await textenc.fixTextEncoding(ctx.engine!, d.bytes, { lang: a.lang, maxPages: a.pages ?? 3, force: a.force, ocr: a.ocr });
+      if (!fix) return { text: 'Nothing to fix: the text of this document already reads correctly (or no font lacks a character map). Use force to check every such font anyway.', data: { fixed: false } };
+      const r = await change(ctx, a.doc, 'Fix garbled text', async () => fix.bytes, `${fix.fonts} font(s): ${fix.learned} character(s) read with OCR${fix.guessed ? `, ${fix.guessed} from the ${fix.layout} table` : ''}${fix.unknown ? `, ${fix.unknown} code(s) not seen on the pages read` : ''}`);
+      r.text += '\nCheck with get_text or search_text.';
+      r.data = { ...(r.data as object), fixed: true, fonts: fix.fonts, learned: fix.learned, guessed: fix.guessed, unknown: fix.unknown, layout: fix.layout, pagesRead: fix.pagesRead };
+      return r;
     },
   }),
   tool({

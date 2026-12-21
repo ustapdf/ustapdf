@@ -288,6 +288,10 @@
     "description": "Several photos scanned together on one page (on the plain scanner background): find each one, cut it out and straighten it (tilts up to 20°). output \"pdf\" (d..."
   },
   {
+    "name": "fix_text_encoding",
+    "description": "Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right."
+  },
+  {
     "name": "repair",
     "description": "Rescue a damaged PDF that will not open or shows errors: broken cross-reference table, truncated (half-downloaded) file, missing trailer, lost catalog or pag..."
   },

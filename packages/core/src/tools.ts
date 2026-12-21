@@ -206,6 +206,12 @@ async function pdfSource(ctx: ToolContext, ref: string): Promise<{ bytes: Uint8A
   }
 }
 
+
+/** A file name the user typed without an extension gets the one its format needs ("Report" → "Report.docx"). */
+function withExtension(path: string, ext: string): string {
+  return /\.[a-z0-9]{1,8}$/i.test(path.replace(/^.*[\\/]/, '')) ? path : `${path}.${ext}`;
+}
+
 function baseName(name: string) {
   return name.replace(/\.pdf$/i, '');
 }
@@ -1320,7 +1326,7 @@ export const tools: ToolDef[] = [
       const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
       const md = (a.path ?? '').endsWith('.md');
       const body = res.map((p) => (md ? `## Page ${p.page}\n\n${p.text}` : p.text)).join(md ? '\n\n' : '\n\f\n');
-      const p = await needFiles(ctx).write(a.path ?? `${baseName(d.name)}.txt`, new TextEncoder().encode(body));
+      const p = await needFiles(ctx).write(a.path ? withExtension(a.path, 'txt') : `${baseName(d.name)}.txt`, new TextEncoder().encode(body));
       return { text: `Wrote ${body.length} characters → ${p}`, data: { path: p } };
     },
   }),
@@ -1424,6 +1430,7 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
+      if (a.path) a.path = withExtension(a.path, a.format);
       if (a.format === 'pptx') {
         const info = await document.getInfo(d.bytes);
         const r = await pptx.pdfToPptx(ctx.engine, d.bytes, { pages: a.pages, mode: a.slides, dpi: a.dpi, title: info.metadata.title ?? base });

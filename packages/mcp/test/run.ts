@@ -277,6 +277,8 @@ async function main() {
   await call('export_document', { format: 'docx', path: 'fiyat.docx' });
   await call('export_document', { format: 'xlsx', path: 'fiyat.xlsx' });
   await call('export_document', { format: 'html', path: 'fiyat.html' });
+  const noExt = await call('export_document', { format: 'docx', path: 'uzantisiz' });
+  check(/uzantisiz\.docx$/.test((noExt.data as any)?.path ?? ''), 'a path typed without an extension gets the format\'s (uzantisiz → uzantisiz.docx)');
   // round trip: the generated Word / Excel files convert back to PDF
   const back = await call('convert_to_pdf', { path: 'fiyat.docx', engine: 'builtin' });
   check(!back.isError, 'docx → PDF (built-in)');

@@ -159,7 +159,9 @@ ipcMain.handle('ustapdf:pick-save-path', async (_e, o = {}) => {
     filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }, { name: '*', extensions: ['*'] }] : [],
   });
   if (r.canceled || !r.filePath) return null;
-  const f = path.resolve(r.filePath);
+  let f = path.resolve(r.filePath);
+  // a name typed without an extension gets the one asked for (Windows does not always add it)
+  if (ext && !path.extname(f)) f += `.${ext}`;
   allowedFiles.add(f);
   return f;
 });

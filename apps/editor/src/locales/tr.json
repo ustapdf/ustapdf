@@ -499,7 +499,7 @@
     "Read labels that are drawn, not text, with OCR. Default: when the page has too little text": "Metin değil çizim olan etiketleri OCR ile oku. Varsayılan: sayfada yeterli metin yoksa",
     "false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes": "false: OCR yok, yalnızca bilinen kod tabloları (EBCDIC); hızlı ama programa özel kodları öğrenemez",
     "OCR language, default \"tur+eng\"": "OCR dili, varsayılan \"tur+eng\"",
-    "How many pages to read with OCR to learn the characters (default 3)": "Harfleri öğrenmek için OCR ile okunacak sayfa sayısı (varsayılan 3)"
+    "Pages read with OCR first (default 3); up to as many more are read where unknown characters remain": "Önce OCR ile okunacak sayfa sayısı (varsayılan 3); bilinmeyen harf kalırsa en fazla bir o kadar sayfa daha okunur"
   },
   "paramNames": {
     "a": "Birinci belge",

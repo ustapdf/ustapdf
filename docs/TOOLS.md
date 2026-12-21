@@ -347,7 +347,7 @@ Make text that copies, searches or extracts as garbage read correctly, when the 
 |---|---|---|---|
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `lang` | string |  |  |
-| `pages` | integer |  | How many pages to read with OCR to learn the characters (default 3) |
+| `pages` | integer |  | Pages read with OCR first (default 3); up to as many more are read where unknown characters remain |
 | `ocr` | boolean |  | false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes |
 | `force` | boolean |  |  |
 

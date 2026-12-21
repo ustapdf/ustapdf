@@ -146,51 +146,110 @@ function toUnicodeCMap(map: Map<number, string>): string {
 
 const PUA = 0xe000, OCR_DPI = 200;
 
-/** One OCR word and the marked glyphs inside it (left to right). */
-interface Observation { ids: number[]; text: string[]; confidence: number }
-
-/** The winning character of some votes: a clear majority (case variants count together, OCR mixes case). */
-function winner(v: Map<string, number> | undefined): string | undefined {
-  if (!v?.size) return undefined;
-  const sorted = [...v].sort((a, b) => b[1] - a[1]);
-  const sum = sorted.reduce((s, [, n]) => s + n, 0);
-  const same = sorted.filter(([t]) => t.toLocaleLowerCase('tr') === sorted[0][0].toLocaleLowerCase('tr')).reduce((s, [, n]) => s + n, 0);
-  return same >= sum * 0.6 ? sorted[0][0] : undefined;
-}
-
-/**
- * Line an OCR word up with glyphs some of which are already known (edit distance; an unknown glyph
- * matches any one character). Returns the character each unknown glyph lined up with.
+/*
+ * The learning engine. The question is one decipherment problem: which character is each glyph
+ * drawing? The evidence is what OCR reads on the page, place by place. The engine:
+ *   1. groups glyphs by their drawing (FontInfo.shapes), so every font that draws a letter the same
+ *      way shares what is learned about it;
+ *   2. lines up every OCR reading (each word, and each whole line) with the glyphs that sit there,
+ *      by edit distance, using what it already knows; a glyph it does not know yet may stand for
+ *      any one character;
+ *   3. lets every alignment vote, takes the clear winner per drawing, and repeats from 2 until
+ *      nothing changes. A drawing that OCR passes over nearly every time is the space.
+ * There are no special cases: the first round learns from readings whose length matches (the only
+ * alignment open while nothing is known), later rounds from everything that lines up closely.
  */
-function align(ids: number[], text: string[], known: (id: number) => string | undefined): Map<number, string> {
+
+/** A marked glyph on a page: font index * 256 + code, and its centre (PDF points, origin top-left). */
+interface Glyph { id: number; x: number; y: number }
+/** What OCR read in one place (a word or a whole line), the glyphs there left to right, how sure OCR was. */
+interface Observation { ids: number[]; text: string[]; weight: number }
+
+const fold = (s: string) => s.toLocaleLowerCase('tr');
+/** A letter without its marks: g for ğ, I for İ, a for á (ı stays ı: it is a letter of its own). */
+const bare = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const marked = (t: string) => t.normalize('NFD').length > t.length;
+
+/**
+ * The clear winner of some votes, or undefined. Votes count together for case variants (OCR mixes
+ * case) and for a letter with and without its marks: OCR drops a dot or a breve far more often than
+ * it invents one, so the marked letter wins when it has a fair share (a quarter) of the votes.
+ */
+function winner(v: Map<string, number>): string | undefined {
+  const sorted = [...v].sort((a, b) => b[1] - a[1]);
+  if (!sorted.length) return undefined;
+  const sum = sorted.reduce((s, [, n]) => s + n, 0);
+  const family = sorted.filter(([t]) => bare(t) === bare(sorted[0][0]));
+  const share = family.reduce((s, [, n]) => s + n, 0);
+  if (share < sum * 0.6) return undefined;
+  const best = family.find(([t]) => marked(t) && v.get(t)! >= share * 0.25);
+  return (best ?? sorted[0])[0];
+}
+
+/** Cost of an unknown glyph standing for a character: below one edit, above a sure match. */
+const GUESS = 0.4;
+
+/**
+ * Line a reading up with its glyphs. Returns, per glyph, the character it lines up with, or null when
+ * OCR read nothing there; undefined when the alignment is not to be trusted (too many edits, or too
+ * little known to place the glyphs of a reading whose length differs).
+ */
+function align(ids: number[], text: string[], known: (id: number) => string | undefined): (string | null)[] | undefined {
   const n = ids.length, m = text.length;
-  const cost = (i: number, j: number) => { const k = known(ids[i]); return k === undefined ? 0 : k.toLocaleLowerCase('tr') === text[j].toLocaleLowerCase('tr') ? 0 : 1; };
-  const d = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
-  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) d[i][j] = Math.min(d[i - 1][j - 1] + cost(i - 1, j - 1), d[i - 1][j] + 1, d[i][j - 1] + 1);
-  const out = new Map<number, string>();
-  // trust only close alignments: at most one edit per four glyphs
-  if (d[n][m] > Math.max(1, Math.floor(n / 4))) return out;
-  for (let i = n, j = m; i > 0 && j > 0;) {
-    if (d[i][j] === d[i - 1][j - 1] + cost(i - 1, j - 1)) { if (known(ids[i - 1]) === undefined) out.set(ids[i - 1], text[j - 1]); i--; j--; }
-    else if (d[i][j] === d[i - 1][j] + 1) i--;
-    else j--;
+  const k = ids.map(known);
+  const knownCount = k.filter((x) => x !== undefined).length;
+  if (n !== m && knownCount < n - knownCount) return undefined;
+  const sub = (i: number, j: number) => (k[i] === undefined ? GUESS : fold(k[i]!) === fold(text[j]) ? 0 : 1);
+  const d: number[][] = Array.from({ length: n + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) d[i][j] = Math.min(d[i - 1][j - 1] + sub(i - 1, j - 1), d[i - 1][j] + 1, d[i][j - 1] + 1);
+  const out: (string | null)[] = new Array(n).fill(null);
+  let edits = 0;
+  for (let i = n, j = m; i > 0 || j > 0;) {
+    if (i > 0 && j > 0 && Math.abs(d[i][j] - (d[i - 1][j - 1] + sub(i - 1, j - 1))) < 1e-9) {
+      if (sub(i - 1, j - 1) === 1) edits++;
+      out[i - 1] = text[j - 1]; i--; j--;
+    } else if (i > 0 && Math.abs(d[i][j] - (d[i - 1][j] + 1)) < 1e-9) { out[i - 1] = null; edits++; i--; }
+    else { edits++; j--; }
   }
-  return out;
+  // the glyphs nobody knows are free to take any character; what must agree is the rest
+  return edits - Math.abs(n - m) <= Math.max(1, Math.floor(n / 5)) && Math.abs(n - m) <= Math.max(2, Math.ceil(n * 0.15)) ? out : undefined;
+}
+
+/** Steps 2 and 3 above: what each drawing (pool key) stands for. */
+function solve(observations: Observation[], keyOf: (id: number) => string): Map<string, string> {
+  let map = new Map<string, string>();
+  for (let round = 0; round < 10; round++) {
+    const votes = new Map<string, Map<string, number>>(), placed = new Map<string, number>(), skipped = new Map<string, number>();
+    for (const o of observations) {
+      const a = align(o.ids, o.text, (id) => map.get(keyOf(id)));
+      if (!a) continue;
+      a.forEach((ch, i) => {
+        const key = keyOf(o.ids[i]);
+        placed.set(key, (placed.get(key) ?? 0) + 1);
+        if (ch === null) { skipped.set(key, (skipped.get(key) ?? 0) + 1); return; }
+        const v = votes.get(key) ?? new Map<string, number>();
+        v.set(ch, (v.get(ch) ?? 0) + o.weight);
+        votes.set(key, v);
+      });
+    }
+    const next = new Map<string, string>();
+    for (const [key, v] of votes) { const w = winner(v); if (w) next.set(key, w); }
+    // a drawing OCR reads as nothing nearly every time it is placed: the gap between words
+    for (const [key, n] of placed) if (n >= 5 && (skipped.get(key) ?? 0) >= n * 0.8) next.set(key, ' ');
+    const same = next.size === map.size && [...next].every(([key, ch]) => map.get(key) === ch);
+    map = next;
+    if (same) break;
+  }
+  return map;
 }
 
 /**
- * Learn what each code is: mark every code with its own private character, OCR the pages, and pair
- * each OCR word with the marked glyphs inside it. Votes are pooled per glyph drawing (see FontInfo),
- * so a letter learned in one font counts for the same letter in every other font. A second pass lines
- * up the words whose glyph count did not match with what the first pass learned.
- * Returns the character learned per font and code.
+ * Learn what each code is: mark every code with its own private character, OCR pages, and solve.
+ * Reads the first maxPages pages with text; then, while some drawing is still unknown, the page that
+ * shows the most unknown glyphs, up to maxPages more. Returns the character learned per font and code.
  */
 async function learn(engine: Engine, doc: PDFDocument, fonts: FontInfo[], lang: string, maxPages: number): Promise<{ learned: Map<number, string>; pages: number }> {
-  /** pool key of a marked code: its drawing when known, else the code itself */
   const keyOf = (id: number) => fonts[Math.floor(id / 256)].shapes.get(id % 256) ?? `#${id}`;
-  const observations: Observation[] = [], lineObs: Observation[] = [];
-  /** per code: how often it occurs on the pages read, and how often inside an OCR word */
-  const seen = new Map<number, number>(), inWord = new Map<number, number>();
   fonts.forEach((f, fi) => {
     const map = new Map<number, string>();
     for (const c of f.codes) map.set(c, String.fromCharCode(PUA + fi * 256 + c));
@@ -198,99 +257,94 @@ async function learn(engine: Engine, doc: PDFDocument, fonts: FontInfo[], lang: 
   });
   const marked = await doc.save({ useObjectStreams: false });
   const isMark = (ch: string) => { const c = ch.charCodeAt(0); return c >= PUA && c < PUA + fonts.length * 256; };
+
+  // every marked glyph on every page, placed in proportion to the font's own glyph widths (cheap: no OCR)
   const total = await engine.pageCount(marked);
-  let read = 0;
-  for (let p = 1; p <= total && read < maxPages; p++) {
-    const glyphs: { id: number; x: number; y: number }[] = [];
+  const glyphsOf = new Map<number, Glyph[]>();
+  for (let p = 1; p <= total; p++) {
+    const glyphs: Glyph[] = [];
     for (const it of (await engine.pageText(marked, p)).items) {
       const chars = [...it.str];
-      // where each glyph sits in the run: in proportion to the font's own glyph widths
       const w = chars.map((ch) => {
         if (!isMark(ch)) return 0;
-        const id = ch.charCodeAt(0) - PUA, f = fonts[Math.floor(id / 256)];
-        return f.widths.get(id % 256) ?? 0;
+        const id = ch.charCodeAt(0) - PUA;
+        return fonts[Math.floor(id / 256)].widths.get(id % 256) ?? 0;
       });
       const known = w.filter((x) => x > 0), avg = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1;
       const ws = w.map((x) => x || avg), sum = ws.reduce((a, b) => a + b, 0);
+      // just above the baseline: inside the OCR box of the word whatever the font's (sometimes odd) size
+      const base = ((it as { baseline?: number }).baseline ?? it.y + it.height) - 1;
       let before = 0;
       chars.forEach((ch, i) => {
         const at = it.x + (it.width * (before + ws[i] / 2)) / sum;
         before += ws[i];
         if (!isMark(ch)) return;
         const id = ch.charCodeAt(0) - PUA;
-        if (fonts[Math.floor(id / 256)].spacers.has(id % 256)) return; // no ink, not a letter of the word
-        glyphs.push({ id, x: at, y: it.y + it.height / 2 });
+        if (fonts[Math.floor(id / 256)].spacers.has(id % 256)) return; // draws nothing: no part of any reading
+        glyphs.push({ id, x: at, y: base });
       });
     }
-    if (!glyphs.length) continue;
-    read++;
+    if (glyphs.length) glyphsOf.set(p, glyphs);
+  }
+
+  const observations: Observation[] = [];
+  const read = new Set<number>();
+  const readPage = async (p: number) => {
+    read.add(p);
+    const glyphs = glyphsOf.get(p)!;
     const img = await engine.renderPage(marked, p, { dpi: OCR_DPI, format: 'png' } as any);
-    const words = await engine.ocr!(img.data, lang).catch(() => []);
-    const k = 72 / OCR_DPI;
-    const hit = new Set<object>();
+    const words = (await engine.ocr!(img.data, lang).catch(() => [])).filter((w) => w.confidence >= 25 && w.text.trim());
+    const s = 72 / OCR_DPI;
+    const inBox = (x0: number, x1: number, y0: number, y1: number) => glyphs.filter((g) => g.x >= x0 && g.x <= x1 && g.y >= y0 && g.y <= y1).sort((a, b) => a.x - b.x).map((g) => g.id);
+    // words
     for (const w of words) {
-      const text = [...w.text.replace(/\s+/g, '')];
-      if (!text.length || w.confidence < 25) continue;
-      const x0 = w.bbox.x0 * k, x1 = w.bbox.x1 * k, y0 = w.bbox.y0 * k, y1 = w.bbox.y1 * k;
-      const inside = glyphs.filter((g) => g.x >= x0 && g.x <= x1 && g.y >= y0 && g.y <= y1).sort((a, b) => a.x - b.x);
-      for (const g of inside) hit.add(g);
-      if (inside.length) observations.push({ ids: inside.map((g) => g.id), text, confidence: w.confidence });
+      const ids = inBox(w.bbox.x0 * s, w.bbox.x1 * s, w.bbox.y0 * s, w.bbox.y1 * s);
+      if (ids.length) observations.push({ ids, text: [...w.text.replace(/\s+/g, '')], weight: w.confidence / 100 });
     }
-    // whole lines too: OCR words of one line in order, and every glyph on that line in order. Word
-    // boxes and estimated glyph positions can disagree by a letter at a word's edge; a line does not.
-    const usable = words.filter((w) => w.confidence >= 25 && w.text.trim()).sort((a, b) => (a.bbox.y0 + a.bbox.y1) - (b.bbox.y0 + b.bbox.y1));
-    const lines: typeof usable[] = [];
-    for (const w of usable) {
-      const cy = (w.bbox.y0 + w.bbox.y1) / 2, last = lines[lines.length - 1];
-      const ref = last?.[0];
-      if (ref && Math.abs(cy - (ref.bbox.y0 + ref.bbox.y1) / 2) < (ref.bbox.y1 - ref.bbox.y0) / 2) last.push(w); else lines.push([w]);
+    // lines: word boxes and estimated glyph positions can disagree by a letter at a word's edge; a line does not
+    const byY = [...words].sort((a, b) => a.bbox.y0 + a.bbox.y1 - (b.bbox.y0 + b.bbox.y1));
+    const lines: (typeof words)[] = [];
+    for (const w of byY) {
+      const last = lines[lines.length - 1], first = last?.[0];
+      if (first && Math.abs((w.bbox.y0 + w.bbox.y1) / 2 - (first.bbox.y0 + first.bbox.y1) / 2) < (first.bbox.y1 - first.bbox.y0) / 2) last.push(w);
+      else lines.push([w]);
     }
     for (const line of lines) {
+      if (line.length < 2) continue; // a one-word line is already a word
       line.sort((a, b) => a.bbox.x0 - b.bbox.x0);
-      const y0 = Math.min(...line.map((w) => w.bbox.y0)) * k, y1 = Math.max(...line.map((w) => w.bbox.y1)) * k;
-      const x0 = line[0].bbox.x0 * k, x1 = line[line.length - 1].bbox.x1 * k, pad = (y1 - y0) * 0.8;
-      const on = glyphs.filter((g) => g.y >= y0 && g.y <= y1 && g.x >= x0 - pad && g.x <= x1 + pad).sort((a, b) => a.x - b.x);
-      if (on.length) lineObs.push({ ids: on.map((g) => g.id), text: [...line.map((w) => w.text).join('').replace(/\s+/g, '')], confidence: Math.min(...line.map((w) => w.confidence)) });
+      const y0 = Math.min(...line.map((w) => w.bbox.y0)) * s, y1 = Math.max(...line.map((w) => w.bbox.y1)) * s;
+      const pad = (y1 - y0) * 0.8;
+      const ids = inBox(line[0].bbox.x0 * s - pad, line[line.length - 1].bbox.x1 * s + pad, y0, y1);
+      if (ids.length) observations.push({ ids, text: [...line.map((w) => w.text).join('').replace(/\s+/g, '')], weight: Math.min(...line.map((w) => w.confidence)) / 100 });
     }
-    for (const g of glyphs) {
-      seen.set(g.id, (seen.get(g.id) ?? 0) + 1);
-      if (hit.has(g)) inWord.set(g.id, (inWord.get(g.id) ?? 0) + 1);
-    }
-  }
-  const votes = new Map<string, Map<string, number>>();
-  const vote = (id: number, ch: string) => {
-    const key = keyOf(id), v = votes.get(key) ?? new Map<string, number>();
-    v.set(ch, (v.get(ch) ?? 0) + 1);
-    votes.set(key, v);
   };
-  // pass 1: words with exactly one character per glyph
-  for (const o of observations) if (o.confidence >= 50 && o.ids.length === o.text.length) o.ids.forEach((id, i) => vote(id, o.text[i]));
-  const decided = new Map<string, string>();
-  for (const [key, v] of votes) { const w = winner(v); if (w) decided.set(key, w); }
-  // pass 2: the other words (also less certain reads), lined up with what pass 1 learned; the known
-  // letters around a glyph vouch for the read, so only glyphs still unknown get votes
-  const late = new Map<string, Map<string, number>>();
-  for (const o of [...observations, ...lineObs]) {
-    if ((o.confidence >= 50 && o.ids.length === o.text.length && o.ids.length < 30) || Math.abs(o.ids.length - o.text.length) > Math.max(2, o.ids.length * 0.1)) continue;
-    for (const [id, ch] of align(o.ids, o.text, (x) => decided.get(keyOf(x)))) {
-      const key = keyOf(id), v = late.get(key) ?? new Map<string, number>();
-      v.set(ch, (v.get(ch) ?? 0) + 1);
-      late.set(key, v);
+
+  const withText = [...glyphsOf.keys()];
+  for (const p of withText.slice(0, maxPages)) await readPage(p);
+  let map = solve(observations, keyOf);
+  // more pages, chosen for what is still unknown
+  for (let extra = 0; extra < maxPages; extra++) {
+    let best = 0, most = 0;
+    for (const p of withText) {
+      if (read.has(p)) continue;
+      const n = glyphsOf.get(p)!.filter((g) => !map.has(keyOf(g.id))).length;
+      if (n > most) { most = n; best = p; }
     }
+    if (most < 3) break;
+    await readPage(best);
+    map = solve(observations, keyOf);
   }
-  for (const [key, v] of late) if (!decided.has(key)) { const w = winner(v); if (w) decided.set(key, w); }
+
   const learned = new Map<number, string>();
-  fonts.forEach((f, fi) => { for (const c of f.codes) { const ch = decided.get(keyOf(fi * 256 + c)); if (ch) learned.set(fi * 256 + c, ch); } });
-  // a glyph that is everywhere on the page but never inside a word is the space
-  for (const [id, n] of seen) if (n >= 5 && (inWord.get(id) ?? 0) <= n * 0.05 && !learned.has(id)) learned.set(id, ' ');
-  return { learned, pages: read };
+  fonts.forEach((f, fi) => { for (const c of f.codes) { const ch = map.get(keyOf(fi * 256 + c)); if (ch) learned.set(fi * 256 + c, ch); } });
+  return { learned, pages: read.size };
 }
 
 export interface TextEncodingFix {
   bytes: Uint8Array;
   /** fonts that got a ToUnicode map */
   fonts: number;
-  /** codes read off the page with OCR */
+  /** codes read off the pages with OCR */
   learned: number;
   /** codes taken from a known layout (EBCDIC) because no word voted on them */
   guessed: number;

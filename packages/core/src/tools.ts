@@ -1196,7 +1196,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'fix_text_encoding', title: 'Fix garbled text', category: 'convert', needsEngine: true,
     description: 'Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". The tool reads the pages with OCR, learns which character every code of those fonts is, and adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.',
-    input: z.object({ doc, lang: z.string().optional(), pages: z.number().int().min(1).max(20).optional().describe('How many pages to read with OCR to learn the characters (default 3)'), ocr: z.boolean().optional().describe('false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes'), force: z.boolean().optional() }),
+    input: z.object({ doc, lang: z.string().optional(), pages: z.number().int().min(1).max(20).optional().describe('Pages read with OCR first (default 3); up to as many more are read where unknown characters remain'), ocr: z.boolean().optional().describe('false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes'), force: z.boolean().optional() }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const fix = await textenc.fixTextEncoding(ctx.engine!, d.bytes, { lang: a.lang, maxPages: a.pages ?? 3, force: a.force, ocr: a.ocr });

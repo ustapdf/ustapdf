@@ -869,6 +869,74 @@ async function main() {
   check(/No empty boxes/.test((await call('detect_form_fields', { dryRun: true, ocr: false })).text), 'boxes that already have a field are skipped');
   await call('close_document', {});
 
+  // redaction covers the whole text it was asked to remove, and nothing beside it. The text is blue, so any
+  // blue left where the secret was is a leak, and blue lost beside it is damage.
+  {
+    const blue = async (r: { x: number; y: number; width: number; height: number }, black = false) => {
+      const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 150 });
+      let n = 0;
+      for (let y = Math.max(0, Math.floor(r.y * px.scale)); y < Math.min(px.height, Math.ceil((r.y + r.height) * px.scale)); y++)
+        for (let x = Math.max(0, Math.floor(r.x * px.scale)); x < Math.min(px.width, Math.ceil((r.x + r.width) * px.scale)); x++) {
+          const i = (y * px.width + x) * 4;
+          if (black ? px.data[i] < 50 && px.data[i + 1] < 50 && px.data[i + 2] < 50 : px.data[i + 2] > 140 && px.data[i] < 110 && px.data[i + 1] < 110) n++;
+        }
+      return n;
+    };
+    await call('create_pdf', { pages: 1, name: 'karart.pdf' });
+    await call('add_text', { text: 'Hesap no: iiii llll 12345678901 son', x: 60, y: 90, size: 12, color: 'blue', font: { family: 'Courier' } });
+    await call('add_text', { text: 'WWWW MMMM 12345678901 iiii llll', x: 60, y: 150, size: 14, color: 'blue', font: { family: 'Times', bold: true } });
+    await call('add_text', { text: 'gypsy 12345678901 jumpy', x: 60, y: 240, size: 36, color: 'blue' });
+    await call('add_text', { text: 'Şifre: gypsy.q@jpg.com ğüş', x: 60, y: 330, size: 24, color: 'blue' });
+    const hits = [...((await call('search_text', { query: '12345678901' })).data as any).hits, ...((await call('search_text', { query: 'gypsy.q@jpg.com' })).data as any).hits];
+    check(hits.length === 4 && hits.every((h: any) => h.exact), 'search measures every match from the glyphs of the page');
+    const bands = hits.map((h: any) => { const r = h.rects[0]; return { secret: { x: r.x, y: r.y - r.height * 0.5, width: r.width, height: r.height * 2 }, left: { x: 0, y: r.y - r.height * 0.5, width: r.x - 3, height: r.height * 2 }, right: { x: r.x + r.width + 3, y: r.y - r.height * 0.5, width: 600, height: r.height * 2 } }; });
+    const before = [];
+    for (const b of bands) before.push({ secret: await blue(b.secret), left: await blue(b.left), right: await blue(b.right) });
+    check(before.every((b) => b.secret > 50 && b.left > 50 && b.right > 20), 'the test page has text where it expects it');
+    const rd = await call('redact', { query: '12345678901|gypsy\\.q@jpg\\.com', regex: true });
+    let leak = 0, damage = 0;
+    for (const [k, b] of bands.entries()) {
+      leak += await blue(b.secret);
+      // the page is an image afterwards, so the count of blue pixels moves a little; a covered letter moves it a lot
+      // the black of the redaction must not reach into the text beside it
+      damage += await blue(b.left, true) + await blue(b.right, true);
+    }
+    check(leak === 0, `redaction leaves nothing of the text visible (Courier, Times, large Helvetica with descenders, Noto Sans): ${leak} pixel(s) left`);
+    check(damage === 0, `redaction does not paint over the text beside the match: ${damage} pixel(s)`);
+    check((rd.data as any).redacted === 4 && (rd.data as any).wholeRuns === 0, 'redact reports how many areas it removed');
+    await call('close_document', {});
+
+    // more matches than a search shows: redaction takes them all, search says it stopped
+    await call('text_to_pdf', { name: 'cok.pdf', text: Array.from({ length: 60 }, () => Array.from({ length: 10 }, () => 'GIZLI').join(' ')).join('\n') });
+    const many = await call('search_text', { query: 'GIZLI' });
+    check((many.data as any).count === 500 && (many.data as any).truncated === true && /Stopped at 500/.test(many.text), 'search_text says when it stopped before the last match');
+    const all = await call('redact', { query: 'GIZLI', preview: true });
+    check(((all.data as any).areas as any[]).length === 600, 'redact takes every match, not the first 500');
+    await call('close_document', {});
+
+    // personal data: the same text inside a longer hit elsewhere; numbers one under the other; two on one line
+    await call('text_to_pdf', { name: 'kisisel.pdf', text: 'mehmetali@firma.com\n\nali@firma.com\n\n0532 123 45 67\n0533 765 43 21\n\nTel: 0534 111 22 33 0535 444 55 66' });
+    const fs2 = ((await call('find_sensitive_data', { kinds: ['email', 'phone'] })).data as any).hits.map((h: any) => h.text);
+    check(fs2.includes('mehmetali@firma.com') && fs2.includes('ali@firma.com'), 'an address that also occurs inside a longer one elsewhere is still found');
+    check(['0532 123 45 67', '0533 765 43 21', '0534 111 22 33', '0535 444 55 66'].every((p) => fs2.includes(p)), `phone numbers under and beside each other are each found: ${fs2.join(' | ')}`);
+    await call('close_document', {});
+
+    // secure replacement in rotated text: the old text goes, and the result says the new text was not written there
+    await call('create_pdf', { pages: 1, name: 'donuk.pdf' });
+    await call('add_text', { text: 'Kod 4471 yatay', x: 60, y: 100, size: 14 });
+    await call('add_text', { text: 'Kod 4471 dikey', x: 400, y: 500, size: 14, rotate: 90 });
+    const rot = await call('replace_text', { find: '4471', replace: '0000', secure: true });
+    check(!rot.isError && (rot.data as any).effects.rotated === 1 && /rotated text: the old text was removed/.test(rot.text), 'secure replacement removes a rotated match too and says the new text is missing there');
+    await call('close_document', {});
+
+    // a match over two lines: only its own characters are removed
+    await call('text_to_pdf', { name: 'iki-satir.pdf', text: 'Dear customer please contact Jane\nDoe about the invoice today' });
+    const two = await call('replace_text', { find: 'Jane Doe', replace: 'Ann Roe' });
+    const twoText = (await call('get_text', {})).text;
+    check(!two.isError && /Dear customer please contact/.test(twoText) && !/Jane/.test(twoText) && !/\bDoe\b/.test(twoText) && /about the invoice today/.test(twoText), `a match over two lines removes its own words only: ${twoText.replace(/\s+/g, ' ').slice(0, 120)}`);
+    await call('close_document', {});
+  }
+
   // a scan (pages that are only a picture) is noticed when it opens; an empty page is not a scan
   await call('images_to_pdf', { paths: ['page1.png'], size: 'A4', name: 'tarama.pdf' });
   await call('save_pdf', { path: 'tarama.pdf' });

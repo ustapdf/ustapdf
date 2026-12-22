@@ -2,7 +2,8 @@ import { PDFArray, PDFDict, PDFName, PDFRef, degrees, rgb } from '@cantoo/pdf-li
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
-import { collectGarbage, load, pruneOrphanFields, save } from './common.js';
+import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
+import { pageGlyphs, type Glyph, type PageGlyphs } from './glyphs.js';
 
 function needEngine(engine?: Engine): Engine {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
@@ -43,61 +44,128 @@ function fold(s: string): string {
   return s.replace(/[İIı]/g, 'i').toLowerCase();
 }
 
-function rectsFor(pt: PageText, idx: Indexed, start: number, end: number, measure?: (s: string) => number): Rect[] {
-  const byItem = new Map<number, [number, number]>();
+/** The parts of a match: one per text run it touches, with the characters of that run it covers. */
+interface Part { item: number; a: number; b: number }
+function partsFor(idx: Indexed, start: number, end: number): Part[] {
+  const byItem = new Map<number, Part>();
   for (let i = start; i < end; i++) {
     const m = idx.map[i];
     if (!m || m.item < 0) continue;
-    const r = byItem.get(m.item);
-    if (r) r[1] = m.offset + 1; else byItem.set(m.item, [m.offset, m.offset + 1]);
+    const p = byItem.get(m.item);
+    if (p) p.b = m.offset + 1; else byItem.set(m.item, { item: m.item, a: m.offset, b: m.offset + 1 });
   }
-  const rects: Rect[] = [];
-  for (const [k, [a, b]] of byItem) {
-    const it = pt.items[k];
-    let x0: number, x1: number;
-    const total = measure ? measure(it.str) : 0;
-    if (measure && total > 0) {
-      // locate characters by their measured advance, scaled to the run's real width
-      x0 = (measure(it.str.slice(0, a)) / total) * it.width;
-      x1 = (measure(it.str.slice(0, b)) / total) * it.width;
-    } else {
-      const len = it.str.length || 1;
-      x0 = (it.width * a) / len;
-      x1 = (it.width * b) / len;
-    }
-    rects.push({ x: Math.round((it.x + x0) * 10) / 10, y: it.y, width: Math.round((x1 - x0) * 10) / 10, height: it.height });
-  }
-  return rects;
+  return [...byItem.values()];
 }
 
-export interface SearchHit { page: number; text: string; context: string; rects: Rect[] }
+/** Where a part lies when only the run's box is known: an estimate (the real font's widths are not known here). */
+function estimate(pt: PageText, p: Part, measure?: (s: string) => number): Rect {
+  const it = pt.items[p.item];
+  let x0: number, x1: number;
+  const total = measure ? measure(it.str) : 0;
+  if (measure && total > 0) {
+    x0 = (measure(it.str.slice(0, p.a)) / total) * it.width;
+    x1 = (measure(it.str.slice(0, p.b)) / total) * it.width;
+  } else {
+    const len = it.str.length || 1;
+    x0 = (it.width * p.a) / len;
+    x1 = (it.width * p.b) / len;
+  }
+  return { x: Math.round((it.x + x0) * 10) / 10, y: it.y, width: Math.round((x1 - x0) * 10) / 10, height: it.height };
+}
 
-export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: { pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number } = {}): Promise<SearchHit[]> {
+const inkChars = (t: string) => [...t.normalize('NFKC')].filter((ch) => !/\s/.test(ch));
+
+/**
+ * Where the characters of a part really are: the glyphs the page content draws for them.
+ * The part is found by counting: it is the n-th to m-th character of its line, in the text as extracted
+ * and in the glyphs as drawn. Both must spell the same there, otherwise nothing is returned.
+ */
+function glyphExtent(pt: PageText, pg: PageGlyphs, p: Part): { x0: number; x1: number } | undefined {
+  const it = pt.items[p.item];
+  if (it.baseline === undefined) return undefined; // rotated: only the box of the run is known
+  const tol = Math.max(1.5, it.fontSize * 0.4);
+  const line = pt.items.filter((o) => o.baseline !== undefined && Math.abs(o.baseline - it.baseline!) < tol && o.str.trim()).sort((x, y) => x.x - y.x || pt.items.indexOf(x) - pt.items.indexOf(y));
+  let before = 0;
+  for (const o of line) { if (o === it) break; before += inkChars(o.str).length; }
+  if (!line.includes(it)) return undefined;
+  const first = before + inkChars(it.str.slice(0, p.a)).length;
+  const want = inkChars(it.str.slice(p.a, p.b));
+  if (!want.length) return undefined;
+  const drawn: { ch: string; g: Glyph }[] = [];
+  for (const g of pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - it.baseline!) < tol && !pg.shows.get(g.op)?.invisible).sort((x, y) => x.x0 - y.x0)) {
+    const u = pg.shows.get(g.op)?.font.unicode?.(g.code);
+    if (u === undefined) return undefined; // a glyph of this line cannot be read: no counting
+    for (const ch of inkChars(u)) drawn.push({ ch, g });
+  }
+  let x0 = Infinity, x1 = -Infinity;
+  for (let k = 0; k < want.length; k++) {
+    const d = drawn[first + k];
+    if (!d || d.ch.toLowerCase() !== want[k].toLowerCase()) return undefined;
+    x0 = Math.min(x0, d.g.x0, d.g.x1); x1 = Math.max(x1, d.g.x0, d.g.x1);
+  }
+  return x1 > x0 ? { x0, x1 } : undefined;
+}
+
+export interface SearchHit {
+  page: number; text: string; context: string;
+  /** one box per text run the match touches */
+  rects: Rect[];
+  /** true: every box is measured from the glyphs the page draws. false: at least one is an estimate inside its run */
+  exact: boolean;
+  /** the whole runs the match lies in: what to remove when the match itself cannot be measured */
+  runs: Rect[];
+  /** baseline of each box (undefined for rotated text) */
+  baselines: (number | undefined)[];
+  /** character range in the text of the page */
+  start: number; end: number;
+}
+
+export interface SearchOptions { pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
+
+export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: SearchOptions = {}): Promise<SearchHit[] & { truncated?: boolean }> {
   const e = needEngine(engine);
   if (!query) throw new PdfToolError('Empty search query');
   const count = await e.pageCount(bytes);
-  const hits: SearchHit[] = [];
-  const limit = o.limit ?? 500;
+  const hits: SearchHit[] & { truncated?: boolean } = [];
   const q = o.regex || o.caseSensitive ? query : fold(query);
   let source = o.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   if (o.wholeWord) source = `(?<![\\p{L}\\p{N}])(?:${source})(?![\\p{L}\\p{N}])`;
   let re: RegExp;
   try { re = new RegExp(source, o.caseSensitive ? 'gu' : 'giu'); }
   catch (err: any) { throw new PdfToolError(`Invalid regular expression: ${err.message}`); }
-  for (const i of parsePages(o.pages, count)) {
+  // the page content is read only for pages that have a match
+  let doc: Awaited<ReturnType<typeof load>> | undefined | null;
+  const glyphsOf = async (page: number): Promise<PageGlyphs | undefined> => {
+    if (doc === undefined) doc = await loadToRead(bytes).catch(() => null);
+    if (!doc) return undefined;
+    try { return pageGlyphs(doc, doc.getPage(page - 1)); } catch { return undefined; }
+  };
+  pages: for (const i of parsePages(o.pages, count)) {
     const pt = await e.pageText(bytes, i + 1);
     const idx = indexPage(pt);
     const hay = o.caseSensitive ? idx.full : fold(idx.full);
-    for (const m of hay.matchAll(re)) {
-      if (!m[0]) continue;
-      const s = m.index!, end = s + m[0].length;
-      hits.push({
-        page: i + 1,
-        text: idx.full.slice(s, end),
-        context: idx.full.slice(Math.max(0, s - 40), Math.min(idx.full.length, end + 40)).replace(/\s+/g, ' '),
-        rects: rectsFor(pt, idx, s, end, e.measureText?.bind(e)),
+    let pg: PageGlyphs | undefined | null = null;
+    const found = o.matcher ? o.matcher(hay) : [...hay.matchAll(re)].filter((m) => m[0]).map((m) => ({ start: m.index!, end: m.index! + m[0].length }));
+    for (const { start: s, end } of found) {
+      const text = idx.full.slice(s, end);
+      if (o.limit !== undefined && hits.length >= o.limit) { hits.truncated = true; break pages; }
+      if (pg === null) pg = await glyphsOf(i + 1);
+      const parts = partsFor(idx, s, end);
+      let exact = parts.length > 0;
+      const rects = parts.map((p) => {
+        const est = estimate(pt, p, e.measureText?.bind(e));
+        const g = pg ? glyphExtent(pt, pg, p) : undefined;
+        if (!g) { exact = false; return est; }
+        return { x: Math.round(g.x0 * 10) / 10, y: est.y, width: Math.round((g.x1 - g.x0) * 10) / 10, height: est.height };
       });
-      if (hits.length >= limit) return hits;
+      hits.push({
+        page: i + 1, text,
+        context: idx.full.slice(Math.max(0, s - 40), Math.min(idx.full.length, end + 40)).replace(/\s+/g, ' '),
+        rects, exact,
+        runs: parts.map((p) => { const it = pt.items[p.item]; return { x: it.x, y: it.y, width: it.width, height: it.height }; }),
+        baselines: parts.map((p) => pt.items[p.item].baseline),
+        start: s, end,
+      });
     }
   }
   return hits;
@@ -132,24 +200,54 @@ const iban = (s: string) => {
 
 export const SENSITIVE_PATTERNS: Record<string, { regex: string; validate?: (s: string) => boolean; label: string }> = {
   email: { regex: '[\\p{L}\\p{N}._%+-]+@[\\p{L}\\p{N}.-]+\\.[a-z]{2,}', label: 'E-mail address' },
-  phone: { regex: '(?<!\\d)(?:\\+\\d{1,3}[\\s.-]?)?(?:\\(?\\d{2,4}\\)?[\\s.-]?){2,4}\\d{2,4}(?!\\d)', validate: (s) => s.replace(/\D/g, '').length >= 10 && s.replace(/\D/g, '').length <= 13, label: 'Phone number' },
+  phone: { regex: '(?<!\\d)(?:\\+\\d{1,3}[ \\t.-]?)?(?:\\(?\\d{2,4}\\)?[ \\t.-]?){2,4}\\d{2,4}(?!\\d)', validate: (s) => s.replace(/\D/g, '').length >= 10 && s.replace(/\D/g, '').length <= 13, label: 'Phone number' },
   tckn: { regex: '(?<!\\d)[1-9]\\d{10}(?!\\d)', validate: tckn, label: 'T.C. Kimlik No' },
-  iban: { regex: '\\b[a-z]{2}\\d{2}(?:\\s?[a-z0-9]{4}){2,7}(?:\\s?[a-z0-9]{1,4})?\\b', validate: iban, label: 'IBAN' },
+  iban: { regex: '\\b[a-z]{2}\\d{2}(?:[ \\t]?[a-z0-9]{4}){2,7}(?:[ \\t]?[a-z0-9]{1,4})?\\b', validate: iban, label: 'IBAN' },
   creditCard: { regex: '(?<!\\d)(?:\\d[ -]?){13,19}(?!\\d)', validate: (s) => luhn(s.replace(/\D/g, '')), label: 'Payment card number' },
   ipAddress: { regex: '\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\b', label: 'IP address' },
   date: { regex: '\\b\\d{1,2}[./-]\\d{1,2}[./-](?:19|20)\\d{2}\\b', label: 'Date' },
 };
+
+/**
+ * Every valid value in a text, for a pattern that has a check (checksum, digit count). A pattern alone takes as
+ * much as it can, so two numbers written one after the other come out as one invalid match and neither is found.
+ * Here each place a value can begin is tried with every place it can end, longest first, and the first that
+ * passes the check is taken.
+ */
+function validMatches(hay: string, pattern: string, validate: (s: string) => boolean): { start: number; end: number }[] {
+  const whole = new RegExp(`^(?:${pattern})$`, 'iu');
+  const alnum = /[\p{L}\p{N}]/u;
+  const starts: number[] = [], ends: number[] = [];
+  for (let i = 0; i < hay.length; i++) {
+    const c = hay[i], prev = hay[i - 1] ?? ' ', next = hay[i + 1] ?? ' ';
+    if ((alnum.test(c) || c === '(' || c === '+') && !alnum.test(prev)) starts.push(i);
+    if ((alnum.test(c) || c === ')') && !alnum.test(next)) ends.push(i + 1);
+  }
+  const out: { start: number; end: number }[] = [];
+  let from = 0, lo = 0;
+  for (const s of starts) {
+    if (s < from) continue;
+    while (lo < ends.length && ends[lo] <= s) lo++;
+    let hi = lo;
+    while (hi < ends.length && ends[hi] - s <= 64 && !hay.slice(s, ends[hi]).includes('\n')) hi++;
+    for (let k = hi - 1; k >= lo; k--) {
+      const t = hay.slice(s, ends[k]);
+      if (whole.test(t) && validate(t)) { out.push({ start: s, end: ends[k] }); from = ends[k]; break; }
+    }
+  }
+  return out;
+}
 
 export async function findSensitive(engine: Engine | undefined, bytes: Uint8Array, kinds: string[] = ['email', 'phone', 'tckn', 'iban', 'creditCard'], pages?: string): Promise<(SearchHit & { kind: string })[]> {
   const out: (SearchHit & { kind: string })[] = [];
   for (const k of kinds) {
     const p = SENSITIVE_PATTERNS[k];
     if (!p) throw new PdfToolError(`Unknown kind "${k}". Known: ${Object.keys(SENSITIVE_PATTERNS).join(', ')}`);
-    const hits = await searchText(engine, bytes, p.regex, { regex: true, pages });
-    for (const h of hits) if (!p.validate || p.validate(h.text)) out.push({ ...h, kind: k });
+    const v = p.validate;
+    for (const h of await searchText(engine, bytes, p.regex, { regex: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
   }
-  // drop hits fully covered by a longer hit of another kind (e.g. phone inside IBAN)
-  return out.filter((h, i) => !out.some((o, j) => j !== i && o.page === h.page && o.text.length > h.text.length && o.text.includes(h.text)));
+  // drop a hit that lies inside a longer hit of another kind (a phone number inside an IBAN): same place, not same text
+  return out.filter((h, i) => !out.some((o, j) => j !== i && o.page === h.page && o.start <= h.start && o.end >= h.end && o.end - o.start > h.end - h.start));
 }
 
 /* ------------------------------------------------------------------ raster replacement (redaction, compression) */
@@ -223,17 +321,82 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
  * (run OCR afterwards if they must stay searchable). metadata (default true) also clears the
  * document title, author, subject, keywords and XMP, which often repeat what was redacted.
  */
-export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: { page: number; rects: Rect[] }[], dpi = 200, o: { metadata?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: number[] }> {
+export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: RedactArea[], dpi = 200, o: { metadata?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: number[]; grown: number; open: number }> {
   const e = needEngine(engine);
-  const byPage = new Map<number, Rect[]>();
+  const byPage = new Map<number, { given: Rect[]; text: Rect[] }>();
   const count = await e.pageCount(bytes);
   for (const a of areas) {
     const i = parsePages(a.page, count)[0];
-    byPage.set(i, [...(byPage.get(i) ?? []), ...a.rects.map((r) => ({ x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 }))]);
+    const p = byPage.get(i) ?? { given: [], text: [] };
+    (a.text ? p.text : p.given).push(...a.rects);
+    byPage.set(i, p);
   }
   if (!byPage.size) throw new PdfToolError('Nothing to redact');
-  const map = new Map<number, RenderOptions>([...byPage].map(([i, rects]) => [i, { dpi, redact: rects, format: 'png' }]));
-  return { bytes: await replaceWithRaster(bytes, e, map, { metadata: o.metadata ?? true }), pages: [...byPage.keys()].map((i) => i + 1).sort((a, b) => a - b) };
+  let grown = 0, open = 0;
+  const map = new Map<number, RenderOptions>();
+  for (const [i, p] of byPage) {
+    const rects = [...p.given];
+    if (p.text.length) {
+      // text: the box is fitted to what is drawn there, so that no stroke of it stays outside
+      if (!e.renderPixels) throw new PdfToolError('Redacting text needs pixel rendering, which is not available here', { next: 'give the areas to remove as rects (areas) instead' });
+      const px = await e.renderPixels(bytes, i + 1, { dpi, annotations: true, maxPixels: 6000 });
+      for (const r of p.text) {
+        const g = fitToInk(px, r);
+        if (g.grew) grown++;
+        if (g.open) open++;
+        rects.push(g.rect);
+      }
+    }
+    map.set(i, { dpi, redact: rects, format: 'png' });
+  }
+  return { bytes: await replaceWithRaster(bytes, e, map, { metadata: o.metadata ?? true }), pages: [...byPage.keys()].map((i) => i + 1).sort((a, b) => a - b), grown, open };
+}
+
+/** An area to redact. text: the rects are boxes of text found by search; they are fitted to the ink before painting. */
+export interface RedactArea { page: number; rects: Rect[]; text?: boolean }
+
+/** What to remove for a search hit: its measured boxes, or the whole runs it lies in when it could not be measured. */
+export const redactRects = (h: SearchHit): Rect[] => (h.exact ? h.rects : h.runs);
+
+/**
+ * Grow a text box until no ink touches its edges: descenders, accents and strokes that reach past the
+ * box the text extraction reports. Each side stops at the first clear row or column, or after one box
+ * height (text set so tight that the lines touch); `open` says ink was still there when it stopped.
+ */
+export function fitToInk(px: PagePixels, r: Rect): { rect: Rect; grew: boolean; open: boolean } {
+  const { width: W, height: H, data, scale, region } = px;
+  const clampX = (v: number) => Math.min(W, Math.max(0, v)), clampY = (v: number) => Math.min(H, Math.max(0, v));
+  let x0 = clampX(Math.floor((r.x - region.x) * scale)), x1 = clampX(Math.ceil((r.x + r.width - region.x) * scale));
+  let y0 = clampY(Math.floor((r.y - region.y) * scale)), y1 = clampY(Math.ceil((r.y + r.height - region.y) * scale));
+  if (x1 <= x0 || y1 <= y0) return { rect: r, grew: false, open: false };
+  // background: the most frequent colour in and just around the box
+  const counts = new Map<number, number>();
+  const m = Math.max(2, Math.round(scale));
+  for (let y = clampY(y0 - m); y < clampY(y1 + m); y++) for (let x = clampX(x0 - m); x < clampX(x1 + m); x++) {
+    const i = (y * W + x) * 4, k = ((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  let bk = 0, best = -1;
+  for (const [k, n] of counts) if (n > best) { best = n; bk = k; }
+  const bg = [((bk >> 10) & 31) * 8 + 4, ((bk >> 5) & 31) * 8 + 4, (bk & 31) * 8 + 4];
+  const ink = (x: number, y: number) => { const i = (y * W + x) * 4; return Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 30; };
+  const row = (y: number) => { for (let x = x0; x < x1; x++) if (ink(x, y)) return true; return false; };
+  const col = (x: number) => { for (let y = y0; y < y1; y++) if (ink(x, y)) return true; return false; };
+  const capV = Math.max(Math.round((y1 - y0) * 1.0), Math.round(4 * scale)), capH = Math.max(2, Math.round((y1 - y0) * 0.15));
+  const start = [x0, y0, x1, y1];
+  let open = false;
+  for (let again = true; again;) {
+    again = false;
+    if (y0 > 0 && row(y0 - 1)) { if (start[1] - y0 < capV) { y0--; again = true; } else open = true; }
+    if (y1 < H && row(y1)) { if (y1 - start[3] < capV) { y1++; again = true; } else open = true; }
+    if (x0 > 0 && col(x0 - 1)) { if (start[0] - x0 < capH) { x0--; again = true; } else open = true; }
+    if (x1 < W && col(x1)) { if (x1 - start[2] < capH) { x1++; again = true; } else open = true; }
+    if (open && !again) break;
+  }
+  const grew = x0 < start[0] || y0 < start[1] || x1 > start[2] || y1 > start[3];
+  // one pixel more: the faint edge of a stroke is lighter than what counts as ink above
+  x0 = clampX(x0 - 1); y0 = clampY(y0 - 1); x1 = clampX(x1 + 1); y1 = clampY(y1 + 1);
+  return { rect: { x: x0 / scale + region.x, y: y0 / scale + region.y, width: (x1 - x0) / scale, height: (y1 - y0) / scale }, grew, open };
 }
 
 /** Rasterise pages to JPEG (shrinks scanned / image-heavy files, removes all vector content). */

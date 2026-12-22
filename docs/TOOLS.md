@@ -29,7 +29,7 @@ Typical sequences are in [WORKFLOWS.md](WORKFLOWS.md).
 
 **Open PDF** · _read-only_
 
-Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted).
+Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected; decrypt_pdf unlocks them.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -680,10 +680,11 @@ Encrypt the open document with AES-256. userPassword is needed to open; ownerPas
 
 **Remove password**
 
-Remove encryption from a PDF file on disk (or base64) using its password, and open the unlocked copy.
+Remove encryption using the password. An open restricted document is unlocked in place with its owner password; a PDF file on disk (path) or base64 opens as an unlocked copy.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `path` | string |  | PDF file path |
 | `base64` | string |  | PDF as base64 (alternative to path) |
 | `password` | string | yes |  |

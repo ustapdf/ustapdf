@@ -1,3 +1,5 @@
+import { allowsEverything, findRestrictions, restrictionsOf, type Restrictions } from './restrict.js';
+import { restrictedError } from './ops/common.js';
 import { z } from 'zod';
 import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
@@ -256,7 +258,7 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- document lifecycle */
   tool({
     name: 'open_pdf', title: 'Open PDF', category: 'document',
-    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted).',
+    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected; decrypt_pdf unlocks them.',
     input: z.object({ ...fileOrData('PDF'), name: z.string().optional().describe('Display name'), password: z.string().optional() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
@@ -264,20 +266,25 @@ export const tools: ToolDef[] = [
       if (!isPdf(bytes)) throw new PdfToolError('That file is not a PDF');
       // one pdf-lib parse gives the encryption flag, the page count and the info
       let probe = await document.inspect(bytes);
+      let restricted: Restrictions | undefined;
       if (probe.encrypted) {
-        if (!a.password) throw new PdfToolError('This PDF is password protected: call open_pdf again with password');
-        bytes = await document.decrypt(bytes, a.password);
-        probe = await document.inspect(bytes);
-        if (probe.encrypted) throw new PdfToolError('Could not decrypt this PDF');
+        const limits = await findRestrictions(bytes);
+        if (!a.password && !limits) throw new PdfToolError('This PDF is password protected: call open_pdf again with password');
+        if (a.password || allowsEverything(limits!)) {
+          bytes = await document.decrypt(bytes, a.password ?? '');
+          probe = await document.inspect(bytes);
+          if (probe.encrypted) throw new PdfToolError('Could not decrypt this PDF');
+        } else restricted = limits!;
       }
-      const info = probe.info;
+      const info = probe.encrypted ? await document.getInfo(bytes) : probe.info;
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
       // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
-      const brokenText = !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
+      const brokenText = !restricted && !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
+      if (restricted) r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${restricted.copying ? ', and its text may be copied' : ', but its text may not be copied'}. Changing it needs the owner password (decrypt_pdf).`;
       if (brokenText) {
         r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
         r.data = { ...(r.data as object), brokenText: true };
@@ -547,6 +554,7 @@ export const tools: ToolDef[] = [
     annotations: { readOnly: true },
     async run(a, ctx) {
       const A = await pdfSource(ctx, a.a), B = await pdfSource(ctx, a.b);
+      for (const s of [A, B]) if ((await findRestrictions(s.bytes))?.copying === false) throw restrictedError(`"${s.name}" is restricted: its author does not allow copying its content`);
       const r = await eng.compareText(ctx.engine, A.bytes, B.bytes);
       return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + r.changes.slice(0, 150).map((c) => `${c.op} [${c.page}] ${c.text}`).join('\n'), data: r };
     },
@@ -1114,9 +1122,15 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'decrypt_pdf', title: 'Remove password', category: 'security',
-    description: 'Remove encryption from a PDF file on disk (or base64) using its password, and open the unlocked copy.',
-    input: z.object({ ...fileOrData('PDF'), password: z.string(), name: z.string().optional() }),
+    description: 'Remove encryption using the password. An open restricted document is unlocked in place with its owner password; a PDF file on disk (path) or base64 opens as an unlocked copy.',
+    input: z.object({ doc, ...fileOrData('PDF'), password: z.string(), name: z.string().optional() }),
     async run(a, ctx) {
+      if (!a.path && !a.base64) {
+        const d = ctx.ws.get(a.doc);
+        if (!await document.isEncrypted(d.bytes)) throw new PdfToolError(`"${d.name}" is not protected: nothing to unlock`);
+        await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin);
+        return { text: `Unlocked ${describeDoc(ctx, d)}. Saving it writes a file without protection; save_pdf with ownerPassword protects it again.`, data: ctx.ws.summary(d) };
+      }
       const bytes = await document.decrypt(await readInput(ctx, a, 'PDF'), a.password);
       const d = await ctx.ws.add(bytes, a.name ?? (a.path ? `${baseName(ctx.files!.basename(a.path))} (unlocked).pdf` : 'unlocked.pdf'), { origin: ctx.origin });
       return { text: `Unlocked → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
@@ -1838,6 +1852,8 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
     try {
       if (!t || NOT_A_STEP.has(t.name)) throw new PdfToolError(`Unknown tool "${step.tool}"`);
       const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
+      const locked = restrictedRefusal(t.name, args, ctx);
+      if (locked) throw locked;
       const r = await t.run(args, ctx);
       if (r.isError) throw new PdfToolError(r.text);
       log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
@@ -2163,6 +2179,25 @@ const CONTENT_TOOLS: Record<string, 'pages' | 'page'> = {
   find_sensitive_data: 'pages', compare_visual: 'pages',
 };
 
+/** Tools that hand out the document's text, pictures or files: a restricted PDF must allow copying. */
+const COPY_TOOLS = new Set(['get_text', 'get_text_layout', 'find_sensitive_data', 'compare_documents', 'extract_tables', 'export_text', 'export_images', 'export_document', 'extract_attachment', 'extract_3d_model', 'extract_embedded_images', 'suggest_file_name']);
+/** Tools that would write an unprotected copy without going through ops/common load(), which refuses restricted files. */
+const REWRITE_TOOLS = new Set(['adjust_colors', 'split_scanned_photos', 'fix_text_encoding', 'repair', 'compress_as_images', 'ocr', 'redact', 'remove_blank_pages', 'auto_rotate', 'sign_pdf', 'timestamp_pdf', 'add_ltv', 'convert_to_pdfa', 'convert_to_pdfx']);
+
+/** Why a restricted document (restrict.ts) refuses this call, if it does. */
+function restrictedRefusal(name: string, args: any, ctx: ToolContext): PdfToolError | undefined {
+  const copies = COPY_TOOLS.has(name);
+  if (!copies && !REWRITE_TOOLS.has(name)) return undefined;
+  if (args.path && name === 'repair') return undefined; // repairs a file on disk, not the open document
+  for (const ref of name === 'compare_documents' ? [args.a, args.b] : [args.doc]) {
+    let d: DocEntry;
+    try { d = ctx.ws.get(ref); } catch { continue; }
+    const r = restrictionsOf(d.bytes);
+    if (r && !(copies && r.copying)) return restrictedError(copies ? `"${d.name}" is restricted: its author does not allow copying its content` : undefined);
+  }
+  return undefined;
+}
+
 /** Apply ctx.readScope to a content tool call: returns an error, or the (narrowed) arguments. */
 function scopeArgs(name: string, args: any, ctx: ToolContext): { error?: PdfToolError; args?: any } {
   const s = ctx.readScope;
@@ -2214,6 +2249,8 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   const scoped = parsed0.success ? scopeArgs(name, parsed0.data, ctx) : {};
   if (scoped.error) return errorResult(scoped.error);
   const parsed = parsed0.success ? { success: true as const, data: scoped.args } : parsed0;
+  const locked = parsed0.success && restrictedRefusal(name, scoped.args, ctx);
+  if (locked) return errorResult(locked);
   if (!parsed.success) {
     return errorResult(new PdfToolError(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, { next: 'fix the listed arguments as the tool schema describes and call again' }));
   }
@@ -2260,7 +2297,7 @@ function errorResult(e: PdfToolError): ToolResult {
   return {
     isError: true,
     text: `${e.message}${e.why ? `\nWhy: ${e.why}` : ''}${e.next ? `\nNext: ${e.next}` : ''}`,
-    data: { error: { message: e.message, why: e.why, next: e.next } },
+    data: { error: { message: e.message, why: e.why, next: e.next, ...(e.code ? { code: e.code } : {}) } },
   };
 }
 

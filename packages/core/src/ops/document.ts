@@ -3,7 +3,8 @@ import {
   decodePDFRawStream,
 } from '@cantoo/pdf-lib';
 import { pageFrame, parsePages, PdfToolError, round } from '../util.js';
-import { collectGarbage, load, save } from './common.js';
+import { collectGarbage, load, save, loadToRead, restrictedError } from './common.js';
+import { allowsEverything, findRestrictions } from '../restrict.js';
 
 const dec = (o: unknown) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : o instanceof PDFName ? o.decodeText() : undefined);
 
@@ -38,7 +39,7 @@ function safe<T>(fn: () => T): T | undefined {
 }
 
 export async function getInfo(bytes: Uint8Array): Promise<DocInfo> {
-  return infoOf(await load(bytes), bytes);
+  return infoOf(await loadToRead(bytes), bytes);
 }
 
 /**
@@ -156,7 +157,7 @@ function lookupNamedDest(doc: PDFDocument, name: string): unknown {
 }
 
 export async function getOutline(bytes: Uint8Array): Promise<OutlineItem[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const refs = doc.getPages().map((p) => p.ref);
   const walk = (d: PDFDict | undefined, depth = 0): OutlineItem[] => {
     const items: OutlineItem[] = [];
@@ -237,7 +238,7 @@ function embeddedBytes(e: Embedded): Uint8Array {
 }
 
 export async function listAttachments(bytes: Uint8Array): Promise<{ name: string; size: number; description?: string }[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   return listEmbedded(doc).map((e) => {
     let size = 0;
     try { size = embeddedBytes(e).byteLength; } catch { /* broken */ }
@@ -246,7 +247,7 @@ export async function listAttachments(bytes: Uint8Array): Promise<{ name: string
 }
 
 export async function getAttachment(bytes: Uint8Array, name: string): Promise<Uint8Array> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const e = listEmbedded(doc).find((x) => x.name === name);
   if (!e) throw new PdfToolError(`No attachment named "${name}"`);
   return embeddedBytes(e);
@@ -303,6 +304,8 @@ export async function encrypt(bytes: Uint8Array, o: { userPassword?: string; own
 
 /** Remove encryption using the password. */
 export async function decrypt(bytes: Uint8Array, password: string): Promise<Uint8Array> {
+  const r = await findRestrictions(bytes);
+  if (r && !password && !allowsEverything(r)) throw restrictedError();
   const doc = await load(bytes, password);
   return save(doc);
 }

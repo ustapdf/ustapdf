@@ -1,6 +1,6 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
-import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, toBase64 } from '@ustapdf/core';
+import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf } from './app';
@@ -408,6 +408,16 @@ export function clearMarks() {
 }
 
 /* ------------------------------------------------------------------ text selection */
+
+// the author of a restricted PDF may not allow copying its text
+document.addEventListener('copy', (e) => {
+  const d = activeDoc();
+  if (!d || restrictionsOf(d.bytes)?.copying !== false) return;
+  const n = document.getSelection()?.anchorNode;
+  if (!(n instanceof Element ? n : n?.parentElement)?.closest('.textLayer')) return;
+  e.preventDefault();
+  toast(`🔒 ${t.noCopy}`, true);
+});
 
 let selTimer: any;
 function readSelection() {

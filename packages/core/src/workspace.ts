@@ -1,5 +1,6 @@
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { PdfToolError, knownPageCount } from './util.js';
+import { findRestrictions, restrictionsOf, type Restrictions } from './restrict.js';
 
 export interface HistoryEntry { label: string; at: number; bytes: Uint8Array; pageCount: number }
 
@@ -28,14 +29,14 @@ export type WorkspaceEvent =
   | { type: 'activated'; id: string; origin?: string }
   | { type: 'saved'; doc: DocEntry; path?: string; origin?: string };
 
-export interface DocSummary { id: string; name: string; path?: string; pages: number; version: number; unsaved: boolean; active: boolean; canUndo: boolean; canRedo: boolean; sizeKB: number }
+export interface DocSummary { id: string; name: string; path?: string; pages: number; version: number; unsaved: boolean; active: boolean; canUndo: boolean; canRedo: boolean; sizeKB: number; /** a restricted PDF that has not been unlocked: what it allows */ restricted?: Restrictions }
 
 async function countPages(bytes: Uint8Array): Promise<number> {
   // bytes written by ops/common save() carry their page count: no second full parse
   const known = knownPageCount(bytes);
   if (known !== undefined) return known;
   try {
-    const d = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    const d = await PDFDocument.load(bytes, { ...(await findRestrictions(bytes) ? { password: '' } : { ignoreEncryption: true }), updateMetadata: false });
     return d.getPageCount();
   } catch {
     return 0;
@@ -85,6 +86,7 @@ export class Workspace {
       id: d.id, name: d.name, path: d.path, pages: d.pageCount, version: d.version, unsaved: d.dirty,
       active: d.id === this.activeId, canUndo: d.history.length > 0, canRedo: d.future.length > 0,
       sizeKB: Math.round(d.bytes.byteLength / 102.4) / 10,
+      ...(restrictionsOf(d.bytes) ? { restricted: restrictionsOf(d.bytes) } : {}),
     };
   }
 
@@ -102,6 +104,7 @@ export class Workspace {
   async add(bytes: Uint8Array, name: string, o: { path?: string; activate?: boolean; dirty?: boolean; id?: string; origin?: string; pageCount?: number } = {}): Promise<DocEntry> {
     const id = o.id ?? `d${++this.seq}`;
     const now = Date.now();
+    await findRestrictions(bytes); // restrictionsOf() answers from now on
     const entry: DocEntry = {
       id, name: this.uniqueName(name.endsWith('.pdf') || name.endsWith('.PDF') ? name : `${name}.pdf`), path: o.path, bytes,
       pageCount: o.pageCount ?? await countPages(bytes), version: 1, dirty: o.dirty ?? !o.path, history: [], future: [], createdAt: now, updatedAt: now,
@@ -146,6 +149,7 @@ export class Workspace {
   }
 
   async commit(d: DocEntry, next: Uint8Array, label: string, origin?: string): Promise<DocEntry> {
+    await findRestrictions(next);
     d.history.push({ label, at: Date.now(), bytes: d.bytes, pageCount: d.pageCount });
     if (d.history.length > this.maxHistory) d.history.shift();
     d.trimmedForSize = this.trimHistory(d);

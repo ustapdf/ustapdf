@@ -3,7 +3,7 @@
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFString, PDFHexString } from '@cantoo/pdf-lib';
 import type { Engine, PageText, TextItem } from '../engine.js';
 import { pageFrame, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 
 export interface TocEntry {
   /** page (1-based) of the contents line */
@@ -112,7 +112,7 @@ function parseRow(r: Row): { title: string; printed: string } | undefined {
 
 /** The /PageLabels number tree as one label per page ("xiv", "12", "A-3"). */
 async function pageLabels(bytes: Uint8Array): Promise<string[] | undefined> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const root = doc.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict);
   if (!root) return undefined;
   const ranges: { start: number; dict: PDFDict }[] = [];

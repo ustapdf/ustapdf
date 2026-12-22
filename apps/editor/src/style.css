@@ -40,6 +40,7 @@ textarea { resize: vertical; }
 .tab { padding: 5px 10px; border-radius: 7px 7px 0 0; background: transparent; border: 1px solid transparent; border-bottom: none; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .tab.active { background: var(--panel); border-color: var(--line); }
 .tab .x { opacity: .5; border: none; background: none; padding: 0 2px; }
+.tab .lock { border: none; background: none; padding: 0 2px; }
 .tab .dirty { color: var(--accent); }
 
 .main { display: grid; grid-template-columns: 170px minmax(0, 1fr) 360px; min-height: 0; background: var(--panel); border-top: 1px solid var(--line); }

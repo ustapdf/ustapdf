@@ -14,7 +14,7 @@ import { Encodings, Font as AfmFont } from '@cantoo/pdf-lib/standard-fonts';
 import type { Engine } from '../engine.js';
 import type { FontProvider } from '../fonts.js';
 import { PdfToolError } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 import { rasterize } from './engineOps.js';
 
 const N = (s: string) => PDFName.of(s);
@@ -556,7 +556,7 @@ export async function checkPdfa(bytes: Uint8Array, level?: string): Promise<{ cl
 /* ------------------------------------------------------------------ accessibility */
 
 export async function checkAccessibility(engine: Engine | undefined, bytes: Uint8Array): Promise<{ score: number; passed: string[]; findings: Finding[]; note: string }> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const findings: Finding[] = [];
   const passed: string[] = [];
   const check = (ok: boolean, rule: string, okMsg: string, badMsg: string, severity: Finding['severity'] = 'error', count?: number) => {

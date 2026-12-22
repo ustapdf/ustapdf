@@ -40,6 +40,8 @@ jobs:
       id-token: write # npm provenance
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -113,6 +115,8 @@ jobs:
       contents: write # upload to the draft release
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -152,6 +156,8 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -234,6 +240,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -263,6 +271,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
       - uses: actions/setup-node@v5
         with:
           node-version: 22

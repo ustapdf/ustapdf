@@ -5,6 +5,8 @@ import { checkForUpdates } from './update';
 
 declare const __APP_VERSION__: string;
 export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
+declare const __APP_BUILD__: string;
+const APP_BUILD = typeof __APP_BUILD__ === 'string' ? __APP_BUILD__ : '';
 
 const REPO = 'https://github.com/ustapdf/ustapdf';
 const tr = lang === 'tr';
@@ -68,6 +70,7 @@ export function showAbout() {
     h('div', { class: 'aboutlogo', html: '<svg viewBox="0 0 32 32" width="56" height="56"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>' }),
     h('div', { class: 'aboutname' }, 'UstaPDF'),
     h('div', { class: 'muted' }, `${tr ? 'Sürüm' : 'Version'} ${APP_VERSION}`),
+    APP_BUILD ? h('div', { class: 'muted aboutbuild' }, `${tr ? 'Yapım' : 'Build'} ${APP_BUILD}`) : '',
     h('p', {}, tr
       ? 'Yapay zekâ uyumlu, ücretsiz ve açık kaynak PDF düzenleyici.'
       : 'A free, open-source, AI-ready PDF editor.'),

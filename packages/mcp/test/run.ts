@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, measure, office, pades, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, measure, office, pades, scan, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
@@ -1117,6 +1117,13 @@ async function main() {
     const shuffled = src.slice(0, 20).flatMap((w, i) => [w, src[i + 20]]);
     const ko = measure.textKept(src.join(' '), shuffled.join(' '));
     check(ko.share === 1 && ko.order < 0.2 && measure.textKept(src.join(' '), across.join(' ')).order === 1, `word order is measured: all words there, ${Math.round(ko.order * 100)}% of the order`);
+    // two paragraphs swapped: every word is there and nearly all neighbours too, but half of the text stands elsewhere
+    const para = (n: number) => Array.from({ length: 30 }, (_, i) => `par${n}soz${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
+    const p1 = para(1), p2 = para(2), p3 = para(3);
+    const sw = measure.textKept([...p1, ...p2, ...p3].join(' '), [...p2, ...p1, ...p3].join(' '));
+    const same = measure.textKept([...p1, ...p2, ...p3].join(' '), [...p1, ...p2, ...p3].join(' '));
+    check(sw.share === 1 && sw.order > 0.95 && sw.parts === 1 && Math.abs((sw.moved ?? 0) - 1 / 3) < 0.05 && same.parts === 0 && same.moved === 0, `swapped paragraphs are measured: ${sw.parts} part, ${Math.round((sw.moved ?? 0) * 100)}% of the text moved (neighbours ${Math.round(sw.order * 100)}%)`);
+    check(measure.textKept('bir iki uc', 'uc iki bir').moved === undefined, 'too little text to tell what moved: no figure is given');
     check(office.shownNumber(0.12, '0%') === '12%' && office.shownNumber(1250.5, '#,##0.00') === '1,250.50' && office.shownNumber(1250, '"₺"#,##0.00') === '₺1,250.00' && office.shownNumber(12.5, '0.0') === '12.5', 'spreadsheet numbers read the way they are shown');
     const xb = structure.toXlsx([{ name: 'T', rows: [['Kalem', 'Oran', 'Tutar'], ['a', '%12', '1.250,50'], ['b', '%8', '300,00']] }]);
     const kx = measure.textKept('Kalem Oran Tutar a %12 1.250,50 b %8 300,00', measure.textOfFile('xlsx', xb)!);
@@ -1151,6 +1158,32 @@ async function main() {
   const ms = (mo.data as any).scanned;
   check(ms?.pages?.join() === '6,20' && ms.checked === 20 && /Partly scanned: 2 of 20 page\(s\)/.test(mo.text) && /ocr pages="6,20"/.test(mo.text), '2 scanned pages among 20 are found and named');
   await call('close_document', {});
+  // a long document: every page is read, so one scanned page among a thousand is found
+  {
+    const { PDFDocument, StandardFonts } = await import('@cantoo/pdf-lib');
+    const long = await PDFDocument.create();
+    const f = await long.embedFont(StandardFonts.Helvetica);
+    for (let i = 1; i <= 1000; i++) long.addPage([595, 842]).drawText(`Page ${i} of the long report`, { x: 60, y: 760, size: 12, font: f });
+    const [pic] = await long.copyPages(await PDFDocument.load(await fs.readFile(path.join(out, 'tarama.pdf'))), [0]);
+    long.removePage(1); long.insertPage(1, pic);
+    await fs.writeFile(path.join(out, 'uzun.pdf'), await long.save());
+    const lo = await call('open_pdf', { path: 'uzun.pdf' });
+    const ls = (lo.data as any).scanned;
+    check(ls?.pages?.join() === '2' && ls.checked === 1000 && /ocr pages="2"/.test(lo.text), `one scanned page among 1,000 is found (${ls?.pages}, ${ls?.checked} pages read)`);
+    await call('close_document', {});
+    // scans near the start, the middle and the end, and twenty spread between them
+    const want = [...new Set([2, 499, 999, ...Array.from({ length: 20 }, (_, i) => 30 + i * 47)])].sort((x, y) => x - y);
+    const src = await PDFDocument.load(await fs.readFile(path.join(out, 'tarama.pdf')));
+    for (const n of want.filter((x) => x !== 2)) { const [pg] = await long.copyPages(src, [0]); long.removePage(n - 1); long.insertPage(n - 1, pg); }
+    await fs.writeFile(path.join(out, 'uzun-karma.pdf'), await long.save());
+    const ko = await call('open_pdf', { path: 'uzun-karma.pdf' });
+    check((ko.data as any).scanned?.pages?.join() === want.join(), `${want.length} scanned pages spread over 1,000 are all found`);
+    // a host that shows the document first reads a part at opening and the rest afterwards
+    const bytes = ctx.ws.get().bytes;
+    const head = await scan.scannedPages(ctx.engine, bytes, 1000, { to: 300 }), tail = await scan.scannedPages(ctx.engine, bytes, 1000, { from: 301 });
+    check([...(head?.pages ?? []), ...(tail?.pages ?? [])].join() === want.join() && head?.checked === 300 && tail?.checked === 700, 'read in two parts, the result is the same');
+    await call('close_document', {});
+  }
   await call('select_document', { doc: 'metin.pdf' });
 
   // replace_text preview: says how the text would change and changes nothing

@@ -260,36 +260,44 @@ export async function findPhotos(engine: Engine | undefined, bytes: Uint8Array, 
   return out;
 }
 
-/** Pages that are only a picture. checked < total: a long document, of which evenly spread pages were looked at. */
-export interface ScannedPages { pages: number[]; checked: number; total: number }
+/**
+ * Pages that are only a picture. checked: how many pages were read (all of them, unless the caller
+ * asked for a part). unseen: textless pages among `pages` that were not looked at, so an empty one
+ * may be among them.
+ */
+export interface ScannedPages { pages: number[]; checked: number; total: number; unseen?: number; /** pages whose text could not be read */ unread?: number[] }
 const INK_LOOKS = 40;
 
 /**
- * Which pages are scans, without OCR: no text, but something drawn. Every page is read up to `limit`
- * pages (reading text is quick); beyond that, `limit` pages spread over the document.
+ * Which pages are scans, without OCR: no text, but something drawn. The text of every page is read:
+ * a sample would miss a scanned page between two that were read. `from`/`to` (1-based, inclusive)
+ * read a part, for a host that finishes the rest later. Looking at a page is about a hundred times
+ * slower than reading its text, so of many textless pages `looks` are looked at; the others are
+ * taken as scans (reading an empty page finds nothing, missing a scan loses its text) and counted
+ * in `unseen`.
  */
-export async function scannedPages(engine: Engine | undefined, bytes: Uint8Array, pageCount: number, limit = 300): Promise<ScannedPages | undefined> {
+export async function scannedPages(engine: Engine | undefined, bytes: Uint8Array, pageCount: number, o: { from?: number; to?: number; looks?: number } = {}): Promise<ScannedPages | undefined> {
   if (!engine || pageCount < 1) return undefined;
-  try {
-    const n = Math.min(pageCount, limit);
-    const picks = n === pageCount ? Array.from({ length: n }, (_, i) => i + 1)
-      : [...new Set(Array.from({ length: n }, (_, i) => 1 + Math.round((i * (pageCount - 1)) / (n - 1))))];
-    const textless: number[] = [];
-    for (const p of picks) if ((await engine.pageText(bytes, p)).text.replace(/\s/g, '').length < 3) textless.push(p);
-    if (!textless.length) return undefined;
-    // an empty page is not a scan: something must be drawn on it. Looking is slower than reading text,
-    // so of many textless pages only some are looked at and the rest follow the majority.
-    let pages = textless;
-    if (engine.renderPixels) {
-      const look = textless.length <= INK_LOOKS ? textless : Array.from({ length: INK_LOOKS }, (_, i) => textless[Math.round((i * (textless.length - 1)) / (INK_LOOKS - 1))]);
-      const drawn = new Set<number>();
-      for (const p of look) if (inkRatio(await engine.renderPixels(bytes, p, { dpi: 24 })) > 0.0015) drawn.add(p);
-      const most = drawn.size * 2 >= look.length;
-      const looked = new Set(look);
-      pages = textless.filter((p) => (looked.has(p) ? drawn.has(p) : most));
+  const from = Math.max(1, o.from ?? 1), to = Math.min(pageCount, o.to ?? pageCount);
+  if (to < from) return undefined;
+  const textless: number[] = [], unread: number[] = [];
+  for (let p = from; p <= to; p++) {
+    try { if ((await engine.pageText(bytes, p)).text.replace(/\s/g, '').length < 3) textless.push(p); } catch { unread.push(p); }
+  }
+  let pages = textless, unseen = 0;
+  if (textless.length && engine.renderPixels) {
+    const max = o.looks ?? INK_LOOKS;
+    const look = textless.length <= max ? textless : Array.from({ length: max }, (_, i) => textless[Math.round((i * (textless.length - 1)) / (max - 1))]);
+    const looked = new Set(look), drawn = new Set<number>();
+    for (const p of look) {
+      try { if (inkRatio(await engine.renderPixels(bytes, p, { dpi: 24 })) > 0.0015) drawn.add(p); } catch { looked.delete(p); }
     }
-    return pages.length ? { pages, checked: picks.length, total: pageCount } : undefined;
-  } catch { return undefined; }
+    unseen = textless.length - looked.size;
+    // nothing drawn on any page looked at: the others are not called scans on no evidence (unseen still counts them)
+    pages = drawn.size ? textless.filter((p) => !looked.has(p) || drawn.has(p)) : [];
+  }
+  if (!pages.length && !unseen && !unread.length) return undefined;
+  return { pages, checked: to - from + 1, total: pageCount, ...(unseen ? { unseen } : {}), ...(unread.length ? { unread } : {}) };
 }
 
 /** [1,2,3,7] → "1-3,7", the form every pages parameter takes. */

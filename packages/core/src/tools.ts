@@ -68,6 +68,8 @@ export interface ToolContext {
   workflows?: WorkflowStore;
   /** the user's own time-stamp server (and login), used when a call gives none */
   tsa?: { url?: string; username?: string; password?: string };
+  /** pages open_pdf reads to find scans (default: all). A host that sets it finishes with scan.scannedPages({ from }) */
+  scanAtOpen?: number;
   /**
    * What an AI may read through this context (#12): only these pages, no page images, at most
    * this many pages per call. Applies to the tools that return document content.
@@ -280,7 +282,7 @@ export interface ConversionQuality {
   /** what is not carried over: images, layout, outsideTables, vectors, fonts, text, noText */
   lost: string[];
   /** counted in the file that was written: the source's words found there, and tables */
-  measured?: { words: number; kept: number; share: number; /** share of neighbouring words that stayed neighbours (reading order) */ order?: number; tablesFound?: number; tablesWritten?: number };
+  measured?: { words: number; kept: number; share: number; /** share of neighbouring words that stayed neighbours (reading order) */ order?: number; /** share of the text standing in another place than in the source, and in how many parts (absent: cannot be told) */ moved?: number; parts?: number; tablesFound?: number; tablesWritten?: number };
 }
 /** Cells that may be numbers but were written as text, because the decimal sign cannot be told. */
 const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" are kept as text: nothing in the table shows whether the comma or the point is the decimal sign, and a guess would change the value.`;
@@ -288,7 +290,7 @@ const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" ar
 function qualityText(q: ConversionQuality): string {
   const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
-  const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}`
+  const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}${m.parts ? ` ⚠ moved: ${m.parts} part(s), ${Math.max(1, Math.round((m.moved ?? 0) * 100))}% of the text, stand in another place than in the source (paragraphs, columns or pages in another order)` : ''}`
     : q.text === 'unknown' ? 'text and tables: not known (the written file could not be read back to count)' : `text and tables ${q.text} (not measured)`;
   return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}`;
 }
@@ -297,7 +299,7 @@ function withMeasure(q: ConversionQuality, source: string | undefined, result: s
   // nothing to compare with: the grade is then not known, and must not stay at what this kind of conversion usually gives
   if (source === undefined || result === undefined) { q.text = 'unknown'; return q; }
   const k = measure.textKept(source, result);
-  q.measured = { ...k, share: Math.round(k.share * 1000) / 1000, order: Math.round(k.order * 1000) / 1000, ...(tables ? { tablesFound: tables.found, tablesWritten: tables.written } : {}) };
+  q.measured = { ...k, share: Math.round(k.share * 1000) / 1000, order: Math.round(k.order * 1000) / 1000, ...(k.moved !== undefined ? { moved: Math.round(k.moved * 1000) / 1000, parts: k.parts } : {}), ...(tables ? { tablesFound: tables.found, tablesWritten: tables.written } : {}) };
   if (!k.words) { q.text = 'not kept'; if (!q.lost.includes('noText')) q.lost.unshift('noText'); }
   else q.text = k.share >= 0.97 ? 'kept' : k.share >= 0.5 ? 'partly' : 'not kept';
   return q;
@@ -333,7 +335,8 @@ export const tools: ToolDef[] = [
       // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
       const brokenText = !restricted && !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
       // pages without text but with something drawn on them: a scan
-      const scanned = brokenText ? undefined : await scan.scannedPages(ctx.engine, bytes, info.pageCount);
+      // every page is read (a sample would miss a scan between two pages read); a host that finishes later reads the first ones here
+      const scanned = brokenText ? undefined : await scan.scannedPages(ctx.engine, bytes, info.pageCount, { to: ctx.scanAtOpen });
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
@@ -346,7 +349,9 @@ export const tools: ToolDef[] = [
       if (scanned) {
         const all = scanned.checked === scanned.total, n = scanned.pages.length;
         const list = scan.pageRanges(scanned.pages);
-        r.text += `\n⚠ ${n === scanned.checked ? 'Looks scanned' : 'Partly scanned'}: ${n} of ${all ? `${scanned.total} page(s)` : `the ${scanned.checked} pages looked at (of ${scanned.total})`} have no text, only a picture${n < scanned.checked && list.length <= 80 ? ` (${n === 1 ? 'page' : 'pages'} ${list})` : ''}, so search, copy and text tools find nothing there. Next: ocr${all && n < scanned.total && list.length <= 80 ? ` pages="${list}"` : ''} makes ${n === scanned.checked ? 'it' : 'them'} searchable and leaves the pages looking the same (mode="editable" turns the words into real text); pages that already have text are left alone.`;
+        if (n) r.text += `\n⚠ ${n === scanned.total ? 'Looks scanned' : 'Partly scanned'}: ${n} of ${all ? `${scanned.total} page(s)` : `the first ${scanned.checked} pages (of ${scanned.total}; the others were not read yet)`} have no text, only a picture${n < scanned.checked && list.length <= 80 ? ` (${n === 1 ? 'page' : 'pages'} ${list})` : ''}, so search, copy and text tools find nothing there. Next: ocr${all && n < scanned.total && list.length <= 80 ? ` pages="${list}"` : ''} makes ${n === scanned.total ? 'it' : 'them'} searchable and leaves the pages looking the same (mode="editable" turns the words into real text); pages that already have text are left alone.`;
+        if (scanned.unseen) r.text += `\n${n ? 'Of these' : '⚠ Not checked'}: ${scanned.unseen} page(s) without text were not looked at${n ? ', so empty pages may be among them' : '; the ones looked at were empty, these may be empty or scans'}.`;
+        if (scanned.unread?.length) r.text += `\n⚠ The text of ${scanned.unread.length} page(s) could not be read (${scan.pageRanges(scanned.unread).slice(0, 80)}): whether they are scans is not known.`;
         r.data = { ...(r.data as object), scanned };
       }
       if (damage) {

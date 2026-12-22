@@ -557,14 +557,15 @@ export const tools: ToolDef[] = [
     annotations: { readOnly: true, idempotent: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
-      const hits = await eng.searchText(ctx.engine, d.bytes, a.query, a);
+      const limit = a.limit ?? 500;
+      const hits = await eng.searchText(ctx.engine, d.bytes, a.query, { ...a, limit });
       const byPage = new Map<number, number>();
       hits.forEach((h) => byPage.set(h.page, (byPage.get(h.page) ?? 0) + 1));
       return {
         text: hits.length
-          ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more in data` : '')
+          ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more in data` : '') + (hits.truncated ? `\n⚠ Stopped at ${limit} matches: there are more. Raise limit or narrow pages to see them.` : '')
           : 'No matches.',
-        data: { count: hits.length, hits },
+        data: { count: hits.length, truncated: !!hits.truncated, hits: hits.map(({ runs, baselines, start, end, ...h }) => h) },
       };
     },
   }),
@@ -1130,9 +1131,12 @@ export const tools: ToolDef[] = [
     annotations: { destructive: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
-      const areas: { page: number; rects: Rect[]; label?: string }[] = [...(a.areas ?? [])];
-      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) areas.push({ page: h.page, rects: h.rects, label: h.text });
-      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) areas.push({ page: h.page, rects: h.rects, label: `${h.kind}: ${h.text}` });
+      const areas: (eng.RedactArea & { label?: string })[] = [...(a.areas ?? [])];
+      // every match, however many: the boxes measured from the page's glyphs, or the whole run when a match cannot be measured
+      let wholeRuns = 0;
+      const take = (h: eng.SearchHit, label: string) => { if (!h.exact) wholeRuns++; areas.push({ page: h.page, rects: eng.redactRects(h), text: true, label }); };
+      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) take(h, h.text);
+      if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) take(h, `${h.kind}: ${h.text}`);
       if (!areas.length) return { text: 'Nothing matched — no changes made.' };
       if (a.preview) {
         const e = needEngine(ctx);
@@ -1151,12 +1155,15 @@ export const tools: ToolDef[] = [
           data: { preview: true, pages, areas },
         };
       }
-      let pagesDone: number[] = [];
+      let pagesDone: number[] = [], open = 0;
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
         const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata });
-        pagesDone = x.pages;
+        pagesDone = x.pages; open = x.open;
         return x.bytes;
       });
+      if (wholeRuns) r.text += `\n${wholeRuns} match(es) could not be measured inside their line (rotated text, or a font whose characters cannot be read from the page): the whole run of text they are in was removed.`;
+      if (open) r.text += `\n⚠ ${open} area(s) still touch other content at their edge (text set very tight, or text over a picture): look at those pages with render_page before saving.`;
+      r.data = { ...(r.data as object), redacted: areas.length, wholeRuns, touching: open };
       r.text += `\nRedacted pages: ${pagesDone.join(', ')} (now image-only; run ocr if they must stay searchable).${a.metadata === false ? '' : ' Document metadata cleared.'} Bookmark titles and attachments are not touched: use sanitize / set_outline if they hold the same data.`;
       return r;
     },

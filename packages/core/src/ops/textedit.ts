@@ -180,17 +180,19 @@ export interface ReplaceEffects {
   squeezed: number;
   /** replacements that run past the edge of their column */
   overflows: number;
+  /** matches in rotated text: no new text could be written there */
+  rotated: number;
 }
 
 export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; effects: ReplaceEffects; note: string }> {
   const e = needPixels(engine);
-  let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? 500 : Math.min(o.limit ?? 500, 500) });
+  let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? undefined : o.limit });
   if (o.area) {
     const a = o.area;
     const overlap = (r: Rect) => r.x < a.x + a.width && r.x + r.width > a.x && r.y < a.y + a.height && r.y + r.height > a.y;
     hits = hits.filter((h) => h.rects.length && overlap(h.rects[0]))
       .sort((p, q) => Math.abs(p.rects[0].y - a.y) - Math.abs(q.rects[0].y - a.y) || Math.abs(p.rects[0].x - a.x) - Math.abs(q.rects[0].x - a.x))
-      .slice(0, Math.min(o.limit ?? 500, 500));
+      .slice(0, o.limit ?? Infinity);
     if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`, { next: 'check the area with get_text_layout, or call again without area' });
   }
   if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`, { why: 'the text is spelled differently in the file (spaces, hyphenation, letter case), split over lines, or the page is a scan without a text layer', next: 'search_text with a shorter part of it, or get_text to see the exact text; on a scanned page run ocr first (mode editable to edit it)' });
@@ -198,6 +200,9 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
   // collect drawing jobs from the original rendering
   type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string; box?: InkBox; scan?: boolean };
   const jobs: Job[] = [];
+  // secure: what is removed for each match, measured (or its whole run); and the matches no new text can be drawn for
+  const remove: { page: number; rects: Rect[] }[] = [];
+  let rotated = 0;
   const ptCache = new Map<number, PageText>();
   for (const h of hits) {
     if (!h.rects.length) continue;
@@ -207,7 +212,13 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const rect = h.rects[0];
     const its = itemsUnder(pt, rect);
     const item = its[0];
-    if (item && item.baseline === undefined) continue; // rotated text: not supported
+    if (item && item.baseline === undefined) {
+      // rotated text: the new text cannot be drawn. With secure the old text is still removed, and it is said.
+      rotated++;
+      if (o.secure) remove.push({ page: h.page, rects: h.runs });
+      continue;
+    }
+    if (o.secure) remove.push({ page: h.page, rects: h.exact ? h.rects : h.runs });
     const size = o.size ?? item?.fontSize ?? rect.height;
     const fm = o.font ? { family: o.font, bold: /bold/i.test(o.font), italic: /italic/i.test(o.font) } : matchFamily(item ?? {});
     const all = h.rects;
@@ -219,21 +230,21 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const baseline = item?.baseline ?? rect.y + rect.height * 0.8;
     // text positions from pdf.js are estimates: snap the first rect to the real ink
     const snapped = snapToInk(px, rect, bg, size);
+    // a match over two lines: each part lies on its own line
+    const lineOf = (r: Rect) => (r === rect ? baseline : h.baselines[all.indexOf(r)] ?? r.y + r.height * 0.8);
     const cover = (r: Rect): Rect => {
       // reach below the baseline far enough for descenders and cedillas (ç ş ğ)
-      const bottom = Math.max(r.y + r.height, baseline + size * 0.3);
+      const bottom = Math.max(r.y + r.height, lineOf(r) + size * 0.3);
       return { x: r.x, y: r.y, width: r.width, height: bottom - r.y };
     };
     const inkB = inkBox(px, { x: union.x, y: union.y, width: union.x2 - union.x, height: union.y2 - union.y }, bg, size);
-    for (const r of all) jobs.push({ box: r === rect ? inkB : undefined, page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline, width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
+    for (const r of all) jobs.push({ box: r === rect ? inkB : undefined, page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline: lineOf(r), width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
   }
   const fit = o.fit ?? 'reflow';
-  if (!jobs.length) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support', { next: 'cover the old text with whiteout and write the new text with add_text (rotate as needed)' });
+  if (!jobs.length && !(o.secure && remove.length)) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support', { next: 'cover the old text with whiteout and write the new text with add_text (rotate as needed)' });
   let src = bytes;
   if (o.secure) {
-    const byPage = new Map<number, Rect[]>();
-    for (const j of jobs) byPage.set(j.page, [...(byPage.get(j.page) ?? []), j.rect]);
-    src = (await redact(e, src, [...byPage].map(([page, rects]) => ({ page, rects })), 200, { metadata: false })).bytes;
+    src = (await redact(e, src, remove.map((x) => ({ ...x, text: true })), 200, { metadata: false })).bytes;
   }
   const doc = await load(src);
   const report: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[] = [];
@@ -488,12 +499,13 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
   const covered = jobs.filter((j) => !handled.has(j) && j.text).length - scanned;
   return {
     bytes: await save(doc), replaced: report.length, matches: report,
-    effects: { direct: jobs.filter((j) => handled.has(j) && j.text).length, covered: Math.max(0, covered), scanned, shrunk, reflowLines, squeezed, overflows: overflows.length },
+    effects: { rotated, direct: jobs.filter((j) => handled.has(j) && j.text).length, covered: Math.max(0, covered), scanned, shrunk, reflowLines, squeezed, overflows: overflows.length },
     note: [
       o.secure ? 'The original text was removed (affected pages were redacted to an image, with the new text drawn on top).' : '',
       removedGlyphs ? `The old text was removed from the page content (${removedGlyphs} glyphs).` : '',
       reflowLines ? `The rest of ${reflowLines} line(s) moved to follow the new text${squeezed ? ` (${squeezed} condensed slightly to stay inside the column)` : ''}.` : '',
       overflows.length ? `Too long for its line, runs past the column edge: ${overflows.join('; ')} — use a shorter replacement or edit the paragraph with redact + add_text.` : '',
+      rotated ? (o.secure ? `⚠ ${rotated} match(es) are in rotated text: the old text was removed with its whole run, but the new text was NOT written there (add it with add_text, rotated).` : `⚠ ${rotated} match(es) are in rotated text and were left as they are (replace_text cannot write rotated text): cover them with whiteout and write the new text with add_text.`) : '',
       scanned ? `${scanned} match(es) are on a scanned page (an invisible OCR layer over an image): the image text was covered with its background colour and the new text drawn on top.` : '',
       covered > 0 && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (form XObjects / Type3 fonts): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
     ].filter(Boolean).join(' '),

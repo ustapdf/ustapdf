@@ -271,7 +271,7 @@ function replaceEffectsText(e: textedit.ReplaceEffects, secure: boolean): string
 }
 
 /** What a conversion keeps: how it looks, its text and tables, and how well the result can be edited. */
-export type Kept = 'kept' | 'partly' | 'not kept';
+export type Kept = 'kept' | 'partly' | 'not kept' | 'unknown';
 export interface ConversionQuality {
   /** what did the conversion */
   engine: string;
@@ -280,7 +280,7 @@ export interface ConversionQuality {
   /** what is not carried over: images, layout, outsideTables, vectors, fonts, text, noText */
   lost: string[];
   /** counted in the file that was written: the source's words found there, and tables */
-  measured?: { words: number; kept: number; share: number; tablesFound?: number; tablesWritten?: number };
+  measured?: { words: number; kept: number; share: number; /** share of neighbouring words that stayed neighbours (reading order) */ order?: number; tablesFound?: number; tablesWritten?: number };
 }
 /** Cells that may be numbers but were written as text, because the decimal sign cannot be told. */
 const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" are kept as text: nothing in the table shows whether the comma or the point is the decimal sign, and a guess would change the value.`;
@@ -288,14 +288,16 @@ const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" ar
 function qualityText(q: ConversionQuality): string {
   const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
-  const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})` : `text and tables ${q.text} (not measured)`;
+  const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}`
+    : q.text === 'unknown' ? 'text and tables: not known (the written file could not be read back to count)' : `text and tables ${q.text} (not measured)`;
   return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}`;
 }
 /** Put a measurement into the report: the text grade then comes from what was counted. */
 function withMeasure(q: ConversionQuality, source: string | undefined, result: string | undefined, tables?: { found: number; written?: number }): ConversionQuality {
-  if (source === undefined || result === undefined) return q;
+  // nothing to compare with: the grade is then not known, and must not stay at what this kind of conversion usually gives
+  if (source === undefined || result === undefined) { q.text = 'unknown'; return q; }
   const k = measure.textKept(source, result);
-  q.measured = { ...k, share: Math.round(k.share * 1000) / 1000, ...(tables ? { tablesFound: tables.found, tablesWritten: tables.written } : {}) };
+  q.measured = { ...k, share: Math.round(k.share * 1000) / 1000, order: Math.round(k.order * 1000) / 1000, ...(tables ? { tablesFound: tables.found, tablesWritten: tables.written } : {}) };
   if (!k.words) { q.text = 'not kept'; if (!q.lost.includes('noText')) q.lost.unshift('noText'); }
   else q.text = k.share >= 0.97 ? 'kept' : k.share >= 0.5 ? 'partly' : 'not kept';
   return q;
@@ -934,8 +936,10 @@ export const tools: ToolDef[] = [
       const map = r.offset !== undefined || r.romanOffset !== undefined
         ? `PDF page = printed${r.offset !== undefined ? ` ${r.offset >= 0 ? '+' : '−'} ${Math.abs(r.offset)}${r.offsetRange && r.offsetRange[0] !== r.offsetRange[1] ? ` at first, drifting between ${r.offsetRange[0]} and ${r.offsetRange[1]} through the book` : ''}` : ' (arabic: not found)'}${r.romanOffset !== undefined ? `; roman numerals ${r.romanOffset >= 0 ? '+' : '−'} ${Math.abs(r.romanOffset)}` : ''}`
         : r.entries.some((x) => x.how === 'label') ? 'by the page labels' : 'page numbers could not be matched to PDF pages';
-      const summary = `${r.entries.length} contents line(s) on page(s) ${r.tocPages.join(', ')}; ${found} matched (${map})${already ? `, ${already} already linked` : ''}${missing.length ? `, ${missing.length} not matched` : ''}.`;
-      const sample = r.entries.filter((x) => x.target).slice(0, 12).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed} → page ${x.target}${x.how === 'nearby' ? ' (title found nearby)' : ''}`).join('\n');
+      const confirmed = r.entries.filter((x) => x.target && x.verified === true).length, unconfirmed = r.entries.filter((x) => x.target && x.verified === false).length;
+      const summary = `${r.entries.length} contents line(s) on page(s) ${r.tocPages.join(', ')}; ${found} matched (${map})${already ? `, ${already} already linked` : ''}${missing.length ? `, ${missing.length} not matched` : ''}.`
+        + `\n${confirmed} of ${found} target(s) confirmed: the title stands on the page the link leads to.${unconfirmed ? ` ⚠ ${unconfirmed} could not be confirmed (the title was not found on or near that page): these links follow the page number only and may be off.` : ''}`;
+      const sample = r.entries.filter((x) => x.target).slice(0, 12).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed} → page ${x.target}${x.how === 'nearby' ? ' (title found nearby)' : ''}${x.verified === false ? ' ⚠ title not found there: by page number only' : ''}`).join('\n');
       const unmatched = missing.slice(0, 6).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed}`).join('\n');
       const details = `${sample ? `\n${sample}` : ''}${unmatched ? `\nNot matched:\n${unmatched}` : ''}`;
       if (a.dryRun || found - already === 0) {

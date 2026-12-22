@@ -236,6 +236,8 @@
     "kept": "kept",
     "partly": "partly",
     "notKept": "not kept",
+    "notKnown": "not known",
+    "convOrder": "⚠ Order: only {p}% of neighbouring words are still next to each other. The text may have been written in another order (tables or columns).",
     "convLost": "Not carried over",
     "convNotes": "Details ({n})",
     "convEngine": "Converted by: {engine}",

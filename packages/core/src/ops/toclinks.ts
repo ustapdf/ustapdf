@@ -1,5 +1,6 @@
 /* Link a printed table of contents: find its "Title ..... 12" lines, work out which PDF page each printed page
  * number is, and add a link annotation on each line. Works for any document whose contents pages are plain text. */
+import { buildLines } from './structure.js';
 import { PDFArray, PDFDict, PDFName, PDFNumber, PDFString, PDFHexString } from '@cantoo/pdf-lib';
 import type { Engine, PageText, TextItem } from '../engine.js';
 import { pageFrame, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
@@ -17,6 +18,8 @@ export interface TocEntry {
   target?: number;
   /** how the target was found: page label, offset, or offset corrected by finding the title nearby */
   how?: 'label' | 'offset' | 'nearby';
+  /** the title was found on the target page (true), was looked for and not found there (false), or is too short to look for (undefined) */
+  verified?: boolean;
   /** already a link there: left as it is */
   linked?: boolean;
 }
@@ -72,24 +75,9 @@ export function fold(s: string): string {
 
 interface Row { items: TextItem[]; x: number; y: number; right: number; bottom: number; text: string }
 
-/** Group a page's text runs into visual rows. */
+/** A page's text as visual rows: the lines every other reader of structure uses (grouped by baseline, columns in reading order). */
 function rows(pt: PageText): Row[] {
-  const items = pt.items.filter((i) => i.str.trim() && i.height > 0).sort((a, b) => a.y - b.y || a.x - b.x);
-  const out: Row[] = [];
-  for (const it of items) {
-    const mid = it.y + it.height / 2;
-    const r = out.find((o) => Math.abs((o.y + o.bottom) / 2 - mid) < Math.max(2, Math.min(o.bottom - o.y, it.height) * 0.45));
-    if (r) {
-      r.items.push(it);
-      r.x = Math.min(r.x, it.x); r.y = Math.min(r.y, it.y);
-      r.right = Math.max(r.right, it.x + it.width); r.bottom = Math.max(r.bottom, it.y + it.height);
-    } else out.push({ items: [it], x: it.x, y: it.y, right: it.x + it.width, bottom: it.y + it.height, text: '' });
-  }
-  for (const r of out) {
-    r.items.sort((a, b) => a.x - b.x);
-    r.text = r.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
-  }
-  return out.sort((a, b) => a.y - b.y);
+  return buildLines(pt).map((l) => ({ items: l.items, x: l.x0, y: l.y, right: l.x1, bottom: l.y + l.height, text: l.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim() }));
 }
 
 /** A contents line: some title, then (after spaces or dot leaders) a page number at the end. */
@@ -263,6 +251,8 @@ export async function linkTableOfContents(engine: Engine | undefined, bytes: Uin
       if (target < 1 || target > count) continue;
       e.target = target;
       e.how = hit !== undefined && hit !== v + start ? 'nearby' : 'offset';
+      // found where it points, or only placed there by its page number: the two must not look the same
+      e.verified = fold(e.title).length < 5 ? undefined : hit !== undefined ? true : search ? false : await hasTitle(target, e.title);
       if (hit !== undefined) cur = hit - v;
       seen.push(cur);
       last = Math.max(last, target);
@@ -285,6 +275,7 @@ export async function linkTableOfContents(engine: Engine | undefined, bytes: Uin
     for (const e of sample) if (await hasTitle(e.target!, e.title)) ok++;
     useLabels = sample.length > 0 && ok >= Math.max(1, Math.ceil(sample.length * 0.3));
     if (!useLabels) for (const e of entries) { e.target = undefined; e.how = undefined; }
+    else for (const e of entries) if (e.target) e.verified = fold(e.title).length < 5 ? undefined : await hasTitle(e.target, e.title);
   }
   if (!useLabels) {
     // a given offset is for the arabic numbers; roman front matter keeps its own, found automatically

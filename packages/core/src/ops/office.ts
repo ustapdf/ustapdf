@@ -385,6 +385,26 @@ export function excelHeaderBlocks(code: string | undefined, sheet: string, file?
   return [{ type: 'table', border: false, widths: [1, 1, 1], rows: [{ cells }] }];
 }
 
+/**
+ * A number the way its format shows it: decimals, thousands, percent and quoted text such as a currency.
+ * Only the plain positive section of the format is read; anything else gives the number as it is stored.
+ */
+export function shownNumber(v: number, code: string): string {
+  const sec = code.split(';')[0];
+  const lit: string[] = [];
+  const bare = sec.replace(/"([^"]*)"/g, (_, x) => { lit.push(x); return '\u0001'; }).replace(/\\(.)/g, (_, x) => { lit.push(x); return '\u0001'; }).replace(/\[[^\]]*\]|_.|\*./g, '');
+  const m = /^([\u0001 ]*)([#0,]*)(?:\.(0+)(#*))?(%?)([\u0001 ]*)$/.exec(bare);
+  if (!m || !/[0#]/.test(m[2] + (m[3] ?? ''))) return String(v);
+  const pct = !!m[5], dec = (m[3] ?? '').length, grouped = m[2].includes(',');
+  const n = pct ? v * 100 : v;
+  let [int, frac = ''] = Math.abs(n).toFixed(dec + (m[4] ?? '').length).split('.');
+  if (m[4]) frac = frac.replace(new RegExp(`0{0,${m[4].length}}$`), '');
+  if (grouped) int = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  let k = 0;
+  const put = (x: string) => x.replace(/\u0001/g, () => lit[k++] ?? '');
+  return `${put(m[1])}${n < 0 ? '-' : ''}${int}${frac ? `.${frac}` : ''}${pct ? '%' : ''}${put(m[6])}`;
+}
+
 export function xlsxSheets(bytes: Uint8Array): Sheet[] {
   const files = unzip(bytes);
   const wb = root(parseXml(text(files.get('xl/workbook.xml'))));
@@ -399,6 +419,9 @@ export function xlsxSheets(bytes: Uint8Array): Sheet[] {
     const id = Number(attr(xf, 'numFmtId') ?? 0);
     return (id >= 14 && id <= 22) || (customFmt.has(id) && /[dy]/i.test(customFmt.get(id)!.replace(/"[^"]*"/g, '')) && !/^\[?h/i.test(customFmt.get(id)!));
   });
+  // number formats: a cell reads the way a spreadsheet shows it (12% and not 0.12, 12.50 and not 12.5)
+  const BUILT_IN: Record<number, string> = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%' };
+  const xfFormat = kids(kid(styles, 'cellXfs'), 'xf').map((xf) => { const id = Number(attr(xf, 'numFmtId') ?? 0); return customFmt.get(id) ?? BUILT_IN[id] ?? ''; });
   const sheets: Sheet[] = [];
   for (const s of kids(kid(wb, 'sheets'), 'sheet')) {
     if (attr(s, 'state') === 'hidden') continue;
@@ -420,7 +443,8 @@ export function xlsxSheets(bytes: Uint8Array): Sheet[] {
         else if ((!tt || tt === 'n') && v !== '' && xfDate[Number(attr(c, 's') ?? 0)]) {
           const d = new Date(Math.round((Number(v) - 25569) * 86400000));
           if (!Number.isNaN(d.getTime())) val = d.toISOString().slice(0, 10);
-        } else if ((!tt || tt === 'n') && v !== '' && /^-?\d+\.\d{6,}$/.test(v)) val = String(Math.round(Number(v) * 1e6) / 1e6);
+        } else if ((!tt || tt === 'n') && v !== '' && xfFormat[Number(attr(c, 's') ?? 0)] && Number.isFinite(Number(v))) val = shownNumber(Number(v), xfFormat[Number(attr(c, 's') ?? 0)]);
+        else if ((!tt || tt === 'n') && v !== '' && /^-?\d+\.\d{6,}$/.test(v)) val = String(Math.round(Number(v) * 1e6) / 1e6);
         cells[ci] = val;
       });
       grid[r] = Array.from(cells, (x) => x ?? '');

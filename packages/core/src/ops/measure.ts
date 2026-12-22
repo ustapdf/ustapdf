@@ -45,16 +45,31 @@ export function textOfFile(kind: string | undefined, bytes: Uint8Array): string 
   return undefined;
 }
 
-export interface TextKept { /** words in the source */ words: number; /** of those, found in the result */ kept: number; /** kept / words, 0..1 */ share: number }
+export interface TextKept {
+  /** words in the source */ words: number; /** of those, found in the result */ kept: number; /** kept / words, 0..1 */ share: number;
+  /** of the source's pairs of neighbouring words, the share that are neighbours in the result too (0..1): low when the text was put in another order */
+  order: number;
+}
 
-/** Count the source's words in the result (each occurrence once). */
+/**
+ * Count the source's words in the result (each occurrence once), and how much of their order is kept.
+ * A word the source breaks at a line end ("düzen-" + "leme") counts as kept when the result has it whole.
+ */
 export function textKept(source: string, result: string): TextKept {
+  const res = wordsOf(result);
   const have = new Map<string, number>();
-  for (const w of wordsOf(result)) have.set(w, (have.get(w) ?? 0) + 1);
+  for (const w of res) have.set(w, (have.get(w) ?? 0) + 1);
+  const take = (w: string) => { const n = have.get(w); if (!n) return false; have.set(w, n - 1); return true; };
   const src = wordsOf(source);
-  let kept = 0;
-  for (const w of src) { const n = have.get(w); if (n) { kept++; have.set(w, n - 1); } }
-  return { words: src.length, kept, share: src.length ? kept / src.length : 0 };
+  const found = src.map(take);
+  for (let i = 0; i + 1 < src.length; i++) if (!found[i] && !found[i + 1] && take(src[i] + src[i + 1])) { found[i] = found[i + 1] = true; i++; }
+  const kept = found.filter(Boolean).length;
+  // order: neighbours in the source that are neighbours in the result
+  const pairs = new Map<string, number>();
+  for (let i = 0; i + 1 < res.length; i++) { const k = `${res[i]}\u0000${res[i + 1]}`; pairs.set(k, (pairs.get(k) ?? 0) + 1); }
+  let near = 0;
+  for (let i = 0; i + 1 < src.length; i++) { const k = `${src[i]}\u0000${src[i + 1]}`, n = pairs.get(k); if (n) { near++; pairs.set(k, n - 1); } }
+  return { words: src.length, kept, share: src.length ? kept / src.length : 0, order: src.length > 1 ? near / (src.length - 1) : 1 };
 }
 
 /** Tables in a written file. */

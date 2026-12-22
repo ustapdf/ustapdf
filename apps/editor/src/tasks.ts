@@ -77,20 +77,21 @@ async function readScan(mode: 'searchable' | 'editable', pages?: string) {
 
 /* ------------------------------------------------------------------ what a conversion kept */
 
-const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '✕' };
+const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '✕', unknown: '?' };
 
 /** The report of a conversion (looks, text, editing, what was left out), or nothing for other results. */
 export function qualityBox(r: ToolResult): HTMLElement | null {
-  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
+  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; order?: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
   const q = d?.quality;
   if (!q) return null;
-  const level = (v: string) => (v === 'kept' ? t.kept : v === 'partly' ? t.partly : t.notKept);
+  const level = (v: string) => (v === 'kept' ? t.kept : v === 'partly' ? t.partly : v === 'unknown' ? t.notKnown : t.notKept);
   const row = (label: string, v: string, value = level(v)) => h('div', { class: `qrow q-${v.replace(' ', '')}` }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK[v] ?? ''), h('span', {}, label), h('strong', {}, value));
   const m = q.measured;
   const lost = q.lost.map((k) => (t as Record<string, string>)[`lost_${k}`] ?? k);
   return h('div', { class: 'quality' },
     row(t.convText, q.text, m?.words ? fill(t.pctKept, { p: Math.floor(m.share * 100) }) : undefined),
     m?.words ? h('div', { class: 'qengine' }, fill(t.convMeasured, { kept: m.kept, words: m.words }), m.tablesFound ? ` ${fill(t.convTables, { found: m.tablesFound, written: m.tablesWritten ?? '?' })}` : '') : null,
+    m && m.words > 20 && m.order !== undefined && m.order < 0.8 ? h('div', { class: 'qengine' }, fill(t.convOrder, { p: Math.floor(m.order * 100) })) : null,
     row(t.convLooks, q.looks), row(t.convEditing, q.editing),
     m ? h('div', { class: 'qengine' }, t.convNotMeasured) : null,
     lost.length ? h('div', { class: 'qlost' }, h('strong', {}, t.convLost), h('ul', {}, ...lost.map((x) => h('li', {}, x)))) : null,

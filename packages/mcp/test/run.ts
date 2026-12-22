@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, pades, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, measure, office, pades, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
@@ -1063,6 +1063,64 @@ async function main() {
     const ol = (await call('get_text_layout', { page: 1 })).text;
     check(/UST SOL/.test(ol) && !/KENAR DISI/.test(ol), 'overlay: only the visible part of the other page is laid over');
     await call('close_document', {});
+  }
+
+  // structure is read from the page: columns in reading order, large titles, merged header cells
+  {
+    await call('create_pdf', { pages: 1, name: 'sutun.pdf' });
+    await call('add_text', { text: 'Yillik Faaliyet', x: 60, y: 50, size: 30 });
+    await call('add_text', { text: 'Raporu 2026', x: 60, y: 86, size: 30 });
+    const Lc = ['Sol sutunun birinci satiri burada baslar ve', 'ikinci satirla devam eder; metin uzun bir', 'paragraf olarak asagi dogru akar. Ucuncu', 'satir da ayni paragrafin parcasidir ve duzen-', 'leme gibi kelimeler satir sonunda bolunur.', 'Altinci satir sol sutunu bitirir.'];
+    const Rc = ['Sag sutun ise tamamen ayri bir konuyu', 'anlatir; okuyucu once sol sutunu bitirip', 'sonra buraya gecer. Bu satirlar soldaki', 'satirlarla ayni hizadadir ama onlarin', 'devami degildir. Sag sutunun besinci satiri.', 'Sag sutunun son satiri.'];
+    for (let i = 0; i < 6; i++) { await call('add_text', { text: Lc[i], x: 60, y: 150 + i * 15, size: 10 }); await call('add_text', { text: Rc[i], x: 310, y: 150 + i * 15, size: 10 }); }
+    await call('add_text', { text: 'Tam genislikte bir kapanis paragrafi iki sutunun altinda yer alir ve sayfanin tamamina yayilir.', x: 60, y: 270, size: 10 });
+    await call('add_text', { text: 'Urun adi ve aciklamasi', x: 60, y: 330, size: 10 });
+    await call('add_text', { text: 'Fiyat', x: 260, y: 330, size: 10 });
+    for (const [i, r] of [['Kalem', 'Mavi', '12,50'], ['Defter', 'Cizgili', '30,00'], ['Silgi', 'Beyaz', '5,00']].entries()) for (const [c, v] of r.entries()) await call('add_text', { text: v, x: [60, 140, 260][c], y: 346 + i * 16, size: 10 });
+    const mdx = (await call('export_document', { format: 'md' })).text;
+    check(/^# Yillik Faaliyet Raporu 2026$/m.test(mdx), 'a title three times the body size, set over two lines, is one heading');
+    check(mdx.indexOf('Altinci satir sol sutunu bitirir') > 0 && mdx.indexOf('Altinci satir sol sutunu bitirir') < mdx.indexOf('Sag sutun ise') && !/\| Sol sutunun/.test(mdx), 'two columns are read one after the other, not across (and are not a table)');
+    check(/ve duzenleme gibi kelimeler/.test(mdx), 'a word broken at a line end is joined');
+    check(/\| Kalem \| Mavi \| 12,50 \|/.test(mdx) && /\| Urun adi ve aciklamasi \|\s*\| Fiyat \|/.test(mdx), 'a header cell across two columns does not merge them');
+    await call('close_document', {});
+    const voc = structure.vocabulary(['iletisim icin e-posta adresi', 'duzenleme yapildi']);
+    check(structure.joinLines(['bize e-', 'posta gonderin'], voc) === 'bize e-posta gonderin' && structure.joinLines(['bir duzen-', 'leme'], voc) === 'bir duzenleme', 'a hyphen at a line end is kept when the document writes the word with it');
+    // a title far larger than the text is still text of its own size; a run that claims a size its letters cannot have is not
+    const big = structure.buildLines({ page: 1, width: 595, height: 842, text: '', items: [
+      { str: 'BASLIK', x: 60, y: 40, width: 150, height: 40, fontSize: 40, baseline: 72 },
+      { str: 'Kullanilabilir bakiye', x: 60, y: 100, width: 95, height: 80, fontSize: 80, baseline: 164 },
+      { str: 'duz yazi satiri burada', x: 60, y: 200, width: 100, height: 10, fontSize: 10, baseline: 208 }] });
+    check(big[0].fontSize === 40 && big.find((l) => /Kullanilabilir/.test(l.text))!.fontSize < 12, `sizes: a real title keeps its size, an impossible one is taken from its letters (${big.map((l) => l.fontSize.toFixed(1)).join(', ')})`);
+  }
+
+  // contents links say which targets were confirmed
+  {
+    await call('create_pdf', { pages: 5, name: 'icindekiler2.pdf' });
+    for (const [i, c] of ['Giris ve Amac', 'Yontem ve Malzeme', 'Bulgular ve Tartisma', 'Sonuc ve Oneriler'].entries()) {
+      await call('add_text', { pages: '1', text: `${c} .................`, x: 72, y: 120 + i * 30, size: 13 });
+      await call('add_text', { pages: '1', text: String(i + 2), x: 480, y: 120 + i * 30, size: 13 });
+      // the last chapter's title is nowhere in the document
+      await call('add_text', { pages: String(i + 2), text: i === 3 ? 'Baska bir bolum' : c, x: 72, y: 90, size: 20 });
+    }
+    const tp = await call('link_toc', { dryRun: true });
+    check(/3 of 4 target\(s\) confirmed/.test(tp.text) && /1 could not be confirmed/.test(tp.text) && /Sonuc ve Oneriler.*title not found there/.test(tp.text), `link_toc tells confirmed targets from those placed by page number only: ${tp.text.split('\n')[1]}`);
+    await call('close_document', {});
+  }
+
+  // the conversion report measures what it says
+  {
+    const k1 = measure.textKept('Bu bir düzen- leme metnidir ve uzun', 'Bu bir düzenleme metnidir ve uzun');
+    check(k1.kept === k1.words && k1.share === 1, 'a word broken at a line end in the PDF is not counted as lost');
+    const src = Array.from({ length: 40 }, (_, i) => `soz${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
+    const across = [...src];
+    // two columns read across: the first and the second half taken in turns
+    const shuffled = src.slice(0, 20).flatMap((w, i) => [w, src[i + 20]]);
+    const ko = measure.textKept(src.join(' '), shuffled.join(' '));
+    check(ko.share === 1 && ko.order < 0.2 && measure.textKept(src.join(' '), across.join(' ')).order === 1, `word order is measured: all words there, ${Math.round(ko.order * 100)}% of the order`);
+    check(office.shownNumber(0.12, '0%') === '12%' && office.shownNumber(1250.5, '#,##0.00') === '1,250.50' && office.shownNumber(1250, '"₺"#,##0.00') === '₺1,250.00' && office.shownNumber(12.5, '0.0') === '12.5', 'spreadsheet numbers read the way they are shown');
+    const xb = structure.toXlsx([{ name: 'T', rows: [['Kalem', 'Oran', 'Tutar'], ['a', '%12', '1.250,50'], ['b', '%8', '300,00']] }]);
+    const kx = measure.textKept('Kalem Oran Tutar a %12 1.250,50 b %8 300,00', measure.textOfFile('xlsx', xb)!);
+    check(kx.kept === kx.words, `percent and money cells count as kept in an Excel file (${kx.kept}/${kx.words})`);
   }
 
   // a scan (pages that are only a picture) is noticed when it opens; an empty page is not a scan

@@ -236,6 +236,8 @@
     "kept": "korundu",
     "partly": "kısmen",
     "notKept": "korunmadı",
+    "notKnown": "bilinmiyor",
+    "convOrder": "⚠ Sıra: yan yana duran kelimelerin yalnızca %{p} kadarı sonuçta da yan yana. Metin başka bir sırayla yazılmış olabilir (tablolar ya da sütunlar).",
     "convLost": "Aktarılmayanlar",
     "convNotes": "Ayrıntılar ({n})",
     "convEngine": "Dönüştüren: {engine}",

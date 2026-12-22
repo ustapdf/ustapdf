@@ -299,7 +299,7 @@ export async function autoTag(engine: Engine | undefined, fonts: FontProvider, b
           const isBlank = /^\(\s*\)$|^\[\s*(\(\s*\)\s*|-?\d+\.?\d*\s*)*\]$/.test(a[a.length - 1]?.text ?? '');
           if (lastOwner && isBlank) target = lastOwner;
           else if (lastOwner && open === lastOwner) target = lastOwner;
-          else { target = 'artifact'; if (!isBlank && items.some((it) => Math.abs(it.x - v.x) < size * 4 && Math.abs(it.y - v.y) < size * 3)) untaggedText++; }
+          else { target = 'artifact'; if (!isBlank) untaggedText++; } // every piece of text left out is counted, wherever it stands
         }
         if (target !== 'artifact' && target !== 'pagination') lastOwner = target;
         openFor(target);
@@ -463,7 +463,7 @@ export async function autoTag(engine: Engine | undefined, fonts: FontProvider, b
     declarePdfUa(doc, doc.getTitle() ?? 'Document');
   }
   if (figures.length) notes.push(`${figures.length} figure(s) got placeholder alternate text: describe them with set_alt_text (render the page to see them)`);
-  if (untaggedText) notes.push(`${untaggedText} text fragment(s) could not be placed in the reading order and were marked as artifacts`);
+  if (untaggedText) notes.push(`${untaggedText} text fragment(s) could not be placed in the reading order and were marked as artifacts: a screen reader will not read them`);
   void pageMcidOwners;
   return { bytes: await save(doc), pages: pages.length, elements: counts, figures, untaggedText, notes };
 }

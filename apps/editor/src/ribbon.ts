@@ -174,7 +174,9 @@ export function mountRibbon(el: HTMLElement, viewControls: Node[], showTools: ()
   onShowTools = showTools;
   catsEl = h('div', { class: 'rcats' });
   rowEl = h('div', { class: 'rrow' });
-  el.replaceChildren(h('div', { class: 'rtop' }, catsEl, h('span', { class: 'spacer' }), h('span', { class: 'phoneonly' }, ...viewControls)), rowEl);
+  el.replaceChildren(h('div', { class: 'rtop' }, catsEl, h('span', { class: 'spacer' }),
+    h('button', { class: 'all-tools-entry', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, icon('alltools'), t.allTools),
+    h('span', { class: 'phoneonly' }, ...viewControls)), rowEl);
   renderRibbon();
   let width = 0;
   new ResizeObserver(() => { if (rowEl.clientWidth !== width) { width = rowEl.clientWidth; shrink(); } }).observe(rowEl);
@@ -205,12 +207,13 @@ export function renderRibbon() {
 
   defs ??= new Map(availableTools({ files: true, engine: true, ocr: true }).map((d) => [d.name, d]));
   shownItems = [];
+  // the phone has no room for the button beside the tabs, so its tool row keeps this group
   const groups: HTMLElement[] = [...CATS[current], { title: '', items: [{ act: 'all', label: t.allTools, tip: t.allToolsTip, icon: 'alltools', big: true, run: () => { showPanel('tools'); onShowTools(); } }] } as Group]
     .map((g) => {
       const items = g.items.map(itemButton).filter((x) => !!x);
       const body = h('div', { class: 'rgbody', onclick: (e: Event) => { if ((e.target as Element).closest('button')) closeGroups(); } }, ...items);
       const first = items.find((x) => x.querySelector('svg'))?.querySelector('svg')?.outerHTML ?? '';
-      const el: HTMLElement = h('div', { class: 'rgroup', role: 'group', 'aria-label': g.title || t.allTools },
+      const el: HTMLElement = h('div', { class: g.title ? 'rgroup' : 'rgroup rg-all', role: 'group', 'aria-label': g.title || t.allTools },
         h('button', { class: 'rbtn big rgopen', title: g.title, 'aria-haspopup': 'true', onclick: () => openGroup(el) }, h('span', { html: first }), h('span', {}, `${g.title} ▾`)),
         body, h('div', { class: 'rgtitle' }, g.title));
       return el;

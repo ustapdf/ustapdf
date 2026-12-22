@@ -455,7 +455,7 @@ export interface Finding { rule: string; severity: 'error' | 'warning'; message:
 
 export async function checkPdfa(bytes: Uint8Array, level?: string): Promise<{ claimed?: string; target: string; compliant: boolean; findings: Finding[]; note: string }> {
   let doc: PDFDocument;
-  try { doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any); } catch (e: any) { throw new PdfToolError(`Could not parse PDF: ${e?.message ?? e}`); }
+  try { doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any); } catch (e: any) { throw new PdfToolError(`Could not parse PDF: ${e?.message ?? e}`); }
   const findings: Finding[] = [];
   const add = (rule: string, message: string, severity: Finding['severity'] = 'error', count?: number) => findings.push({ rule, severity, message, ...(count ? { count } : {}) });
   const catalog = doc.catalog;

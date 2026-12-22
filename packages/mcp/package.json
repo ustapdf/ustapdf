@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "UstaPDF MCP server: 92 PDF tools for AI agents (edit, redact, OCR, forms, signatures, PDF/A, PDF/UA, 3D, Office conversion) with a live editor",
   "license": "MIT",
   "author": "UstaPDF contributors",
@@ -53,7 +53,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@napi-rs/canvas": "^1.2.0",
-    "@ustapdf/core": "0.3.0",
+    "@ustapdf/core": "0.3.1",
     "pdfjs-dist": "^6.5.0",
     "ws": "^8.23.0",
     "zod": "^4.6.0"

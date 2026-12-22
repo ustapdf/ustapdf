@@ -165,10 +165,10 @@ interface Placed { out: Uint8Array; cStart: number; cEnd: number; reserve: numbe
 
 /** Add a signature field + dictionary with placeholders, save, and patch the /ByteRange. */
 async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o: { reserve: number; fieldName?: string; defaultName: string; page?: number; rect?: SignOptions['rect']; appearance?: (doc: PDFDocument, w: number, h: number) => Promise<PDFRef> }): Promise<Placed> {
-  const probe = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any);
+  const probe = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any);
   if (probe.isEncrypted) throw new PdfToolError('Decrypt the document before signing it', { next: 'call decrypt_pdf (with the password), sign, then save_pdf with userPassword if it must stay protected' });
   const incremental = existingSignatures(probe) > 0 || !!probe.catalog.get(PDFName.of('DSS'));
-  const doc = incremental ? await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false } as any) : probe;
+  const doc = incremental ? await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false, parseSpeed: 5000 } as any) : probe;
   const snapshot = incremental ? doc.takeSnapshot() : undefined;
   const mark = (ref?: PDFRef) => { if (ref && snapshot) snapshot.markRefForSave(ref); };
   const reserve = o.reserve;
@@ -232,7 +232,7 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
     out.set(bytes);
     out.set(inc, bytes.length);
   } else {
-    out = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+    out = await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false });
   }
 
   // search the bytes: a latin1 string of a 100 MB file alone took ~3 s
@@ -359,7 +359,7 @@ const stripDer = (b: Uint8Array) => { const s = latin1(b); return cms.der(cms.fr
  */
 export async function addLtv(bytes: Uint8Array, o: { http?: HttpFn; timestamp?: TsaOptions } = {}): Promise<{ bytes: Uint8Array; signatures: number; certs: number; ocsps: number; crls: number; notes: string[]; timestamp?: { time: string; tsa?: string } }> {
   const http = o.http ?? cms.defaultHttp;
-  const doc = await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false } as any);
+  const doc = await PDFDocument.load(bytes, { forIncrementalUpdate: true, updateMetadata: false, parseSpeed: 5000 } as any);
   const sigs = signatureEntries(doc);
   if (!sigs.length) throw new PdfToolError('The document has no signatures or time-stamps to add validation data for');
   const notes: string[] = [];
@@ -464,8 +464,8 @@ function serial(o: unknown): string {
 
 /** Differences between the revision ending at `end` and the whole file that are not signatures / validation data. */
 async function changesSince(bytes: Uint8Array, end: number): Promise<string[]> {
-  const oldDoc = await PDFDocument.load(bytes.subarray(0, end), { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false } as any);
-  const newDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false } as any);
+  const oldDoc = await PDFDocument.load(bytes.subarray(0, end), { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000, throwOnInvalidObject: false } as any);
+  const newDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000, throwOnInvalidObject: false } as any);
   const oc = oldDoc.context, nc = newDoc.context;
   const problems: string[] = [];
   const pageRefs = new Set(newDoc.getPages().map((p) => p.ref.toString()));
@@ -549,7 +549,7 @@ export interface SignatureReport {
 }
 
 export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki.Certificate[] } = {}): Promise<{ signatures: SignatureReport[]; summary: string; dss?: { certs: number; ocsps: number; crls: number }; trustList: number }> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false } as any);
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any);
   const roots = o.roots ?? [];
   const reports: SignatureReport[] = [];
   const pages = doc.getPages();

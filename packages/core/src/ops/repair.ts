@@ -178,8 +178,8 @@ export async function repairPdf(bytes: Uint8Array): Promise<{ bytes: Uint8Array;
   report.objects = objs.size;
   // the result must load; unencrypted files are also re-saved through pdf-lib for a tidy layout
   let doc: PDFDocument;
-  try { doc = await PDFDocument.load(out, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false } as any); } catch (e: any) { throw new PdfToolError(`The file could not be repaired: ${e?.message ?? e}`); }
+  try { doc = await PDFDocument.load(out, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000, throwOnInvalidObject: false } as any); } catch (e: any) { throw new PdfToolError(`The file could not be repaired: ${e?.message ?? e}`); }
   report.pages = doc.getPageCount();
   if (enc !== undefined) return { bytes: out, report };
-  return { bytes: await doc.save({ useObjectStreams: true }), report };
+  return { bytes: await doc.save({ useObjectStreams: true , objectsPerTick: 5000}), report };
 }

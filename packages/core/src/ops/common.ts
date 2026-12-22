@@ -11,9 +11,11 @@ export async function loadToRead(bytes: Uint8Array): Promise<PDFDocument> {
   return load(bytes, await findRestrictions(bytes) ? '' : undefined);
 }
 
+// parseSpeed / objectsPerTick: pdf-lib pauses with a timer every 100 objects read and 50 written, so that a
+// page stays responsive; on a 5,000-page file those pauses were most of the time an edit took.
 export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
   try {
-    return await PDFDocument.load(bytes, { updateMetadata: false, password } as any);
+    return await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: 5000, password } as any);
   } catch (e: any) {
     const msg = String(e?.message ?? e);
     if (/encrypt/i.test(msg) || /password/i.test(msg)) {
@@ -28,7 +30,7 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
 
 export async function save(doc: PDFDocument): Promise<Uint8Array> {
   doc.setModificationDate(new Date());
-  const out = await doc.save({ useObjectStreams: true });
+  const out = await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
   notePageCount(out, doc.getPageCount());
   return out;
 }

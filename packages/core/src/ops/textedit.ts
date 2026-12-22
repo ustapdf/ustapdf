@@ -164,7 +164,25 @@ export interface ReplaceOptions {
   area?: Rect;
 }
 
-export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; note: string }> {
+/** How the matches were changed: what the user should know before trusting the page. */
+export interface ReplaceEffects {
+  /** changed in the page's own text (the old text is gone) */
+  direct: number;
+  /** covered with the background colour and written again on top (the old text stays underneath) */
+  covered: number;
+  /** on a scanned page: the picture is covered and the new text drawn on top */
+  scanned: number;
+  /** written smaller than the old text to fit its place */
+  shrunk: number;
+  /** lines whose remaining text moved to follow the new text */
+  reflowLines: number;
+  /** of those, lines condensed slightly to stay inside the column */
+  squeezed: number;
+  /** replacements that run past the edge of their column */
+  overflows: number;
+}
+
+export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; effects: ReplaceEffects; note: string }> {
   const e = needPixels(engine);
   let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? 500 : Math.min(o.limit ?? 500, 500) });
   if (o.area) {
@@ -233,7 +251,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     report.push({ page: j.page, text: j.text, rect: j.rect, font: font.name, size: Math.round(size * 10) / 10, color: ink });
   };
   const handled = new Set<Job>();
-  let removedGlyphs = 0, reflowLines = 0, squeezed = 0, scanned = 0;
+  let removedGlyphs = 0, reflowLines = 0, squeezed = 0, scanned = 0, shrunk = 0;
   const overflows: string[] = [];
   if (!o.secure) {
     // edit the page content itself: remove the old glyphs, move the rest of the line
@@ -392,7 +410,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
         spans.forEach((sp, i) => {
           if (sp.j.text) {
             let size = sp.j.size * scale;
-            if (fit === 'shrink' && sp.newW > (sp.x1 - sp.x0) * 1.08 && sp.newW > 0) size = Math.max(sp.j.size * 0.6, sp.j.size * (((sp.x1 - sp.x0) * 1.08) / sp.newW));
+            if (fit === 'shrink' && sp.newW > (sp.x1 - sp.x0) * 1.08 && sp.newW > 0) { size = Math.max(sp.j.size * 0.6, sp.j.size * (((sp.x1 - sp.x0) * 1.08) / sp.newW)); shrunk++; }
             draws.push({ job: sp.j, x: sp.x0 + acc - cutBefore(sp.x0), size });
           }
           acc += deltas[i];
@@ -448,7 +466,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       if (!Number.isFinite(size) || size > j.size * 2.5) size = j.size;
       const room = ink ? Math.max(ink.x1, ink.right - size * 0.4) - ink.x0 : j.width;
       const w = font.widthOfTextAtSize(j.text, size);
-      if (fit !== 'overflow' && w > room && room > 0) size = Math.max(size * 0.6, size * (room / w));
+      if (fit !== 'overflow' && w > room && room > 0) { size = Math.max(size * 0.6, size * (room / w)); shrunk++; }
       const nw = font.widthOfTextAtSize(j.text, size);
       const cov = { ...box, width: Math.max(box.width, nw + 1.6) };
       const [ux1, uy1, ux2, uy2] = f.rectToUser(cov.x, cov.y, cov.width, cov.height);
@@ -464,12 +482,13 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const font = await resolveFont(doc, fonts, { family: j.family, bold: j.bold, italic: j.italic }, j.text);
     let size = j.size;
     const w = font.widthOfTextAtSize(j.text, size);
-    if (fit !== 'overflow' && w > j.width * 1.08 && j.width > 0) size = Math.max(j.size * 0.6, size * ((j.width * 1.08) / w));
+    if (fit !== 'overflow' && w > j.width * 1.08 && j.width > 0) { size = Math.max(j.size * 0.6, size * ((j.width * 1.08) / w)); shrunk++; }
     await drawNew(page, j, j.rect.x + 0.3, size);
   }
   const covered = jobs.filter((j) => !handled.has(j) && j.text).length - scanned;
   return {
     bytes: await save(doc), replaced: report.length, matches: report,
+    effects: { direct: jobs.filter((j) => handled.has(j) && j.text).length, covered: Math.max(0, covered), scanned, shrunk, reflowLines, squeezed, overflows: overflows.length },
     note: [
       o.secure ? 'The original text was removed (affected pages were redacted to an image, with the new text drawn on top).' : '',
       removedGlyphs ? `The old text was removed from the page content (${removedGlyphs} glyphs).` : '',

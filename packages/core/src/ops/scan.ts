@@ -228,3 +228,26 @@ export async function findPhotos(engine: Engine | undefined, bytes: Uint8Array, 
   }
   return out;
 }
+
+/**
+ * A quick look, without OCR: is this a scanned document? Up to six pages spread over the document
+ * are read; a page counts when it has no text but something is drawn on it. Says how many of the
+ * pages looked at are like that, or nothing when at least half of them have text.
+ */
+export async function looksScanned(engine: Engine | undefined, bytes: Uint8Array, pageCount: number): Promise<{ sampled: number; textless: number } | undefined> {
+  if (!engine || pageCount < 1) return undefined;
+  try {
+    const n = Math.min(pageCount, 6);
+    const picks = [...new Set(Array.from({ length: n }, (_, i) => 1 + Math.round((i * (pageCount - 1)) / Math.max(1, n - 1))))];
+    const textless: number[] = [];
+    for (const p of picks) if ((await engine.pageText(bytes, p)).text.replace(/\s/g, '').length < 3) textless.push(p);
+    if (!textless.length || textless.length * 2 < picks.length) return undefined;
+    // an empty page is not a scan: something must be drawn on one of them
+    if (engine.renderPixels) {
+      let drawn = false;
+      for (const p of textless.slice(0, 2)) if (inkRatio(await engine.renderPixels(bytes, p, { dpi: 24 })) > 0.004) { drawn = true; break; }
+      if (!drawn) return undefined;
+    }
+    return { sampled: picks.length, textless: textless.length };
+  } catch { return undefined; }
+}

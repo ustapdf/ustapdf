@@ -252,6 +252,37 @@ async function checkDamage(ctx: ToolContext, bytes: Uint8Array, pages: number, p
   return { warning, next, problems, pdfjsPages, pdfjsError };
 }
 
+/** How replace_text would change (or changed) its matches, in plain words. */
+function replaceEffectsText(e: textedit.ReplaceEffects, secure: boolean): string {
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  const how = [
+    secure ? 'the affected pages become pictures with the new text on top (the old text is removed for good)' : '',
+    e.direct ? `${n(e.direct, 'match is', 'matches are')} changed in the text itself (the old text is removed)` : '',
+    e.scanned ? `${n(e.scanned, 'match is', 'matches are')} on a scanned page: the picture is covered and the new text drawn on top` : '',
+    e.covered ? `${n(e.covered, 'match is', 'matches are')} covered with the background colour and written again on top (the old text stays in the file underneath${secure ? '' : '; secure=true removes it'})` : '',
+  ].filter(Boolean).join('; ');
+  return [
+    `How: ${how || 'nothing to change'}.`,
+    `Font size: ${e.shrunk ? `${n(e.shrunk, 'replacement is', 'replacements are')} written smaller to fit` : 'unchanged'}.`,
+    `Layout: ${e.reflowLines ? `the rest of ${n(e.reflowLines, 'line moves', 'lines move')} to follow the new text${e.squeezed ? ` (${e.squeezed} condensed slightly to stay inside the column)` : ''}; other lines stay where they are` : 'nothing else on the page moves'}.`,
+    e.overflows ? `⚠ ${n(e.overflows, 'replacement does', 'replacements do')} not fit the line and would run past the column edge: use a shorter text, or fit=shrink to write it smaller.` : '',
+  ].filter(Boolean).join('\n');
+}
+
+/** What a conversion keeps: how it looks, its text and tables, and how well the result can be edited. */
+export type Kept = 'kept' | 'partly' | 'not kept';
+export interface ConversionQuality {
+  /** what did the conversion */
+  engine: string;
+  looks: Kept; text: Kept; editing: Kept;
+  /** what is not carried over: images, layout, outsideTables, vectors, fonts, text */
+  lost: string[];
+}
+function qualityText(q: ConversionQuality): string {
+  const names: Record<string, string> = { images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
+  return `Result: looks ${q.looks} · text and tables ${q.text} · editing ${q.editing}.${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}`;
+}
+
 /* ================================================================== tools */
 
 export const tools: ToolDef[] = [
@@ -280,6 +311,8 @@ export const tools: ToolDef[] = [
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
       // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
       const brokenText = !restricted && !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
+      // pages without text but with something drawn on them: a scan
+      const scanned = brokenText ? undefined : await scan.looksScanned(ctx.engine, bytes, info.pageCount);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
@@ -288,6 +321,10 @@ export const tools: ToolDef[] = [
       if (brokenText) {
         r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
         r.data = { ...(r.data as object), brokenText: true };
+      }
+      if (scanned) {
+        r.text += `\n⚠ Looks scanned: ${scanned.textless} of the ${scanned.sampled} page(s) looked at have no text, only a picture, so search, copy and text tools find nothing there. Next: ocr makes it searchable and leaves the pages looking the same (mode "editable" turns the words into real text that can be changed).${sigs ? ' It is signed: OCR invalidates the signatures.' : ''}`;
+        r.data = { ...(r.data as object), scanned };
       }
       if (damage) {
         r.text += `\n⚠ ${damage.warning}\nNext: ${damage.next}`;
@@ -1449,26 +1486,32 @@ export const tools: ToolDef[] = [
         const info = await document.getInfo(d.bytes);
         const r = await pptx.pdfToPptx(ctx.engine, d.bytes, { pages: a.pages, mode: a.slides, dpi: a.dpi, title: info.metadata.title ?? base });
         const p = await needFiles(ctx).write(a.path ?? `${base}.pptx`, r.pptx);
-        return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes } };
+        const quality: ConversionQuality = a.slides === 'image'
+          ? { engine: 'built-in converter', looks: 'kept', text: 'not kept', editing: 'not kept', lost: ['text'] }
+          : { engine: 'built-in converter', looks: 'kept', text: 'kept', editing: 'partly', lost: ['vectors', 'fonts'] };
+        return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}\n${qualityText(quality)}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes, quality, warnings: r.notes } };
       }
       if (a.format === 'xlsx') {
         const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
         const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
           : [{ name: 'Text', rows: (await eng.extractText(ctx.engine, d.bytes, a.pages)).flatMap((p) => p.text.split('\n').map((l) => [l])) }];
         const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, structure.toXlsx(sheets));
-        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}`, data: { path: p, sheets: sheets.length } };
+        const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: tables.length ? 'kept' : 'partly', editing: 'kept', lost: tables.length ? ['outsideTables', 'images'] : ['layout', 'images'] };
+        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}`, data: { path: p, sheets: sheets.length, quality } };
       }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
+      // rebuilt from the text: it reads and edits like a document, but does not look like the page
+      const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: 'kept', editing: 'kept', lost: ['images', 'layout'] };
       const stats = `${blocks.filter((b) => b.type === 'heading').length} headings, ${blocks.filter((b) => b.type === 'paragraph').length} paragraphs, ${blocks.filter((b) => b.type === 'table').length} tables`;
       if (a.format === 'docx') {
         const info = await document.getInfo(d.bytes);
         const p = await needFiles(ctx).write(a.path ?? `${base}.docx`, structure.toDocx(blocks, { title: info.metadata.title ?? base, pageWidthPt: info.pages[0]?.width, pageHeightPt: info.pages[0]?.height }));
-        return { text: `Wrote Word document (${stats}) → ${p}`, data: { path: p } };
+        return { text: `Wrote Word document (${stats}) → ${p}\n${qualityText(quality)}`, data: { path: p, quality } };
       }
       const textOut = a.format === 'md' ? structure.toMarkdown(blocks) : structure.toHtml(blocks, base);
       if (a.path || (!a.maxChars && textOut.length > 60000 && ctx.files)) {
         const p = await needFiles(ctx).write(a.path ?? `${base}.${a.format}`, new TextEncoder().encode(textOut));
-        return { text: `Wrote ${a.format.toUpperCase()} (${stats}) → ${p}`, data: { path: p } };
+        return { text: `Wrote ${a.format.toUpperCase()} (${stats}) → ${p}\n${qualityText(quality)}`, data: { path: p, quality } };
       }
       return { text: clip(textOut, a.maxChars ?? 60000), data: { format: a.format, chars: textOut.length } };
     },
@@ -1541,20 +1584,44 @@ export const tools: ToolDef[] = [
         warnings.push(...r.warnings);
       }
       const d = await ctx.ws.add(pdf, a.name ? outName : outName, { origin: ctx.origin });
-      return { text: `Converted ${name} with the ${via} → ${describeDoc(ctx, d)}${warnings.length ? `\nNotes: ${[...new Set(warnings)].join('; ')}` : ''}`, data: { ...ctx.ws.summary(d), via, warnings } };
+      const notes = [...new Set(warnings)];
+      // LibreOffice lays the pages out as Office does; the built-in converter rebuilds them and says what it left out
+      const quality: ConversionQuality = via === 'LibreOffice'
+        ? { engine: via, looks: 'kept', text: 'kept', editing: 'kept', lost: [] }
+        : { engine: via, looks: kind === 'html' || kind === 'csv' || !kind ? 'kept' : 'partly', text: 'kept', editing: 'kept', lost: kind === 'docx' || kind === 'xlsx' || kind === 'pptx' ? ['officeLayout'] : [] };
+      const hint = via === 'LibreOffice' || !quality.lost.length ? '' : ctx.office ? ' LibreOffice was not found: with it the pages come out as Office lays them out.' : '';
+      return { text: `Converted ${name} with the ${via} → ${describeDoc(ctx, d)}\n${qualityText(quality)}${hint}${notes.length ? `\nNotes: ${notes.join('; ')}` : ''}`, data: { ...ctx.ws.summary(d), via, warnings: notes, quality } };
     },
   }),
 
   /* -------------------------------------------------------------- text editing & visual compare */
   tool({
     name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
-    description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. Regex replacement supports $1 groups.',
-    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), font: z.string().optional().describe('Override the detected family'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
+    description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. preview=true reports how each match would be changed without changing anything. Regex replacement supports $1 groups.',
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), preview: z.boolean().optional().describe('Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first.'), font: z.string().optional().describe('Override the detected family'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
     async run(a, ctx) {
+      const fonts = a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts;
+      const line = (m: { page: number; text: string; font: string; size: number; color: string }) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`;
+      if (a.preview) {
+        const d = ctx.ws.get(a.doc);
+        const res = await textedit.replaceText(ctx.engine, fonts, d.bytes, a);
+        // the changed lines as they would look, with some of the page around them
+        const images: { data: Uint8Array; mimeType: string }[] = [];
+        for (const m of res.matches.slice(0, 3)) {
+          try {
+            const img = await needEngine(ctx).renderPage(res.bytes, m.page, { dpi: 144, region: { x: Math.max(0, m.rect.x - 120), y: Math.max(0, m.rect.y - 16), width: m.rect.width + 240, height: m.rect.height + 32 } });
+            images.push({ data: img.data, mimeType: img.mimeType });
+          } catch { /* the report is enough */ }
+        }
+        return {
+          text: `Preview (nothing changed): ${res.replaced} occurrence(s) would be replaced\n${res.matches.slice(0, 20).map(line).join('\n')}\n${replaceEffectsText(res.effects, !!a.secure)}\nRun again without preview to apply; undo takes it back.`,
+          images, data: { preview: true, matches: res.matches, effects: res.effects },
+        };
+      }
       let res: Awaited<ReturnType<typeof textedit.replaceText>> | undefined;
-      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts, b, a); return res.bytes; });
-      r.text = `✓ Replaced ${res!.replaced} occurrence(s)\n` + res!.matches.slice(0, 20).map((m) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`).join('\n') + `\n${res!.note}\n` + r.text.split('\n').slice(1).join('\n');
-      return { ...r, data: { ...(r.data as object), matches: res!.matches } };
+      const r = await change(ctx, a.doc, `replace "${a.find}" → "${a.replace}"`, async (b) => { res = await textedit.replaceText(ctx.engine, fonts, b, a); return res.bytes; });
+      r.text = `✓ Replaced ${res!.replaced} occurrence(s)\n` + res!.matches.slice(0, 20).map(line).join('\n') + `\n${res!.note}\n` + r.text.split('\n').slice(1).join('\n');
+      return { ...r, data: { ...(r.data as object), matches: res!.matches, effects: res!.effects } };
     },
   }),
   tool({

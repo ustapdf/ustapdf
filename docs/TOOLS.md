@@ -1204,7 +1204,7 @@ Rubber-stamp style label. Presets: approved, onaylandi, draft, taslak, confident
 
 **Replace text (edit in place)** · _needs the rendering engine_
 
-Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. Regex replacement supports $1 groups.
+Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. preview=true reports how each match would be changed without changing anything. Regex replacement supports $1 groups.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1216,6 +1216,7 @@ Change existing text in the page: every match of find is covered with its own ba
 | `caseSensitive` | boolean |  |  |
 | `wholeWord` | boolean |  |  |
 | `limit` | integer |  |  |
+| `preview` | boolean |  | Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first. |
 | `font` | string |  | Override the detected family |
 | `embedFont` | boolean |  | Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute) |
 | `size` | number |  |  |

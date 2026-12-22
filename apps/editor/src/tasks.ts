@@ -3,9 +3,9 @@
  * reports that say what an edit or a conversion did. Each task runs the same tools as the ribbon,
  * in the order the job needs them.
  */
-import type { ToolResult } from '@ustapdf/core';
+import { scan, type ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
-import { files } from './host';
+import { ctx, engine, files, ws } from './host';
 import { t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { showPanel, showResult } from './panels';
@@ -43,19 +43,42 @@ async function openOne(): Promise<Record<string, any> | undefined> {
 
 /** A scanned document was opened: offer to read its text. */
 export function offerOcr(s?: Scanned) {
-  const some = !!s && s.pages.length < s.checked;
+  if (s && !s.pages.length) return;
+  const some = !!s && s.pages.length < s.total;
   const list = s ? ranges(s.pages) : '';
   // one picture page in a long document is more often a cover or a figure than a scan: say it, do not interrupt
   if (s && some && s.pages.length === 1 && s.total > 3) return toast(fill(t.scannedOne, { pages: list }), false, 9000);
-  // every page was looked at: read only the scanned ones (otherwise all; pages with text are skipped anyway)
-  const pages = s && some && s.checked === s.total ? list : undefined;
-  const lead = s && some ? fill(s.checked === s.total ? t.scannedSome : t.scannedSomeSampled, { n: s.pages.length, total: s.total, checked: s.checked, pages: list.length > 60 ? `${list.slice(0, 60)}…` : list }) : '';
+  // only the scanned pages are read
+  const pages = s && some ? list : undefined;
+  const lead = s && some ? fill(t.scannedSome, { n: s.pages.length, total: s.total, pages: list.length > 60 ? `${list.slice(0, 60)}…` : list }) : '';
   void modal(some ? t.scannedSomeTitle : t.scannedTitle, h('div', { style: { maxWidth: '460px' } }, lead ? h('p', {}, h('strong', {}, lead)) : null, h('p', {}, t.scannedText)), [
     { label: t.notNow },
     { label: t.makeEditable, onClick: () => { void readScan('editable', pages); } },
     { label: t.makeSearchable, primary: true, onClick: () => { void readScan('searchable', pages); } },
   ]);
 }
+/**
+ * After open_pdf: offer to read the scanned pages. Opening reads the first pages only, so that a
+ * long document is on screen at once; the others are read here, a part at a time, and the offer
+ * comes when every page was read. A sample would miss a scanned page between two that were read.
+ */
+export async function offerScan(data: Record<string, any>): Promise<boolean> {
+  const d = activeDoc(), first = data.scanned as Scanned | undefined;
+  const total = d?.pageCount ?? 0, at = ctx.scanAtOpen ?? total;
+  if (!d || total <= at) { offerOcr(first); return !!first?.pages.length; }
+  const { id, bytes } = d, pages = [...(first?.pages ?? [])];
+  const same = () => { try { return ws.get(id).bytes === bytes; } catch { return false; } };
+  for (let from = at + 1; from <= total; from += SCAN_PART) {
+    await new Promise((r) => setTimeout(r, 0)); // the window stays usable between parts
+    if (!same()) return false; // closed or changed meanwhile: the page numbers no longer hold
+    const part = await scan.scannedPages(engine, bytes, total, { from, to: Math.min(total, from + SCAN_PART - 1) });
+    if (part) pages.push(...part.pages);
+  }
+  if (!same()) return false;
+  offerOcr({ pages, checked: total, total });
+  return pages.length > 0;
+}
+const SCAN_PART = 100;
 /** What open_pdf says about pages that are only a picture. */
 export interface Scanned { pages: number[]; checked: number; total: number }
 function ranges(p: number[]): string {
@@ -81,7 +104,7 @@ const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '
 
 /** The report of a conversion (looks, text, editing, what was left out), or nothing for other results. */
 export function qualityBox(r: ToolResult): HTMLElement | null {
-  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; order?: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
+  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; order?: number; moved?: number; parts?: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
   const q = d?.quality;
   if (!q) return null;
   const level = (v: string) => (v === 'kept' ? t.kept : v === 'partly' ? t.partly : v === 'unknown' ? t.notKnown : t.notKept);
@@ -92,6 +115,7 @@ export function qualityBox(r: ToolResult): HTMLElement | null {
     row(t.convText, q.text, m?.words ? fill(t.pctKept, { p: Math.floor(m.share * 100) }) : undefined),
     m?.words ? h('div', { class: 'qengine' }, fill(t.convMeasured, { kept: m.kept, words: m.words }), m.tablesFound ? ` ${fill(t.convTables, { found: m.tablesFound, written: m.tablesWritten ?? '?' })}` : '') : null,
     m && m.words > 20 && m.order !== undefined && m.order < 0.8 ? h('div', { class: 'qengine' }, fill(t.convOrder, { p: Math.floor(m.order * 100) })) : null,
+    m?.parts ? h('div', { class: 'qengine' }, fill(t.convMoved, { n: m.parts, p: Math.max(1, Math.round((m.moved ?? 0) * 100)) })) : null,
     row(t.convLooks, q.looks), row(t.convEditing, q.editing),
     m ? h('div', { class: 'qengine' }, t.convNotMeasured) : null,
     lost.length ? h('div', { class: 'qlost' }, h('strong', {}, t.convLost), h('ul', {}, ...lost.map((x) => h('li', {}, x)))) : null,
@@ -158,8 +182,7 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
   async ocr() {
     const data = await openOne();
     if (!data) return;
-    if (data.scanned) offerOcr(data.scanned as Scanned);
-    else toast(t.taskOcrHasText, false, 8000);
+    if (!(await offerScan(data))) toast(t.taskOcrHasText, false, 8000);
   },
   async form() {
     const data = await openOne();

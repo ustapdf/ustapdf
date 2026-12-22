@@ -128,4 +128,5 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
 
 export const files = new BrowserFiles();
 export const ws = new Workspace();
-export const ctx: ToolContext = { ws, fonts, engine, files, origin: 'ui' };
+// opening reads the first pages for scans, so a long document is on screen at once; tasks.ts reads the rest
+export const ctx: ToolContext = { ws, fonts, engine, files, origin: 'ui', scanAtOpen: 300 };

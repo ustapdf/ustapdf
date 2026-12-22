@@ -21,6 +21,7 @@ export * as u3d from './ops/u3d.js';
 export * as structure from './ops/structure.js';
 export * as office from './ops/office.js';
 export * as measure from './ops/measure.js';
+export * as scan from './ops/scan.js';
 export * as layout from './ops/layout.js';
 export * as textedit from './ops/textedit.js';
 export * as sign from './ops/sign.js';

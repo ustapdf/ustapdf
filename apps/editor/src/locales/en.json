@@ -64,7 +64,7 @@
     "running": "Working…",
     "done": "Done",
     "error": "Error",
-    "apiKey": "Anthropic API key",
+    "apiKey": "{provider} API key",
     "model": "Model",
     "aiPlaceholder": "Ask anything about the document: \"delete page 3\", \"redact personal data\", \"summarize\"…",
     "aiHint": "The assistant can use all {n} PDF tools of this editor and look at pages. Your key is stored only in this browser.",

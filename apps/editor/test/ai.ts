@@ -1,0 +1,167 @@
+// The assistant's OpenAI-style adapters against a scripted local server: request format, streamed
+// tool calls, images, errors, interruptions. No network, no API key.
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { availableTools, toolJsonSchema } from '@ustapdf/core';
+import { AnthropicChat } from '../src/ai-anthropic';
+import { CompletionsChat, plainSchema, ResponsesChat, type TurnOptions } from '../src/ai-chat';
+
+let failed = 0;
+const check = (ok: unknown, what: string) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failed++; };
+
+type Reply = { status?: number; json?: unknown; events?: unknown[]; hang?: boolean };
+const replies: Reply[] = [];
+const seen: { url: string; auth?: string; body: any }[] = [];
+const server = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const c of req) body += c;
+  seen.push({ url: req.url!, auth: req.headers.authorization, body: JSON.parse(body) });
+  const r = replies.shift()!;
+  if (r.json) { res.writeHead(r.status ?? 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.json)); return; }
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const text = r.events!.map((e) => (typeof e === 'string' ? `data: ${e}\n\n` : `event: x\r\ndata: ${JSON.stringify(e)}\r\n\r\n`)).join('');
+  // cut in awkward places (inside lines and inside a UTF-8 character)
+  const bytes = Buffer.from(text);
+  for (let i = 0; i < bytes.length; i += 37) { res.write(bytes.subarray(i, i + 37)); await new Promise((d) => setImmediate(d)); }
+  if (!r.hang) res.end();
+});
+await new Promise<void>((d) => server.listen(0, '127.0.0.1', d));
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+
+let said = '';
+const tools = availableTools({ files: true, engine: true, ocr: true }).map((t) => ({ name: t.name, description: t.description, schema: toolJsonSchema(t) }));
+const opts = (o: Partial<TurnOptions> = {}): TurnOptions => ({ model: 'm', effort: 'low', system: 'SYS', tools, signal: new AbortController().signal, onText: (d) => { said += d; }, ...o });
+const last = () => seen.at(-1)!;
+const png = { mimeType: 'image/png', data: new Uint8Array([1, 2, 3]) };
+const fails = async (p: Promise<unknown>) => { try { await p; return undefined; } catch (e: any) { return e; } };
+
+/* ---- schemas */
+{
+  const bad: string[] = [];
+  const walk = (s: any, at: string) => {
+    if (!s || typeof s !== 'object') return;
+    if (Array.isArray(s)) return s.forEach((x, i) => walk(x, `${at}[${i}]`));
+    for (const [k, v] of Object.entries<any>(s)) {
+      if (k === 'properties') { for (const [n, p] of Object.entries(v)) walk(p, `${at}.${n}`); continue; }
+      if (['$schema', 'propertyNames', 'additionalItems', 'pattern', 'format', 'const', 'exclusiveMinimum', 'exclusiveMaximum'].includes(k) || (k === 'items' && Array.isArray(v))) bad.push(`${at}:${k}`);
+      if (k !== 'enum' && k !== 'required') walk(v, `${at}/${k}`);
+    }
+  };
+  for (const t of tools) walk(plainSchema(t.schema), t.name);
+  check(!bad.length, `all ${tools.length} tool schemas use the plain subset ${bad.slice(0, 5).join(' ')}`);
+  check(tools.length + 1 <= 128, 'within the 128-tool limit');
+  check(tools.every((t) => Object.keys((t.schema as any).properties ?? {}).join() === Object.keys(plainSchema(t.schema).properties ?? {}).join()), 'no parameter is lost');
+}
+
+/* ---- Responses (OpenAI) */
+{
+  const c = new ResponsesChat(base, 'k1');
+  c.user('sil');
+  const out = [{ type: 'reasoning', id: 'rs1', encrypted_content: 'ENC', summary: [] }, { type: 'function_call', id: 'fc1', call_id: 'c1', name: 'delete_pages', arguments: '{"pages":"3"}' }, { type: 'function_call', id: 'fc2', call_id: 'c2', name: 'render_page', arguments: '{oops' }];
+  replies.push({ events: [{ type: 'response.output_text.delta', delta: 'Siliyorum ğüş' }, { type: 'response.completed', response: { status: 'completed', output: out } }] });
+  said = '';
+  const t = await c.turn(opts());
+  const b = last().body;
+  check(last().url === '/v1/responses' && last().auth === 'Bearer k1' && b.store === false && b.reasoning.effort === 'low' && b.instructions === 'SYS', 'responses: request');
+  check(b.tools[0].type === 'function' && b.tools[0].name && b.tools[0].strict === false, 'responses: tool format');
+  check(said === 'Siliyorum ğüş', 'responses: streamed text');
+  check(t.stop === 'tools' && t.calls[0].id === 'c1' && t.calls[0].input.pages === '3' && !t.calls[0].invalid && t.calls[1].invalid, 'responses: calls, broken arguments flagged');
+  c.results([{ call: t.calls[0], result: { text: 'ok' } }, { call: t.calls[1], result: { text: 'img', images: [png] } as any }]);
+  replies.push({ events: [{ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Bitti' }] }] } }] });
+  const t2 = await c.turn(opts());
+  const inp = last().body.input;
+  check(t2.stop === 'done' && inp[1].encrypted_content === 'ENC' && inp[4].output === 'ok' && inp[5].output[1].image_url === 'data:image/png;base64,AQID', 'responses: reasoning and results sent back');
+  c.user('x');
+  replies.push({ events: [{ type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [out[0], { ...out[1], call_id: 'c9' }] } }] });
+  check((await c.turn(opts())).stop === 'length', 'responses: length limit');
+  c.user('y');
+  replies.push({ events: [{ type: 'response.output_text.delta', delta: 'a' }] });
+  check(/closed/.test((await fails(c.turn(opts())))?.message), 'responses: cut-off stream is an error');
+  c.repair();
+  c.user('z');
+  replies.push({ events: [{ type: 'response.completed', response: { status: 'completed', output: [] } }] });
+  await c.turn(opts());
+  const roles = last().body.input.slice(-5).map((i: any) => i.role).join();
+  check(roles === 'user,assistant,user,assistant,user' && !JSON.stringify(last().body.input).includes('c9'), 'responses: valid history after errors');
+}
+
+/* ---- Chat Completions (Gemini, compatible servers) */
+{
+  const c = new CompletionsChat(base, '');
+  c.user('sil');
+  const d = (delta: any, finish_reason: any = null) => ({ choices: [{ delta, finish_reason }] });
+  replies.push({ events: [
+    d({ role: 'assistant', content: 'Tamam' }),
+    d({ tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'delete_pages', arguments: '{"pa' }, extra_content: { google: { thought_signature: 'SIG' } } }] }),
+    d({ tool_calls: [{ index: 0, function: { arguments: 'ges":"3"}' } }] }),
+    d({ tool_calls: [{ index: 0, id: 'b', type: 'function', function: { name: 'render_page', arguments: '' } }] }),
+    d({}, 'stop'), '[DONE]'] });
+  const t = await c.turn(opts());
+  check(last().url === '/v1/chat/completions' && last().auth === undefined && last().body.messages[0].content === 'SYS' && last().body.tools[0].function.name && last().body.reasoning_effort === 'low', 'completions: request, no key needed');
+  check(t.stop === 'tools' && t.calls.length === 2 && t.calls[0].input.pages === '3' && t.calls[1].name === 'render_page' && !t.calls[1].invalid, 'completions: parallel calls that share index 0');
+  c.results([{ call: t.calls[0], result: { text: 'no', isError: true } }, { call: t.calls[1], result: { text: 'img', images: [png] } as any }]);
+  replies.push({ events: [d({ content: 'Bitti' }, 'stop')] });
+  const t2 = await c.turn(opts({ effort: undefined }));
+  const m = last().body.messages;
+  check(t2.stop === 'done' && m[2].tool_calls[0].extra_content.google.thought_signature === 'SIG' && m[2].tool_calls[1].function.arguments === '{}', 'completions: thought signature sent back');
+  check(m[3].tool_call_id === 'a' && m[3].content === 'Error: no' && m[4].role === 'tool' && m[5].role === 'user' && m[5].content[1].image_url.url.startsWith('data:image/png'), 'completions: results, then the pictures');
+  check(!('reasoning_effort' in last().body), 'completions: no effort when the provider has none');
+
+  c.user('w');
+  replies.push({ status: 503, json: { error: { message: 'busy' } } }, { events: [d({ content: 'x' }, 'length')] });
+  const n = seen.length;
+  check((await c.turn(opts())).stop === 'length' && seen.length === n + 2, 'completions: a busy server is tried again');
+  c.user('v');
+  replies.push({ status: 400, json: [{ error: { message: 'bad model', code: 400 } }] });
+  const e = await fails(c.turn(opts()));
+  check(e?.message === 'bad model' && e.status === 400, 'completions: error message and status');
+  c.repair();
+  c.user('u');
+  const ac = new AbortController();
+  replies.push({ events: [d({ content: 'başladı' })], hang: true });
+  const err = await fails(c.turn(opts({ signal: ac.signal, onText: () => ac.abort() })));
+  check(err?.name === 'AbortError', 'completions: stop while streaming');
+  c.repair();
+  c.user('t');
+  replies.push({ events: [d({ tool_calls: [{ function: { name: 'get_info', arguments: '{}' } }] }, 'tool_calls')] });
+  const t3 = await c.turn(opts());
+  check(t3.calls[0].id && last().body.messages.at(-2).content === '(interrupted)', 'completions: history valid after a stop; missing call id made up');
+  c.repair();
+  c.user('s');
+  replies.push({ events: [d({ content: 'ok' }, 'stop')] });
+  await c.turn(opts());
+  check(last().body.messages.slice(-4).map((x: any) => x.role).join() === 'assistant,tool,assistant,user', 'completions: unanswered call repaired');
+}
+
+/* ---- Claude: the request keeps its shape, a reply is turned into calls and results */
+{
+  const real = globalThis.fetch;
+  const bodies: any[] = [];
+  const reply = (stop: string, block: any, delta: any) => [
+    { type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: block }, { type: 'content_block_delta', index: 0, delta }, { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } }, { type: 'message_stop' },
+  ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  const queue = [
+    reply('tool_use', { type: 'tool_use', id: 'tu1', name: 'delete_pages', input: {} }, { type: 'input_json_delta', partial_json: '{"pages":"3"}' }),
+    reply('end_turn', { type: 'text', text: '' }, { type: 'text_delta', text: 'Bitti' }),
+  ];
+  globalThis.fetch = (async (_u: any, init: any) => { bodies.push(JSON.parse(init.body)); return new Response(queue.shift()!, { headers: { 'content-type': 'text/event-stream' } }); }) as any;
+  const c = new AnthropicChat('k');
+  c.user('sil');
+  const t = await c.turn(opts());
+  c.results([{ call: t.calls[0], result: { text: 'no', isError: true } }]);
+  said = '';
+  const t2 = await c.turn(opts());
+  globalThis.fetch = real;
+  const b = bodies[0];
+  check(b.max_tokens === 64000 && b.thinking.type === 'adaptive' && b.output_config.effort === 'low' && b.fallbacks === 'default' && b.stream && b.system[0].cache_control.type === 'ephemeral' && b.tools[0].eager_input_streaming && b.tools[0].input_schema.type === 'object', 'claude: request');
+  const r = bodies[1].messages[2].content[0];
+  check(t.stop === 'tools' && t.calls[0].input.pages === '3' && r.type === 'tool_result' && r.tool_use_id === 'tu1' && r.is_error, 'claude: call and result');
+  check(t2.stop === 'done' && said === 'Bitti', 'claude: streamed text');
+}
+
+server.closeAllConnections();
+server.close();
+console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');
+process.exit(failed ? 1 : 0);

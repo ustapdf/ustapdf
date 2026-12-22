@@ -1352,9 +1352,10 @@ export const tools: ToolDef[] = [
     input: z.object({ doc, pages: pagesSel(), mode: z.enum(['searchable', 'editable']).optional().describe('searchable (default): invisible text layer, page unchanged · editable: words become real visible text'), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
     annotations: { openWorld: true },
     async run(a, ctx) {
-      let report: { page: number; words: number; skipped?: string }[] = [];
+      let report: { page: number; words: number; skipped?: string; asImage?: number }[] = [];
       const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
-      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words`}`).join('\n');
+      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}`}`).join('\n');
+      r.data = { ...(r.data as object), pages: report };
       return r;
     },
   }),

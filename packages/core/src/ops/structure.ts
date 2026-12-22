@@ -6,8 +6,8 @@ import type { Engine, PageText, Rect, TextItem } from '../engine.js';
 import { parsePages, PdfToolError } from '../util.js';
 import { esc, zip } from './binary.js';
 
-export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean }
-export interface Segment { x0: number; x1: number; text: string }
+export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean; /** part of the page it belongs to, in reading order: a column, or a stretch of full-width text */ region: number }
+export interface Segment { x0: number; x1: number; text: string; /** the runs it is made of */ items?: TextItem[] }
 export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; lineIndexes: number[]; /** x-intervals of the columns */ cols?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
 export type DocBlock =
   | { type: 'heading'; level: number; text: string; page: number }
@@ -18,46 +18,105 @@ export type DocBlock =
 const BOLD = /bold|black|heavy|semibold|demibold|-bd\b|,bold/i;
 const ITALIC = /italic|oblique|-it\b|,italic/i;
 
-/** Group text runs into visual lines (top to bottom, left to right). */
-export function buildLines(pt: PageText): Line[] {
-  const raw = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2);
-  // Runs are grouped by their baseline. Their boxes come from the font size, and a font with an odd
-  // matrix (some generated Type3 fonts) makes a run look many times taller than the text it draws:
-  // its box is cut to twice the page's typical size, so it stays on the line it is written on.
-  const typical = median(raw.map((i) => i.height)) || 10;
-  const items = raw.map((i) => {
-    const h = Math.min(i.height, typical * 2), base = i.baseline ?? i.y + i.height;
-    return h < i.height ? { ...i, y: base - h * 0.8, height: h, fontSize: Math.min(i.fontSize, typical) } : i;
+const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height;
+
+/** One visual line from the runs on it. */
+function lineOf(ln: TextItem[]): Line {
+  ln.sort((a, b) => a.x - b.x);
+  const fontSize = median(ln.map((i) => i.fontSize));
+  let text = '';
+  ln.forEach((it, k) => {
+    const prev = ln[k - 1];
+    if (prev) {
+      const gap = it.x - (prev.x + prev.width);
+      if (gap > it.fontSize * 0.15 && !text.endsWith(' ') && !it.str.startsWith(' ')) text += gap > it.fontSize * 1.5 ? '\t' : ' ';
+    }
+    text += it.str;
   });
-  const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height;
-  items.sort((a, b) => baseOf(a) - baseOf(b));
+  const fonts = ln.map((i) => i.fontName ?? '');
+  return {
+    y: Math.min(...ln.map((i) => i.y)), height: Math.max(...ln.map((i) => i.y + i.height)) - Math.min(...ln.map((i) => i.y)), fontSize,
+    items: ln, x0: ln[0].x, x1: Math.max(...ln.map((i) => i.x + i.width)), text: text.replace(/ +/g, ' ').trim(),
+    bold: fonts.length > 0 && fonts.every((f) => BOLD.test(f)), italic: fonts.length > 0 && fonts.every((f) => ITALIC.test(f)), region: 0,
+  };
+}
+
+/** Runs grouped by their baseline, top to bottom. */
+function groupLines(items: TextItem[]): Line[] {
+  const sorted = [...items].sort((a, b) => baseOf(a) - baseOf(b));
   const lines: TextItem[][] = [];
-  for (const it of items) {
-    const l = lines.find((ln) => {
-      const r = ln[0];
-      return Math.abs(baseOf(r) - baseOf(it)) < Math.min(r.height, it.height) * 0.45;
-    });
+  for (const it of sorted) {
+    const l = lines.find((ln) => Math.abs(baseOf(ln[0]) - baseOf(it)) < Math.min(ln[0].height, it.height) * 0.45);
     if (l) l.push(it); else lines.push([it]);
   }
-  return lines.map((ln) => {
-    ln.sort((a, b) => a.x - b.x);
-    const fontSize = median(ln.map((i) => i.fontSize));
-    let text = '';
-    ln.forEach((it, k) => {
-      const prev = ln[k - 1];
-      if (prev) {
-        const gap = it.x - (prev.x + prev.width);
-        if (gap > it.fontSize * 0.15 && !text.endsWith(' ') && !it.str.startsWith(' ')) text += gap > it.fontSize * 1.5 ? '\t' : ' ';
+  return lines.map(lineOf).sort((a, b) => a.y - b.y);
+}
+
+/**
+ * Split lines into the parts of the page that are read one after the other. Text set in columns has
+ * a gutter: white space at the same place in line after line, with text on both sides. Lines above
+ * and below that run across the gutter (a title, a closing paragraph) are parts of their own, and each
+ * column is looked at again for columns inside it.
+ */
+function regionsOf(lines: Line[], depth = 0): Line[][] {
+  if (lines.length < 4 || depth > 3) return lines.length ? [lines] : [];
+  const segs = lines.map(segmentsOf);
+  const size = median(lines.map((l) => l.fontSize)) || 10;
+  const minW = size * 1.2;
+  let best: { from: number; to: number; g: [number, number]; both: number } | undefined;
+  for (let k = 0; k < lines.length; k++) {
+    for (let n = 0; n + 1 < segs[k].length; n++) {
+      let g: [number, number] = [segs[k][n].x1, segs[k][n + 1].x0];
+      if (g[1] - g[0] < minW) continue;
+      let both = 1, j = k + 1;
+      const lefts: number[] = [segs[k][n].x1];
+      const sides: [number[], number[]] = [[segs[k].slice(0, n + 1).map((x) => x.text).join(' ').length], [segs[k].slice(n + 1).map((x) => x.text).join(' ').length]];
+      for (; j < lines.length; j++) {
+        const sj = segs[j];
+        let hit: [number, number] | undefined, at = -1;
+        for (let m = 0; m + 1 < sj.length; m++) {
+          const a = Math.max(g[0], sj[m].x1), b = Math.min(g[1], sj[m + 1].x0);
+          if (b - a >= minW) { hit = [a, b]; at = m; break; }
+        }
+        if (hit) { g = hit; both++; lefts.push(sj[at].x1); sides[0].push(sj.slice(0, at + 1).map((x) => x.text).join(' ').length); sides[1].push(sj.slice(at + 1).map((x) => x.text).join(' ').length); continue; }
+        if (lines[j].x1 <= g[0] + 1 || lines[j].x0 >= g[1] - 1) continue; // a line of one column only
+        break;
       }
-      text += it.str;
-    });
-    const fonts = ln.map((i) => i.fontName ?? '');
-    return {
-      y: Math.min(...ln.map((i) => i.y)), height: Math.max(...ln.map((i) => i.y + i.height)) - Math.min(...ln.map((i) => i.y)), fontSize,
-      items: ln, x0: ln[0].x, x1: Math.max(...ln.map((i) => i.x + i.width)), text: text.replace(/ +/g, ' ').trim(),
-      bold: fonts.length > 0 && fonts.every((f) => BOLD.test(f)), italic: fonts.length > 0 && fonts.every((f) => ITALIC.test(f)),
-    };
-  }).sort((a, b) => a.y - b.y);
+      // columns of running text: several lines, and on both sides lines long enough to be sentences, not cells
+      // …and the left column is filled: its lines end near the same place, as set text does (table cells end anywhere)
+      const x0 = Math.min(...lines.slice(k, j).map((l) => l.x0)), widths = lefts.map((x) => x - x0);
+      const filled = median(widths) >= Math.max(...widths) * 0.8;
+      if (both >= 4 && filled && median(sides[0]) >= 20 && median(sides[1]) >= 20 && (!best || both > best.both)) best = { from: k, to: j, g, both };
+    }
+  }
+  if (!best) return [lines];
+  const mid = (best.g[0] + best.g[1]) / 2;
+  const inRun = lines.slice(best.from, best.to).flatMap((l) => l.items);
+  return [
+    ...regionsOf(lines.slice(0, best.from), depth + 1),
+    ...regionsOf(groupLines(inRun.filter((i) => i.x + i.width / 2 < mid)), depth + 1),
+    ...regionsOf(groupLines(inRun.filter((i) => i.x + i.width / 2 >= mid)), depth + 1),
+    ...regionsOf(lines.slice(best.to), depth + 1),
+  ];
+}
+
+/**
+ * Group text runs into visual lines, in reading order: the parts of the page one after the other
+ * (see regionsOf), and inside a part top to bottom, left to right.
+ */
+export function buildLines(pt: PageText): Line[] {
+  const items = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2).map((i) => {
+    // A font with an odd matrix (some generated Type3 fonts) reports a size many times that of the text it
+    // draws. The run itself shows it: its letters are far narrower than letters of that size can be. Then
+    // the size is taken from the width of its letters. (A real title is as wide as it is tall.)
+    const letters = [...i.str.replace(/\s/g, '')].length;
+    const fromWidth = letters >= 3 ? (i.width / [...i.str].length) / 0.5 : i.height;
+    if (i.height <= fromWidth * 3) return i;
+    return { ...i, y: baseOf(i) - fromWidth * 0.8, height: fromWidth, fontSize: Math.min(i.fontSize, fromWidth) };
+  });
+  const regions = regionsOf(groupLines(items));
+  regions.forEach((r, k) => { for (const l of r) l.region = k; });
+  return regions.flat();
 }
 
 function median(a: number[]): number {
@@ -75,15 +134,16 @@ export function segmentsOf(line: Line): Segment[] {
     if (last && gap <= Math.max(5, it.fontSize * 0.85)) {
       last.text += (gap > it.fontSize * 0.15 && !last.text.endsWith(' ') && !it.str.startsWith(' ') ? ' ' : '') + it.str;
       last.x1 = Math.max(last.x1, it.x + it.width);
+      last.items!.push(it);
     } else {
-      segs.push({ x0: it.x, x1: it.x + it.width, text: it.str });
+      segs.push({ x0: it.x, x1: it.x + it.width, text: it.str, items: [it] });
     }
   }
   for (const s of segs) s.text = s.text.replace(/\s+/g, ' ').trim();
   // a list marker drawn apart from its text is not a column
   for (let i = segs.length - 2; i >= 0; i--) {
     if (/^([•▪◦●○■□\-–*]|\d{1,3}[.)]|[a-z][.)])$/.test(segs[i].text)) {
-      segs[i] = { x0: segs[i].x0, x1: segs[i + 1].x1, text: `${segs[i].text} ${segs[i + 1].text}` };
+      segs[i] = { x0: segs[i].x0, x1: segs[i + 1].x1, text: `${segs[i].text} ${segs[i + 1].text}`, items: [...(segs[i].items ?? []), ...(segs[i + 1].items ?? [])] };
       segs.splice(i + 1, 1);
     }
   }
@@ -103,6 +163,7 @@ export function detectTables(pt: PageText, lines = buildLines(pt)): Table[] {
     const block = [i];
     let j = i + 1;
     while (j < lines.length) {
+      if (lines[j].region !== lines[j - 1].region) break; // a table does not run from one column into the next
       const gap = lines[j].y - (lines[j - 1].y + lines[j - 1].height);
       if (gap > Math.max(lines[j].fontSize, lines[j - 1].fontSize) * 2.2) break;
       if (segs[j].length >= 2) { block.push(j); j++; continue; }
@@ -120,40 +181,53 @@ export function detectTables(pt: PageText, lines = buildLines(pt)): Table[] {
 function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: number[]): Table | undefined {
   const multi = idx.filter((k) => segs[k].length >= 2);
   if (multi.length < 2) return undefined;
-  // column clusters = merged x-intervals of all multi-cell rows
-  const iv = multi.flatMap((k) => segs[k].map((s) => [s.x0, s.x1] as [number, number])).sort((a, b) => a[0] - b[0]);
-  const cols: [number, number][] = [];
-  for (const [a, b] of iv) {
-    const c = cols[cols.length - 1];
-    if (c && a <= c[1] + 2) c[1] = Math.max(c[1], b); else cols.push([a, b]);
+  // Columns are the stretches of x that cells cover, separated by white space the rows share. A cell that
+  // lies across several columns (a merged header cell) is not allowed to close that white space: columns
+  // are taken from the other rows first, and a cell covering two or more of them is set aside as a spanner.
+  const cluster = (rowsOf: number[], skip?: Set<Segment>) => {
+    const iv = rowsOf.flatMap((k) => segs[k].filter((x) => !skip?.has(x)).map((x) => [x.x0, x.x1] as [number, number])).sort((a, b) => a[0] - b[0]);
+    const out: [number, number][] = [];
+    for (const [a, b] of iv) {
+      const c = out[out.length - 1];
+      if (c && a <= c[1] + 2) c[1] = Math.max(c[1], b); else out.push([a, b]);
+    }
+    return out;
+  };
+  const spanners = new Set<Segment>();
+  if (multi.length >= 3) for (const k of multi) {
+    const others = cluster(multi.filter((m) => m !== k));
+    for (const x of segs[k]) if (others.filter(([a, b]) => x.x0 < b - 1 && x.x1 > a + 1).length >= 2) spanners.add(x);
   }
+  // a line whose only cell is a spanner is a caption over the table, still a row of it
+  const cols = cluster(multi, spanners);
   if (cols.length < 2 || cols.length > 40) return undefined;
   const rows: string[][] = [];
   const rowOfLine: number[] = [];
-  // a segment running across a column boundary holds several cells (narrow gaps): split it into words by position
+  // A segment across a column boundary may hold several cells set close together. It is split only where
+  // its own white space says so: between two of its runs, where that gap lies over the white space between
+  // two columns. Text inside one run is one cell (a merged cell stays whole, in the first column it covers).
   const pieces = (s: Segment): Segment[] => {
     const crossed = cols.filter(([a, b]) => s.x0 < b - 1 && s.x1 > a + 1).length;
-    if (crossed < 2 || !s.text.includes(' ')) return [s];
-    const words = s.text.split(' ');
-    const per = (s.x1 - s.x0) / Math.max(1, s.text.length);
+    const its = s.items ?? [];
+    if (crossed < 2 || its.length < 2) return [s];
     const out: Segment[] = [];
-    let pos = 0;
-    for (const w of words) {
-      const x0 = s.x0 + pos * per, x1 = x0 + w.length * per;
-      pos += w.length + 1;
-      const c = cols.findIndex(([a, b]) => (x0 + x1) / 2 >= a - 1 && (x0 + x1) / 2 <= b + 1);
+    for (const it of its) {
       const last = out[out.length - 1];
-      const lc = last ? cols.findIndex(([a, b]) => (last.x0 + last.x1) / 2 >= a - 1 && (last.x0 + last.x1) / 2 <= b + 1) : -2;
-      if (last && lc === c) { last.text += ` ${w}`; last.x1 = x1; } else out.push({ x0, x1, text: w });
+      const river = last && cols.some(([, b], n) => n + 1 < cols.length && last.x1 <= cols[n + 1][0] + 1 && it.x >= b - 1 && it.x - last.x1 > it.fontSize * 0.15);
+      if (last && !river) { last.text += (it.x - last.x1 > it.fontSize * 0.15 && !last.text.endsWith(' ') && !it.str.startsWith(' ') ? ' ' : '') + it.str; last.x1 = it.x + it.width; }
+      else out.push({ x0: it.x, x1: it.x + it.width, text: it.str });
     }
-    return out;
+    for (const p of out) p.text = p.text.replace(/\s+/g, ' ').trim();
+    return out.filter((p) => p.text);
   };
   for (const k of idx) {
     const row = cols.map(() => '');
     const parts = segs[k].flatMap(pieces);
     for (const s of parts) {
       const mid = (s.x0 + s.x1) / 2;
-      let c = cols.findIndex(([a, b]) => mid >= a - 1 && mid <= b + 1);
+      // a cell across several columns belongs to the first one it covers
+      const first = cols.findIndex(([a, b]) => s.x0 < b - 1 && s.x1 > a + 1);
+      let c = cols.filter(([a, b]) => s.x0 < b - 1 && s.x1 > a + 1).length >= 2 ? first : cols.findIndex(([a, b]) => mid >= a - 1 && mid <= b + 1);
       if (c < 0) c = cols.reduce((best, [a], n) => (Math.abs(a - s.x0) < Math.abs(cols[best][0] - s.x0) ? n : best), 0);
       row[c] = row[c] ? `${row[c]} ${s.text}` : s.text;
     }
@@ -247,33 +321,70 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
     }
     if (furniture(l)) { flush(); out.push({ type: 'furniture', lines: [k] }); return; }
     const lv = headingLevel(l);
-    if (lv) { flush(); out.push({ type: 'heading', level: lv, lines: [k] }); return; }
+    if (lv) {
+      flush();
+      // a heading set over two or more lines is one heading: same level and size, directly below, same part of the page
+      const last = out[out.length - 1];
+      const above = last?.type === 'heading' ? lines[last.lines[last.lines.length - 1]] : undefined;
+      if (last?.type === 'heading' && above && last.level === lv && above.region === l.region && Math.abs(above.fontSize - l.fontSize) < 0.6
+        && l.y - (above.y + above.height) < l.fontSize * 0.6 && l.y > above.y && above.bold === l.bold) last.lines.push(k);
+      else out.push({ type: 'heading', level: lv, lines: [k] });
+      return;
+    }
     const prevIdx = para?.[para.length - 1];
     const prev = prevIdx !== undefined ? lines[prevIdx] : undefined;
+    // text that runs on into the next column is still the same paragraph, unless the column ended with a sentence
+    const moved = !!prev && prev.region !== l.region;
     const newPara = !prev
-      || l.y - (prev.y + prev.height) > Math.max(l.fontSize, prev.fontSize) * 0.9
+      || (moved ? /[.:!?]$/.test(prev.text) : l.y - (prev.y + prev.height) > Math.max(l.fontSize, prev.fontSize) * 0.9)
       || Math.abs(l.fontSize - prev.fontSize) > 1
       || LIST_START.test(l.text)
-      || (prev.x1 < pt.width * 0.6 && /[.:!?]$/.test(prev.text));
+      || (!moved && prev.x1 < pt.width * 0.6 && /[.:!?]$/.test(prev.text));
     if (newPara) { flush(); para = [k]; } else para!.push(k);
   });
   flush();
   return out;
 }
 
+/** The words of the document as they are written inside lines (not at a line end), lower case. */
+export function vocabulary(lines: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const l of lines) {
+    const w = l.toLocaleLowerCase('tr').split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
+    w.forEach((x, k) => { if (k < w.length - 1 || !x.endsWith('-')) out.add(x.replace(/^-+|-+$/g, '')); });
+  }
+  return out;
+}
+
+/**
+ * Join the lines of a paragraph. A hyphen at a line end is either a word broken for the line (join) or a
+ * hyphen the word has (keep): the document itself is asked. If the word is written with the hyphen
+ * elsewhere it is kept; otherwise, the usual case, the word was broken and is joined.
+ */
+export function joinLines(lines: string[], words: Set<string>): string {
+  return lines.reduce((acc, s) => {
+    if (!acc) return s;
+    const m = /([\p{L}\p{N}-]+)-$/u.exec(acc), n = /^[\p{Ll}\p{N}][\p{L}\p{N}]*/u.exec(s);
+    if (!m || !n) return `${acc} ${s}`;
+    const a = m[1].toLocaleLowerCase('tr'), b = n[0].toLocaleLowerCase('tr');
+    return words.has(`${a}-${b}`) && !words.has(`${a}${b}`) ? acc + s : acc.slice(0, -1) + s;
+  }, '');
+}
+
 /** Headings, paragraphs, lists and tables of the whole document, in reading order. */
 export async function documentStructure(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<DocBlock[]> {
   const { pages: pts, headingLevel } = await analysePages(engine, bytes, pages);
   const out: DocBlock[] = [];
+  const words = vocabulary(pts.flatMap((p) => p.lines.map((l) => l.text)));
   pts.forEach((pa, pi) => {
     const { pt, lines } = pa;
     if (pi > 0) out.push({ type: 'pagebreak', page: pt.page });
     for (const b of pageLayout(pa, headingLevel)) {
       if (b.type === 'table') out.push({ type: 'table', rows: b.table.rows, page: pt.page });
-      else if (b.type === 'heading') out.push({ type: 'heading', level: b.level, text: lines[b.lines[0]].text.replace(/\t/g, ' '), page: pt.page });
+      else if (b.type === 'heading') out.push({ type: 'heading', level: b.level, text: joinLines(b.lines.map((k) => lines[k].text.replace(/\t/g, ' ')), words), page: pt.page });
       else if (b.type === 'paragraph') {
         const ls = b.lines.map((k) => lines[k]);
-        const txt = ls.map((l) => l.text.replace(/\t/g, ' ')).reduce((acc, s) => (acc.endsWith('-') && /^[a-zçğıöşü]/.test(s) ? acc.slice(0, -1) + s : acc ? `${acc} ${s}` : s), '');
+        const txt = joinLines(ls.map((l) => l.text.replace(/\t/g, ' ')), words);
         out.push({ type: 'paragraph', text: txt, page: pt.page, bold: ls.every((l) => l.bold) || undefined, italic: ls.every((l) => l.italic) || undefined, list: b.list || undefined });
       }
     }

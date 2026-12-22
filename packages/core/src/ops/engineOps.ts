@@ -484,11 +484,13 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
       });
       const m = 0.5;
       // measure every word first: colours, stroke weight and the size its width asks for
-      const ms = sure.map((w) => {
-        const t = w.text.trim();
+      type Measured = { t: string; x: number; y0: number; y1: number; wPts: number; hPts: number; c: ReturnType<typeof wordColours>; size: number; bold: boolean; base: number };
+      const ms: Measured[] = sure.map((w) => {
+        // specks beside a word are read as marks stuck to it (;ZIDANS, KASABA'): a word does not begin with one, nor end in a quote
+        const t = w.text.trim().replace(/^[;:,.'`´‘’|]+(?=[\p{L}\p{N}])/u, '').replace(/(?<=[\p{L}\p{N}])['`´‘’|]+$/u, '');
         const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
         const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
-        return { t, x, y0, y1, wPts, hPts, c: wordColours(px, { x, y: y0, width: wPts, height: hPts }), size: 0, bold: false };
+        return { t, x, y0, y1, wPts, hPts, c: wordColours(px, { x, y: y0, width: wPts, height: hPts }), size: 0, bold: false, base: 0 };
       });
       for (const q of ms) {
         // bold: strokes thick for the letter height (scans blur thin strokes to ~2 pixels, so small text counts as regular)
@@ -496,23 +498,47 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
         const unit = (q.bold ? boldFont : font).widthOfTextAtSize(q.t, 1) || 1;
         q.size = Math.max(1, Math.min(q.wPts / unit, q.hPts * 2.2));
       }
-      // one size per line of text: words on the same baseline band share the median, never wider than they were
-      const sorted = [...ms].sort((a, b) => a.y1 - b.y1 || a.x - b.x);
-      for (let k = 0; k < sorted.length;) {
-        let e2 = k + 1;
-        while (e2 < sorted.length && Math.abs(sorted[e2].y1 - sorted[k].y1) < Math.max(1.5, typical * 0.35)) e2++;
-        const line = sorted.slice(k, e2);
-        const sz = line.map((q) => q.size).sort((a, b) => a - b)[line.length >> 1];
+      // one size and one baseline per line of text. Words belong to a line when the middle of one lies inside
+      // the other's height; the box of a single word is often a little too tall or too low (a speck, the edge
+      // of a frame), which used to drop that word below its neighbours.
+      const hasDesc = (t: string) => /[gjpqyşçğŞÇ,;]/.test(t);
+      const sorted = [...ms].sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.x - b.x);
+      const lines: Measured[][] = [];
+      for (const q of sorted) {
+        const mid = (q.y0 + q.y1) / 2;
+        const line = lines.find((l) => l.some((o) => Math.abs(mid - (o.y0 + o.y1) / 2) < Math.min(o.hPts, q.hPts) * 0.4 && Math.max(o.hPts, q.hPts) < Math.min(o.hPts, q.hPts) * 3));
+        if (line) line.push(q); else lines.push([q]);
+      }
+      const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+      for (const line of lines) {
+        // one weight per line: a single word measured differently from its neighbours is a measuring error
+        const bold = line.filter((q) => q.bold).length * 2 > line.length;
+        for (const q of line) if (q.bold !== bold && line.length > 2) {
+          q.bold = bold;
+          q.size = Math.max(1, Math.min(q.wPts / ((bold ? boldFont : font).widthOfTextAtSize(q.t, 1) || 1), q.hPts * 2.2));
+        }
+        const sz = median(line.map((q) => q.size));
         for (const q of line) q.size = Math.min(q.size * 1.12, Math.max(sz, q.size * 0.9));
-        k = e2;
+        // the bottom of a word without descenders is the baseline; with only such words to go by, take theirs
+        // a box much taller than its neighbours took in something else (a frame, a rule): it is cut back to the line
+        const h = median(line.map((q) => q.hPts));
+        const fits = line.filter((q) => q.hPts <= h * 1.3);
+        const flat = fits.filter((q) => !hasDesc(q.t));
+        const base = flat.length ? median(flat.map((q) => q.y1)) : median(fits.map((q) => q.y1 - q.size * 0.21));
+        const top = median(fits.map((q) => q.y0)), bottom = median(fits.map((q) => q.y1));
+        for (const q of line) {
+          q.base = base;
+          if (q.hPts > h * 1.3) { q.y0 = Math.max(q.y0, top); q.y1 = Math.min(q.y1, bottom); q.hPts = q.y1 - q.y0; }
+        }
       }
       const draws: { t: string; x: number; base: number; size: number; font: typeof font; ink: [number, number, number] }[] = [];
       // all covers first, then all text: a later cover must never hide an earlier word
       for (const q of ms) {
-        const desc = /[gjpqyşçğŞÇ,;]/.test(q.t) ? q.size * 0.21 : 0;
-        const [ux1, uy1, ux2, uy2] = f.rectToUser(q.x - m, q.y0 - m, q.wPts + m * 2, q.hPts + m * 2);
+        // sideways a little more: the box of a word often stops short of its first and last stroke
+        const mx = Math.max(m, q.size * 0.1);
+        const [ux1, uy1, ux2, uy2] = f.rectToUser(q.x - mx, q.y0 - m, q.wPts + mx * 2, q.hPts + m * 2);
         page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(q.c.bg[0] / 255, q.c.bg[1] / 255, q.c.bg[2] / 255) });
-        draws.push({ t: q.t, x: q.x, base: q.y1 - desc, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
+        draws.push({ t: q.t, x: q.x, base: q.base, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
       }
       for (const d of draws) {
         const p = f.toUser(d.x, d.base);

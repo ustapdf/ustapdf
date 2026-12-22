@@ -282,6 +282,9 @@ export interface ConversionQuality {
   /** counted in the file that was written: the source's words found there, and tables */
   measured?: { words: number; kept: number; share: number; tablesFound?: number; tablesWritten?: number };
 }
+/** Cells that may be numbers but were written as text, because the decimal sign cannot be told. */
+const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" are kept as text: nothing in the table shows whether the comma or the point is the decimal sign, and a guess would change the value.`;
+
 function qualityText(q: ConversionQuality): string {
   const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
@@ -974,7 +977,15 @@ export const tools: ToolDef[] = [
     description: 'Burn annotations (and with includeForms, form fields) into the page so they can no longer be edited.',
     input: z.object({ doc, pages: pagesSel(), includeForms: z.boolean().optional() }),
     annotations: { destructive: true },
-    run: (a, ctx) => change(ctx, a.doc, 'flatten', async (b) => (await annots.flattenAnnotations(b, { pages: a.pages, includeWidgets: a.includeForms })).bytes),
+    async run(a, ctx) {
+      let res: { flattened: number; left: Record<string, number> } = { flattened: 0, left: {} };
+      const r = await change(ctx, a.doc, 'flatten', async (b) => { const x = await annots.flattenAnnotations(b, { pages: a.pages, includeWidgets: a.includeForms, fonts: ctx.fonts }); res = x; return x.bytes; });
+      const left = Object.entries(res.left);
+      r.text += `\n${res.flattened} annotation(s) burned into the page.`;
+      if (left.length) r.text += `\n⚠ ${left.reduce((n, [, c]) => n + c, 0)} annotation(s) carry no drawing of their own and could not be drawn here (${left.map(([t, c]) => `${c} ${t}`).join(', ')}): they are left as they are, still editable.`;
+      r.data = { ...(r.data as object), flattened: res.flattened, left: res.left };
+      return r;
+    },
   }),
 
   /* -------------------------------------------------------------- forms */
@@ -1487,11 +1498,13 @@ export const tools: ToolDef[] = [
       const d = ctx.ws.get(a.doc);
       const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
       let saved = '';
+      const xr: { asText?: string[] } = {};
       if (a.path) {
         const ext = a.path.toLowerCase().split('.').pop();
-        const out = ext === 'xlsx' ? structure.toXlsx(tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows })))
+        const out = ext === 'xlsx' ? structure.toXlsx(tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows })), xr)
           : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows)).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
         saved = `\nSaved → ${await needFiles(ctx).write(a.path, out)}`;
+        if (xr.asText?.length) saved += `\n${unsureNumbers(xr.asText)}`;
       }
       const max = a.maxRows ?? 40;
       return {
@@ -1522,11 +1535,12 @@ export const tools: ToolDef[] = [
         const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
         const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
           : [{ name: 'Text', rows: (await eng.extractText(ctx.engine, d.bytes, a.pages)).flatMap((p) => p.text.split('\n').map((l) => [l])) }];
-        const xlsx = structure.toXlsx(sheets);
+        const xr: { asText?: string[] } = {};
+        const xlsx = structure.toXlsx(sheets, xr);
         const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, xlsx);
         const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: tables.length ? 'kept' : 'partly', editing: 'kept', lost: tables.length ? ['outsideTables', 'images'] : ['layout', 'images'] };
         withMeasure(quality, await pdfText(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
-        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}`, data: { path: p, sheets: sheets.length, quality } };
+        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
       }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
       // rebuilt from the text: it reads and edits like a document, but does not look like the page

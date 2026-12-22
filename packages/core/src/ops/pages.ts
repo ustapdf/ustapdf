@@ -1,4 +1,4 @@
-import { PDFArray, PDFDocument, PDFName, PDFPage, degrees } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDocument, PDFName, PDFPage, degrees, PDFEmbeddedPage } from '@cantoo/pdf-lib';
 
 /** pdf-lib cannot embed a page that has no content stream (e.g. a fresh blank page). */
 function ensureContents(doc: PDFDocument, pages: PDFPage[]) {
@@ -218,6 +218,24 @@ export async function resizePages(bytes: Uint8Array, pages: string, size: string
   return save(doc);
 }
 
+/** A page as a drawing that looks the way the page is shown: only its crop box, turned by its /Rotate. */
+export interface ShownPage { page: PDFEmbeddedPage; /** size as shown, in points */ width: number; height: number }
+
+/**
+ * Embed a page as it is shown. pdf-lib's own embedPage takes the whole media box and ignores /Rotate,
+ * so a cropped page came back with its cut-off part and a turned page lay on its side.
+ */
+export async function embedShown(out: PDFDocument, page: PDFPage): Promise<ShownPage> {
+  const c = page.getCropBox(), m = page.getMediaBox();
+  const left = Math.max(c.x, m.x), bottom = Math.max(c.y, m.y), right = Math.min(c.x + c.width, m.x + m.width), top = Math.min(c.y + c.height, m.y + m.height);
+  const rot = ((page.getRotation().angle % 360) + 360) % 360;
+  // page space → the shown page with its lower left corner at the origin
+  const matrix: [number, number, number, number, number, number] = rot === 90 ? [0, -1, 1, 0, -bottom, right] : rot === 180 ? [-1, 0, 0, -1, right, top] : rot === 270 ? [0, 1, -1, 0, top, -left] : [1, 0, 0, 1, -left, -bottom];
+  const e = await out.embedPage(page, { left, bottom, right, top }, matrix);
+  const w = right - left, h = top - bottom;
+  return rot % 180 ? { page: e, width: h, height: w } : { page: e, width: w, height: h };
+}
+
 /** Put several source pages on each sheet (2-up, 4-up, ...). */
 export async function nUp(bytes: Uint8Array, perSheet: 2 | 4 | 6 | 8 | 9 | 16, size: string | [number, number] = 'A4-landscape', margin = 18): Promise<Uint8Array> {
   const src = await load(bytes);
@@ -229,7 +247,8 @@ export async function nUp(bytes: Uint8Array, perSheet: 2 | 4 | 6 | 8 | 9 | 16, s
   const cw = (W - margin * (cols + 1)) / cols;
   const ch = (H - margin * (rows + 1)) / rows;
   ensureContents(src, src.getPages());
-  const all = await out.embedPages(src.getPages());
+  const all: ShownPage[] = [];
+  for (const p of src.getPages()) all.push(await embedShown(out, p));
   for (let i = 0; i < all.length; i += perSheet) {
     const sheet = out.addPage([W, H]);
     for (let k = 0; k < perSheet && i + k < all.length; k++) {
@@ -239,11 +258,11 @@ export async function nUp(bytes: Uint8Array, perSheet: 2 | 4 | 6 | 8 | 9 | 16, s
       const s = Math.min(cw / e.width, ch / e.height);
       const w = e.width * s;
       const h = e.height * s;
-      sheet.drawPage(e, {
+      sheet.drawPage(e.page, {
         x: margin + c * (cw + margin) + (cw - w) / 2,
         y: H - margin - (r + 1) * ch - r * margin + (ch - h) / 2,
-        width: w,
-        height: h,
+        xScale: s,
+        yScale: s,
       });
     }
   }
@@ -257,19 +276,10 @@ export async function reversePages(bytes: Uint8Array): Promise<Uint8Array> {
   return reorderPages(bytes, Array.from({ length: n }, (_, i) => n - i));
 }
 
-/**
- * Draw an embedded page into a box of an unrotated sheet, upright as the source page is displayed
- * (pdf-lib's embedPage ignores /Rotate).
- */
-function placeUpright(sheet: PDFPage, e: { width: number; height: number }, rotation: number, cell: { x: number; y: number; w: number; h: number }) {
-  const r = ((rotation % 360) + 360) % 360;
-  const vw = r % 180 ? e.height : e.width;
-  const vh = r % 180 ? e.width : e.height;
-  const s = Math.min(cell.w / vw, cell.h / vh);
-  const w = vw * s, h = vh * s;
-  const ox = cell.x + (cell.w - w) / 2, oy = cell.y + (cell.h - h) / 2;
-  const at = r === 90 ? { x: ox, y: oy + h } : r === 180 ? { x: ox + w, y: oy + h } : r === 270 ? { x: ox + w, y: oy } : { x: ox, y: oy };
-  sheet.drawPage(e as any, { ...at, width: e.width * s, height: e.height * s, rotate: degrees(-r) });
+/** Draw a shown page centred in a box of the sheet. */
+function placeIn(sheet: PDFPage, e: ShownPage, box: { x: number; y: number; w: number; h: number }) {
+  const s = Math.min(box.w / e.width, box.h / e.height);
+  sheet.drawPage(e.page, { x: box.x + (box.w - e.width * s) / 2, y: box.y + (box.h - e.height * s) / 2, xScale: s, yScale: s });
 }
 
 /**
@@ -285,7 +295,8 @@ export async function booklet(bytes: Uint8Array, o: { size?: string | [number, n
   if (!pages.length) throw new PdfToolError('The document has no pages');
   ensureContents(src, pages);
   const out = await PDFDocument.create();
-  const embedded = await out.embedPages(pages);
+  const embedded: ShownPage[] = [];
+  for (const p of pages) embedded.push(await embedShown(out, p));
   // sheet size: two source pages side by side, unless given
   const f = pageFrame(pages[0]);
   let [W, H] = o.size ? resolvePageSize(o.size) : [f.width * 2, f.height];
@@ -306,8 +317,8 @@ export async function booklet(bytes: Uint8Array, o: { size?: string | [number, n
         if (o.binding === 'right') [left, right] = [right, left];
         const sheet = out.addPage([W, H]);
         const cw = W / 2 - margin * 1.5;
-        if (left >= 0) placeUpright(sheet, embedded[left], pages[left].getRotation().angle, { x: margin, y: margin, w: cw, h: H - 2 * margin });
-        if (right >= 0) placeUpright(sheet, embedded[right], pages[right].getRotation().angle, { x: W / 2 + margin / 2, y: margin, w: cw, h: H - 2 * margin });
+        if (left >= 0) placeIn(sheet, embedded[left], { x: margin, y: margin, w: cw, h: H - 2 * margin });
+        if (right >= 0) placeIn(sheet, embedded[right], { x: W / 2 + margin / 2, y: margin, w: cw, h: H - 2 * margin });
       }
       sheets++;
     }
@@ -331,27 +342,20 @@ export async function overlayPdf(bytes: Uint8Array, other: Uint8Array, o: { page
   const idx = mode === 'first' ? [0] : parsePages(o.pages ?? 'all', targets.length);
   const sp = (o.sourcePage ?? 1) - 1;
   if (mode !== 'pages' && (sp < 0 || sp >= ovPages.length)) throw new PdfToolError(`The overlay document has ${ovPages.length} page(s); sourcePage ${sp + 1} does not exist`);
-  const cache = new Map<number, Awaited<ReturnType<PDFDocument['embedPage']>>>();
+  const cache = new Map<number, ShownPage>();
   const done: number[] = [];
   for (const i of idx) {
     const k = mode === 'pages' ? i : sp;
     if (k >= ovPages.length) continue;
-    if (!cache.has(k)) cache.set(k, await doc.embedPage(ovPages[k]));
+    if (!cache.has(k)) cache.set(k, await embedShown(doc, ovPages[k]));
     const e = cache.get(k)!;
     const page = targets[i];
     const fr = pageFrame(page);
-    const r = fr.rotation;
-    const vw = ovPages[k].getRotation().angle % 180 ? e.height : e.width;
-    const vh = ovPages[k].getRotation().angle % 180 ? e.width : e.height;
-    // fit the overlay page into the page as displayed, centred
-    const s = Math.min(fr.width / vw, fr.height / vh);
-    const w = vw * s, h = vh * s;
-    const vx = (fr.width - w) / 2, vyb = (fr.height - h) / 2;
-    // upright on screen: undo the overlay page's own rotation, then follow the target page's
-    const orot = ((ovPages[k].getRotation().angle % 360) + 360) % 360;
-    const corner = orot === 90 ? { x: vx, y: vyb + h } : orot === 180 ? { x: vx + w, y: vyb + h } : orot === 270 ? { x: vx + w, y: vyb } : { x: vx, y: vyb };
-    const u = fr.toUser(corner.x, fr.height - corner.y);
-    page.drawPage(e, { x: u.x, y: u.y, width: e.width * s, height: e.height * s, rotate: degrees(r - orot), opacity: o.opacity });
+    // fit the overlay page, as it is shown, into the page as it is shown, centred; then follow the page's own turn
+    const s = Math.min(fr.width / e.width, fr.height / e.height);
+    const vx = (fr.width - e.width * s) / 2, vyb = (fr.height - e.height * s) / 2;
+    const u = fr.toUser(vx, fr.height - vyb);
+    page.drawPage(e.page, { x: u.x, y: u.y, xScale: s, yScale: s, rotate: degrees(fr.rotation), opacity: o.opacity });
     if (o.position === 'under') {
       const contents = page.node.Contents();
       if (contents instanceof PDFArray && contents.size() > 1) {

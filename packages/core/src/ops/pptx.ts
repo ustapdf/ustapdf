@@ -5,33 +5,29 @@
  * not visible (an OCR layer over a scan, white on white) stays in the picture only.
  * image: each slide is just the page picture.
  */
-import { PDFName, PDFDocument } from '@cantoo/pdf-lib';
+import { PDFName, PDFDocument, type PDFPage } from '@cantoo/pdf-lib';
 import { zipSync, strToU8 } from 'fflate';
-import type { Engine, PagePixels, TextItem } from '../engine.js';
+import type { Engine, PagePixels, PageText, TextItem } from '../engine.js';
 import { parsePages, PdfToolError } from '../util.js';
 import { load, save } from './common.js';
-import { pageContent } from './glyphs.js';
-import { parseContent, TEXT_SHOW } from './contentstream.js';
+import { fillColor, pageGlyphs, type PageGlyphs, type ShowInfo } from './glyphs.js';
+import type { Operation } from './contentstream.js';
 
 const EMU = 12700; // per point
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 
-/** The same PDF with every text-showing operator removed from the page content. */
-async function withoutText(bytes: Uint8Array): Promise<Uint8Array> {
-  const doc = await load(bytes);
-  for (const page of doc.getPages()) {
-    const ops = parseContent(pageContent(doc, page));
-    if (!ops.some((o) => TEXT_SHOW.has(o.op))) continue;
-    const src = ops.filter((o) => !TEXT_SHOW.has(o.op)).map((o) => o.raw).join('\n');
-    const stream = doc.context.flateStream(Uint8Array.from(src, (c) => c.charCodeAt(0) & 0xff));
-    page.node.set(PDFName.of('Contents'), doc.context.register(stream));
-  }
-  return save(doc);
+/** Take the given text-showing operators out of a page's content. */
+function removeShows(doc: PDFDocument, page: PDFPage, ops: Operation[], gone: Set<number>) {
+  if (!gone.size) return;
+  const src = ops.filter((_, k) => !gone.has(k)).map((o) => o.raw).join('\n');
+  const stream = doc.context.flateStream(Uint8Array.from(src, (c) => c.charCodeAt(0) & 0xff));
+  page.node.set(PDFName.of('Contents'), doc.context.register(stream));
 }
 
-interface Line { x: number; y: number; w: number; h: number; text: string; size: number; font: string; bold: boolean; italic: boolean; color: string }
+/** A text box: where its baseline starts, its direction (degrees clockwise), its length along the text. */
+interface Line { ox: number; oy: number; angle: number; w: number; text: string; size: number; font: string; bold: boolean; italic: boolean; color: string; alpha: number }
 
 function fontOf(it: TextItem) {
   const raw = (it.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
@@ -45,51 +41,84 @@ function fontOf(it: TextItem) {
   return { family, bold, italic };
 }
 
-/** Colour of the text in a box: the pixels that changed when the text was removed. */
-function textColor(orig: PagePixels, bare: PagePixels, it: TextItem): { color: string; visible: boolean } {
+/** Colour of the text in a box, measured: the pixels that changed when the text was removed. */
+function measuredColor(orig: PagePixels, bare: PagePixels, it: TextItem): string {
   const s = orig.scale;
   const x0 = Math.max(0, Math.floor(it.x * s)), y0 = Math.max(0, Math.floor(it.y * s));
   const x1 = Math.min(orig.width, Math.ceil((it.x + it.width) * s)), y1 = Math.min(orig.height, Math.ceil((it.y + it.height) * s));
-  let best = 0, r = 0, g = 0, b = 0, n = 0;
+  let best = 0, r = 0, g = 0, b = 0;
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
     const i = (y * orig.width + x) * 4;
     const d = Math.abs(orig.data[i] - bare.data[i]) + Math.abs(orig.data[i + 1] - bare.data[i + 1]) + Math.abs(orig.data[i + 2] - bare.data[i + 2]);
-    if (d < 60) continue;
-    n++;
     if (d > best) { best = d; r = orig.data[i]; g = orig.data[i + 1]; b = orig.data[i + 2]; }
   }
   const hex = (v: number) => v.toString(16).padStart(2, '0');
-  return { color: `${hex(r)}${hex(g)}${hex(b)}`.toUpperCase(), visible: n >= 2 };
+  return `${hex(r)}${hex(g)}${hex(b)}`.toUpperCase();
 }
 
-function lines(items: TextItem[], orig: PagePixels | undefined, bare: PagePixels | undefined): Line[] {
-  const out: Line[] = [];
+interface Planned { it: TextItem; show: ShowInfo; color?: string }
+
+/**
+ * Which text of a page becomes text boxes. A text item becomes a box exactly when the operator that
+ * shows it is found in the page content and paints visibly; only those operators are then taken out
+ * of the picture. So no text can vanish from both: what is not a box stays in the picture (text
+ * inside forms, text in fonts that cannot be followed), and invisible text (an OCR layer) is in neither.
+ */
+function plan(doc: PDFDocument, page: PDFPage, items: TextItem[]): { planned: Planned[]; gone: Set<number>; pg: PageGlyphs } {
+  const pg = pageGlyphs(doc, page);
+  const planned: Planned[] = [];
+  const gone = new Set<number>();
   for (const it of items) {
     if (!it.str.trim() || it.width <= 0 || it.height <= 0) continue;
-    let color = '000000';
-    if (orig && bare) { const c = textColor(orig, bare, it); if (!c.visible) continue; color = c.color; }
+    const ox = it.origin?.x ?? it.x, oy = it.origin?.y ?? it.baseline ?? it.y + it.height;
+    const tol = Math.max(0.6, it.fontSize * 0.05);
+    const g = pg.glyphs.find((q) => Math.abs(q.ox - ox) <= tol && Math.abs(q.oy - oy) <= tol);
+    const show = g && pg.shows.get(g.op);
+    if (!show || show.invisible || show.opaque) continue;
+    planned.push({ it, show, color: fillColor(doc, page, show.fill) });
+    gone.add(show.op);
+  }
+  return { planned, gone, pg };
+}
+
+function lines(planned: Planned[], orig: PagePixels | undefined, bare: PagePixels | undefined): Line[] {
+  const out: Line[] = [];
+  for (const { it, show, color: known } of planned) {
+    const color = known ?? (orig && bare ? measuredColor(orig, bare, it) : '000000');
     const f = fontOf(it);
+    const angle = it.angle ?? 0;
+    const ox = it.origin?.x ?? it.x, oy = it.origin?.y ?? it.baseline ?? it.y + it.height, w = it.length ?? it.width;
     const prev = out[out.length - 1];
-    const gap = prev ? it.x - (prev.x + prev.w) : Infinity;
-    if (prev && Math.abs(prev.y + prev.h - (it.y + it.height)) < it.fontSize * 0.3 && Math.abs(prev.size - it.fontSize) < 0.6 && prev.font === f.family
-      && prev.bold === f.bold && prev.italic === f.italic && prev.color === color && gap > -it.fontSize * 0.2 && gap < it.fontSize * 0.8) {
+    const gap = prev ? ox - (prev.ox + prev.w) : Infinity;
+    if (prev && !angle && !prev.angle && Math.abs(prev.oy - oy) < it.fontSize * 0.05 + 0.3 && Math.abs(prev.size - it.fontSize) < 0.6 && prev.font === f.family
+      && prev.bold === f.bold && prev.italic === f.italic && prev.color === color && prev.alpha === show.alpha && gap > -it.fontSize * 0.2 && gap < it.fontSize * 0.8) {
       prev.text += (gap > it.fontSize * 0.15 && !prev.text.endsWith(' ') && !it.str.startsWith(' ') ? ' ' : '') + it.str;
-      prev.w = it.x + it.width - prev.x;
-      prev.h = Math.max(prev.h, it.height);
+      prev.w = ox + w - prev.ox;
       continue;
     }
-    out.push({ x: it.x, y: it.y, w: it.width, h: it.height, text: it.str, size: it.fontSize, font: f.family, bold: f.bold, italic: f.italic, color });
+    out.push({ ox, oy, angle, w, text: it.str, size: it.fontSize, font: f.family, bold: f.bold, italic: f.italic, color, alpha: show.alpha });
   }
   return out;
 }
+
+/** How far below the baseline the line box of a font reaches, and how tall that box is, in font sizes (the fonts text is mapped to). */
+const METRICS: Record<string, [number, number]> = { 'Arial': [0.212, 1.117], 'Times New Roman': [0.216, 1.107], 'Courier New': [0.3, 1.133] };
 
 function slideXml(pic: { w: number; h: number; ox: number; oy: number }, ls: Line[], k: number, lang: string): string {
   const e = (v: number) => Math.round(v * EMU);
   let id = 2;
   const shapes = ls.map((l) => {
     const sz = Math.max(100, Math.min(400000, Math.round(l.size * k * 100)));
-    return `<p:sp><p:nvSpPr><p:cNvPr id="${++id}" name="Text ${id - 2}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${e(pic.ox + l.x * k)}" y="${e(pic.oy + l.y * k)}"/><a:ext cx="${e(l.w * k * 1.04 + 2)}" cy="${e(l.h * k)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`
-      + `<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="100000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="${lang}" sz="${sz}"${l.bold ? ' b="1"' : ''}${l.italic ? ' i="1"' : ''} dirty="0"><a:solidFill><a:srgbClr val="${l.color}"/></a:solidFill><a:latin typeface="${esc(l.font)}"/><a:cs typeface="${esc(l.font)}"/></a:rPr><a:t>${esc(l.text)}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    // the box sits on the baseline of the text: its bottom is the descent below it, and it turns with the text
+    const [desc, tall] = METRICS[l.font] ?? METRICS.Arial;
+    const w = l.w * k * 1.04 + 2, h = l.size * k * tall, d = l.size * k * desc;
+    const a = (l.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+    const lx = w / 2, ly = d - h / 2; // centre of the box, seen from the start of the baseline
+    const cx = pic.ox + l.ox * k + lx * c - ly * s, cy = pic.oy + l.oy * k + lx * s + ly * c;
+    const rot = l.angle ? ` rot="${Math.round((((l.angle % 360) + 360) % 360) * 60000)}"` : '';
+    const alpha = l.alpha < 0.999 ? `<a:alpha val="${Math.round(l.alpha * 100000)}"/>` : '';
+    return `<p:sp><p:nvSpPr><p:cNvPr id="${++id}" name="Text ${id - 2}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm${rot}><a:off x="${e(cx - w / 2)}" y="${e(cy - h / 2)}"/><a:ext cx="${e(w)}" cy="${e(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`
+      + `<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="b"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="100000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="${lang}" sz="${sz}"${l.bold ? ' b="1"' : ''}${l.italic ? ' i="1"' : ''} dirty="0"><a:solidFill><a:srgbClr val="${l.color}">${alpha}</a:srgbClr></a:solidFill><a:latin typeface="${esc(l.font)}"/><a:cs typeface="${esc(l.font)}"/></a:rPr><a:t>${esc(l.text)}</a:t></a:r></a:p></p:txBody></p:sp>`;
   }).join('');
   return `${XML}<p:sld ${NS}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`
     + `<p:pic><p:nvPicPr><p:cNvPr id="2" name="Page" descr="Page image"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${e(pic.ox)}" y="${e(pic.oy)}"/><a:ext cx="${e(pic.w)}" cy="${e(pic.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
@@ -112,7 +141,6 @@ export async function pdfToPptx(engine: Engine | undefined, bytes: Uint8Array, o
   const pages = parsePages(o.pages, doc.getPageCount());
   if (!pages.length) throw new PdfToolError('No pages selected');
   const mode = o.mode ?? 'editable';
-  const bare = mode === 'editable' ? await withoutText(bytes) : bytes;
   const dpi = o.dpi ?? 150;
   const lang = o.lang ?? 'tr-TR';
   const first = await engine.pageText(bytes, pages[0] + 1);
@@ -121,23 +149,38 @@ export async function pdfToPptx(engine: Engine | undefined, bytes: Uint8Array, o
   const W = clamp(first.width), H = clamp(first.height);
   const files: Record<string, Uint8Array> = {};
   const notes: string[] = [];
+  // first decide, page by page, which text becomes boxes; exactly that text leaves the picture
+  const texts = new Map<number, { pt: PageText; planned: Planned[] }>();
+  let kept = 0;
+  for (const i of pages) {
+    const pt = await engine.pageText(bytes, i + 1, { fonts: true });
+    let planned: Planned[] = [];
+    if (mode === 'editable' && pt.items.length) {
+      const page = doc.getPage(i);
+      const p = plan(doc, page, pt.items);
+      planned = p.planned;
+      removeShows(doc, page, p.pg.ops, p.gone);
+      const inPicture = pt.items.filter((x) => x.str.trim()).length - planned.length;
+      if (inPicture > 0) { kept += inPicture; if (!planned.length) notes.push(`page ${i + 1}: its text could not be lifted off the page (a scan with a hidden text layer, or text inside a form), kept as picture only`); }
+    }
+    texts.set(i, { pt, planned });
+  }
+  const bare = mode === 'editable' ? await save(doc) : bytes;
   let boxes = 0;
   for (const [n, i] of pages.entries()) {
-    const pt = await engine.pageText(bytes, i + 1, { fonts: true });
+    const { pt, planned } = texts.get(i)!;
     const k = Math.min(W / pt.width, H / pt.height);
     const pic = { w: pt.width * k, h: pt.height * k, ox: (W - pt.width * k) / 2, oy: (H - pt.height * k) / 2 };
     const img = await engine.renderPage(bare, i + 1, { dpi, format: 'jpeg', quality: 0.85, annotations: true, maxPixels: 4000 });
-    let ls: Line[] = [];
-    if (mode === 'editable' && pt.items.length) {
-      const px = engine.renderPixels ? await Promise.all([engine.renderPixels(bytes, i + 1, { dpi: 96, annotations: false }), engine.renderPixels(bare, i + 1, { dpi: 96, annotations: false })]) : undefined;
-      ls = lines(pt.items, px?.[0], px?.[1]);
-      if (!ls.length && pt.items.some((x) => x.str.trim())) notes.push(`page ${i + 1}: its text is not visible (scan with an OCR layer?), kept as picture only`);
-    }
+    // only a colour that the page content does not state plainly is measured from the picture
+    const px = planned.some((p) => !p.color) && engine.renderPixels ? await Promise.all([engine.renderPixels(bytes, i + 1, { dpi: 96, annotations: false }), engine.renderPixels(bare, i + 1, { dpi: 96, annotations: false })]) : undefined;
+    const ls = lines(planned, px?.[0], px?.[1]);
     boxes += ls.length;
     files[`ppt/media/page${n + 1}.jpeg`] = img.data;
     files[`ppt/slides/slide${n + 1}.xml`] = strToU8(slideXml(pic, ls, k, lang));
     files[`ppt/slides/_rels/slide${n + 1}.xml.rels`] = strToU8(REL([['rId1', 'slideLayout', '../slideLayouts/slideLayout1.xml'], ['rId2', 'image', `../media/page${n + 1}.jpeg`]]));
   }
+  if (kept) notes.push(`${kept} piece(s) of text stay in the picture and are not editable (hidden text, text inside forms, or fonts that cannot be followed)`);
   if (mode === 'editable') notes.push('text in forms/XObjects and vector drawings stay in the picture; fonts not installed on the viewing computer are substituted');
   const e = (v: number) => Math.round(v * EMU);
   const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');

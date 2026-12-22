@@ -11,9 +11,9 @@ import type { Engine, PagePixels, PageText, Rect, TextItem } from '../engine.js'
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError } from '../util.js';
 import { encodePng } from './binary.js';
-import { load, save } from './common.js';
+import { load, loadToRead, save } from './common.js';
 import { redact, searchText } from './engineOps.js';
-import { invert, pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type GlyphEdit } from './glyphs.js';
+import { fillColor, invert, pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type GlyphEdit } from './glyphs.js';
 import { mul, type Matrix } from './contentstream.js';
 
 function needPixels(engine?: Engine) {
@@ -204,6 +204,18 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
   const remove: { page: number; rects: Rect[] }[] = [];
   let rotated = 0;
   const ptCache = new Map<number, PageText>();
+  const readDoc = await loadToRead(bytes);
+  const glyphCache = new Map<number, ReturnType<typeof pageGlyphs>>();
+  const inkOf = (pageNo: number, x: number, baseline: number, size: number): RGB3 | undefined => {
+    const page = readDoc.getPage(pageNo - 1);
+    let pg = glyphCache.get(pageNo);
+    if (!pg) { pg = pageGlyphs(readDoc, page); glyphCache.set(pageNo, pg); }
+    let best: Glyph | undefined, bd = size * 0.5;
+    for (const g of pg.glyphs) { const d = Math.abs(g.x0 - x) + Math.abs(g.baseline - baseline); if (d < bd) { bd = d; best = g; } }
+    const show = best && pg.shows.get(best.op);
+    const c = show && !show.invisible ? fillColor(readDoc, page, show.fill) : undefined;
+    return c ? [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)] : undefined;
+  };
   for (const h of hits) {
     if (!h.rects.length) continue;
     let pt = ptCache.get(h.page);
@@ -225,7 +237,11 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const union = all.reduce((u, r) => ({ x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), x2: Math.max(u.x2, r.x + r.width), y2: Math.max(u.y2, r.y + r.height) }), { x: Infinity, y: Infinity, x2: -Infinity, y2: -Infinity });
     const padX = Math.max(2, size * 0.8), padY = Math.max(2, size * 0.4), roomX = size * 8;
     const px = await e.renderPixels(bytes, h.page, { dpi: 144, region: { x: union.x - padX, y: union.y - padY, width: union.x2 - union.x + padX + roomX, height: union.y2 - union.y + padY * 2 }, annotations: false });
-    const { bg, ink } = sampleColours(px, rect);
+    const sampled = sampleColours(px, rect);
+    const bg = sampled.bg;
+    // the colour of the old text is what the page content painted it with; only where that is not a plain
+    // colour (a pattern, a spot ink) is it measured from the picture, where thin strokes look paler than they are
+    const ink = inkOf(h.page, rect.x, item?.baseline ?? rect.y + rect.height * 0.8, size) ?? sampled.ink;
     const newText = re ? h.text.replace(re, o.replace) : o.replace;
     const baseline = item?.baseline ?? rect.y + rect.height * 0.8;
     // text positions from pdf.js are estimates: snap the first rect to the real ink

@@ -168,6 +168,8 @@ export interface Glyph {
   code: number;
   /** visual coordinates (top-left origin): left/right edge along x, baseline y, font size */
   x0: number; x1: number; baseline: number; size: number;
+  /** where the glyph starts on its baseline (visual coordinates), also for rotated text */
+  ox: number; oy: number;
   /** horizontal text, unrotated relative to the page */
   upright: boolean;
   /** horizontal offset of the text matrix from the line matrix before this glyph (text space) */
@@ -190,6 +192,8 @@ export interface ShowInfo {
   opaque: boolean;
   /** drawn invisibly (render mode 3/7 or fill alpha 0), e.g. an OCR text layer over a scan */
   invisible: boolean;
+  /** fill opacity while the text is shown (1 = solid) */
+  alpha: number;
 }
 
 export interface PageGlyphs { ops: Operation[]; shows: Map<number, ShowInfo>; glyphs: Glyph[]; opaque: number }
@@ -256,7 +260,7 @@ export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
     const parts: (number[] | number)[] = [];
     if (op.op === 'TJ' && last?.kind === 'array') for (const p of splitArray(last)) parts.push(typeof p === 'number' ? p : decodeString(p));
     else if (last && (last.kind === 'string' || last.kind === 'hex')) parts.push(decodeString(last));
-    const info: ShowInfo = { op: k, parts, font, scaleX: 0, tfs, th, tc, tw, ctm, tlm, fontRes: fontName, rise, fill, glyphs: [], opaque: !font.ok, invisible: tr === 3 || tr === 7 || alpha <= 0.001 };
+    const info: ShowInfo = { op: k, parts, font, scaleX: 0, tfs, th, tc, tw, ctm, tlm, fontRes: fontName, rise, fill, glyphs: [], opaque: !font.ok, invisible: tr === 3 || tr === 7 || alpha <= 0.001, alpha };
     const m0 = mul(tm, ctm);
     info.scaleX = Math.hypot(m0[0], m0[1]);
     if (!font.ok) {
@@ -279,7 +283,7 @@ export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
         const v0 = frame.toVisual(ux0, uy0), v1 = frame.toVisual(ux1, uy1);
         const upright = Math.abs(v1.y - v0.y) < 0.01 * Math.max(1, Math.abs(v1.x - v0.x)) && v1.x >= v0.x;
         const size = tfs * Math.hypot(m[2], m[3]);
-        const g: Glyph = { op: k, idx: gi++, code, x0: Math.min(v0.x, v1.x), x1: Math.max(v0.x, v1.x), baseline: v0.y, size, upright, lineX };
+        const g: Glyph = { op: k, idx: gi++, code, x0: Math.min(v0.x, v1.x), x1: Math.max(v0.x, v1.x), baseline: v0.y, ox: v0.x, oy: v0.y, size, upright, lineX };
         info.glyphs.push(g);
         glyphs.push(g);
         tm = mul([1, 0, 0, 1, adv, 0], tm);
@@ -289,6 +293,40 @@ export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
     shows.set(k, info);
   });
   return { ops, shows, glyphs, opaque };
+}
+
+/**
+ * The colour a text was painted with, from the colour operators in force when it was shown.
+ * Undefined when the colour space does not give a plain colour (a spot ink, a pattern): then it is
+ * measured from the picture.
+ */
+export function fillColor(doc: PDFDocument, page: PDFPage, fill: string): string | undefined {
+  const hex = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0');
+  const rgb = (r: number, g: number, b: number) => `${hex(r)}${hex(g)}${hex(b)}`.toUpperCase();
+  const t = fill.trim().split(/\s+/).filter(Boolean);
+  if (!t.length) return '000000'; // nothing set: black
+  const op = t[t.length - 1];
+  const nums = t.slice(0, -1).filter((x) => /^[-+]?(\d+\.?\d*|\.\d+)$/.test(x)).map(Number);
+  let n = op === 'g' ? 1 : op === 'rg' ? 3 : op === 'k' ? 4 : 0;
+  if (op === 'sc' || op === 'scn') {
+    const name = t.find((x) => x.startsWith('/'))?.slice(1);
+    if (!name) return undefined;
+    const plain: Record<string, number> = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 };
+    if (plain[name]) n = plain[name];
+    else {
+      const cs = (page.node.Resources()?.lookup(N('ColorSpace')) as PDFDict | undefined)?.lookup?.(N(name));
+      const kind = cs instanceof PDFArray ? String(cs.lookup(0)) : String(cs);
+      if (kind === '/CalGray') n = 1;
+      else if (kind === '/CalRGB') n = 3;
+      else if (kind === '/ICCBased' && cs instanceof PDFArray) { const comps = (cs.lookup(1) as any)?.dict?.lookup?.(N('N')); n = Number(comps?.asNumber?.() ?? 0); }
+      else return undefined;
+    }
+  }
+  const v = nums.slice(-n);
+  if (!n || v.length !== n) return op === 'cs' ? '000000' : undefined;
+  if (n === 1) return rgb(v[0], v[0], v[0]);
+  if (n === 3) return rgb(v[0], v[1], v[2]);
+  return rgb((1 - v[0]) * (1 - v[3]), (1 - v[1]) * (1 - v[3]), (1 - v[2]) * (1 - v[3]));
 }
 
 /* ------------------------------------------------------------------ rewriting */

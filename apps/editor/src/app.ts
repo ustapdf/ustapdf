@@ -4,7 +4,7 @@ import { pdfjs, ws, ASSET_BASE } from './host';
 
 export type ToolName =
   | 'select' | 'hand' | 'text' | 'edittext' | 'highlight' | 'underline' | 'strike' | 'note' | 'pen' | 'rect' | 'ellipse' | 'arrow' | 'line'
-  | 'image' | 'signature' | 'whiteout' | 'redact' | 'link' | 'stamp' | 'model3d' | 'eraser';
+  | 'image' | 'signature' | 'whiteout' | 'redact' | 'link' | 'stamp' | 'model3d' | 'eraser' | 'field';
 
 export interface Selection { page: number; text: string; rects: Rect[] }
 
@@ -94,6 +94,9 @@ export interface DesktopApi {
   /** write a file into a chosen folder; returns the path written (unique name unless overwrite) */
   writeInFolder?(folder: string, name: string, data: Uint8Array, overwrite?: boolean): Promise<string>;
   showFolder?(folder: string): Promise<void>;
+  /** native save dialog for an output file; the path it returns becomes writable for writePath */
+  pickSavePath?(o: { name?: string; ext?: string; title?: string }): Promise<string | null>;
+  writePath?(file: string, data: Uint8Array): Promise<string>;
   /** watched folders (desktop): the page runs the workflow for each new file */
   watchReady?(): Promise<WatchInfo[]>;
   watchList?(): Promise<WatchInfo[]>;

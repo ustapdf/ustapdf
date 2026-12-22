@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 105 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 106 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -29,7 +29,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - **Metni yerinde değiştirme:** eski karakterler sayfa içeriğinden gerçekten çıkarılır. Yeni metin aynı yere benzer font, boyut ve renkte yazılır; satırın geri kalanı yeni metnin uzunluğuna göre kayar. Satır sütuna sığmazsa önce kelime aralıkları biraz daraltılır, gerekirse yeni metin hafifçe küçültülür. Metin çıkarıldığında okuma sırası korunur. Form nesnesi (XObject) ya da Type3 font içindeki metin düzenlenemez; bunlar arka plan rengiyle örtülür. `secure` seçeneği sayfayı resme çevirerek eski metni kesin olarak yok eder.
   - Vektör QR kod
 - **Açıklamalar:** vurgulama, altını çizme, üstünü çizme, yapışkan not, düzenlenebilir metin kutusu, bağlantı; açıklamaları listeleme, silme ve düzleştirme
-- **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
+- **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), editörde sayfanın üzerinde doğrudan doldurma, düz (basılı tarzdaki) formları Acrobat'taki "Formu hazırla" gibi doldurulabilir yapma (boş kutular, onay kutuları ve boşluklar bulunur, etiketleriyle adlandırılır; taranmış formlarda etiketler OCR ile okunur), sayfaya fareyle alan çizme (çizilen kutu sayfadaki hücreye oturur), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
+  - Acrobat'ta formu hazırlayanın seçtiği hazır seçenekler, belgedeki betik çalıştırılmadan uygulanır: sayı, yüzde, tarih, saat ve özel biçimler (posta kodu, telefon, kimlik numarası, serbest maske), değer aralığı denetimi, hesaplamalar (toplam, çarpım, ortalama, en küçük, en büyük ve basit alan gösterimiyle yazılmış formüller, formun hesaplama sırasıyla). Bunların dışındaki özel betikler listelenir ama çalıştırılmaz.
 - **Güvenlik:**
   - **Gerçek karartma:** altındaki metin ve görüntü yok edilir.
   - Kişisel veri bulma: e-posta, telefon, TCKN (sağlama kontrollü), IBAN (mod-97), kredi kartı (Luhn), IP adresi, tarih
@@ -56,6 +57,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - **Bozuk PDF onarma:** bozuk çapraz başvuru tablosu, yarım inmiş dosya, kayıp katalog ya da sayfa ağacı; neyin kurtarıldığı ve neyin kaybolduğu raporlanır
   - Belgenin içeriğinden dosya adı önerme (örn. `2026-12-19 Kira Sözleşmesi.pdf`)
   - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
+  - **Bozuk metni düzeltme:** sayfada doğru görünen ama kopyalanınca anlamsız çıkan metin (karakter tablosu olmayan yazı tipleri; IBM EBCDIC banka ekstreleri gibi). Her kodun hangi harf olduğu OCR ile sayfadan öğrenilir ve yazı tipine eklenir; sayfanın görünümü değişmez. Böyle bir belge açılınca editör düzeltmeyi önerir. Harflerin arasına yanlışlıkla giren boşluklar da kopyalanmaz.
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
   - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
   - **PDF/X (baskı):** X-4 renkleri ve saydamlığı olduğu gibi bırakır; eksik yazı tiplerini gömer, kırpma ve taşma payı kutularını, baskı koşulunu (matbaanın ICC profili, örn. FOGRA39) ve sürüm bilgisini ekler. X-1a için içerik zaten CMYK ve saydamlıksız olmalıdır: UstaPDF bunu denetler ama renk dönüştürmez. Ücretsiz bir PDF/X doğrulayıcı olmadığından baskıdan önce ön kontrol (preflight) yapılmalıdır.
@@ -103,7 +105,7 @@ Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) için
   "mcpServers": {
     "ustapdf": {
       "command": "npx",
-      "args": ["-y", "@ustapdf/mcp"]
+      "args": ["-y", "@ustapdf/mcp@latest"]
     }
   }
 }
@@ -112,10 +114,10 @@ Tüm araçların bağımsız değişkenleri [docs/TOOLS.md](docs/TOOLS.md) için
 **Claude Code:**
 
 ```powershell
-claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp
+claude mcp add --scope user ustapdf -- npx -y @ustapdf/mcp@latest
 ```
 
-Cursor, VS Code, Windsurf gibi diğer MCP istemcilerinde de komut aynıdır: `npx -y @ustapdf/mcp`. Windows'ta bazı istemciler `npx`'i doğrudan başlatamaz; o zaman komutu `cmd`, argümanları `["/c", "npx", "-y", "@ustapdf/mcp"]` yapın.
+Cursor, VS Code, Windsurf gibi diğer MCP istemcilerinde de komut aynıdır: `npx -y @ustapdf/mcp@latest`. Windows'ta bazı istemciler `npx`'i doğrudan başlatamaz; o zaman komutu `cmd`, argümanları `["/c", "npx", "-y", "@ustapdf/mcp@latest"]` yapın.
 
 Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışır; Claude'un yaptığı değişiklikleri orada canlı görürsünüz.
 
@@ -138,7 +140,7 @@ npm run build
 
 > npm, paketlerin kurulum betiklerini onaysız çalıştırmayabilir. Masaüstü uygulaması için Electron'un kendi dosyasını indirmesi gerekir: `npm approve-scripts electron` komutunu çalıştırın (veya npm'in gösterdiği onay adımını izleyin), sonra `npm install`'ı tekrarlayın.
 
-Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y @ustapdf/mcp` yerine `node <klasör>/packages/mcp/dist/cli.js` yazın.
+Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y @ustapdf/mcp@latest` yerine `node <klasör>/packages/mcp/dist/cli.js` yazın.
 
 ### Yeni sürüm yayımlama (geliştiriciler için)
 
@@ -197,7 +199,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **108 araç** (105 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **109 araç** (106 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -360,7 +362,7 @@ UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server.
 
 - **Live bridge:** while the editor is open, the AI's edits appear in it immediately, and the editor reports what the user is looking at and what they have selected.
 - **Built-in assistant:** the editor includes its own Claude assistant. It uses the user's own API key, defaults to Claude Opus 5.5, and has server-side refusal fallback enabled.
-- **Setup:** add `npx -y @ustapdf/mcp` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
+- **Setup:** add `npx -y @ustapdf/mcp@latest` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
 - **Beyond editing:**
   - Office ↔ PDF conversion: LibreOffice when installed, otherwise a built-in converter that draws charts, headers/footers with page fields, and footnotes.
   - Table extraction and visual diff.

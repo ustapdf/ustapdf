@@ -27,10 +27,13 @@ import * as validation from './ops/validate.js';
 import * as autotag from './ops/autotag.js';
 import * as scripts from './ops/scripts.js';
 import * as scan from './ops/scan.js';
+import * as toc from './ops/toclinks.js';
+import * as formdetect from './ops/formdetect.js';
 import * as codec from './ops/imagecodec.js';
 import * as naming from './ops/naming.js';
 import * as colors from './ops/colors.js';
 import * as repairOps from './ops/repair.js';
+import * as textenc from './ops/textenc.js';
 
 /* ================================================================== types */
 
@@ -130,6 +133,13 @@ export interface ToolDef<S extends z.ZodObject<any> = z.ZodObject<any>> {
   needsFiles?: boolean;
   /** needs the pdf.js engine */
   needsEngine?: boolean;
+  /**
+   * For forms (editor): parameters that only matter for some values of another, e.g.
+   * `{ slides: { format: ['pptx'] } }` shows "slides" only when format is pptx.
+   */
+  when?: Record<string, Record<string, unknown[]>>;
+  /** For forms: a parameter that names an OUTPUT file (offered with a save dialog and a default name). */
+  output?: { param: string; ext?: string; extFrom?: string };
   run(args: z.infer<S>, ctx: ToolContext): Promise<ToolResult>;
 }
 
@@ -196,6 +206,12 @@ async function pdfSource(ctx: ToolContext, ref: string): Promise<{ bytes: Uint8A
   }
 }
 
+
+/** A file name the user typed without an extension gets the one its format needs ("Report" → "Report.docx"). */
+function withExtension(path: string, ext: string): string {
+  return /\.[a-z0-9]{1,8}$/i.test(path.replace(/^.*[\\/]/, '')) ? path : `${path}.${ext}`;
+}
+
 function baseName(name: string) {
   return name.replace(/\.pdf$/i, '');
 }
@@ -256,10 +272,16 @@ export const tools: ToolDef[] = [
       }
       const info = probe.info;
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
+      // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
+      const brokenText = !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
-      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount });
+      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
+      if (brokenText) {
+        r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
+        r.data = { ...(r.data as object), brokenText: true };
+      }
       if (damage) {
         r.text += `\n⚠ ${damage.warning}\nNext: ${damage.next}`;
         r.warnings = [damage.warning];
@@ -827,6 +849,40 @@ export const tools: ToolDef[] = [
     run: (a, ctx) => change(ctx, a.doc, `link on p${a.page} → ${a.url ?? `page ${a.toPage}`}`, (b) => annots.addLink(b, a)),
   }),
   tool({
+    name: 'link_toc', title: 'Link table of contents', category: 'annotate', needsEngine: true,
+    description: 'Make a printed table of contents clickable: finds its "Title ..... 12" lines (on the first pages, or the given pages), works out which PDF page each printed page number is (page labels, else by locating the titles; roman numerals too) and adds a link on each line. Lines that already have a link are left as they are. Use dryRun to see the plan; pass offset (PDF page = printed + offset) if the guess is wrong.',
+    input: z.object({
+      doc,
+      pages: z.string().optional().describe('Contents pages, e.g. "3-8". Default: found automatically'),
+      offset: z.number().int().optional().describe('PDF page = printed page number + offset. Default: found automatically'),
+      dryRun: z.boolean().optional().describe('Only report what would be linked'),
+    }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      let r = await toc.linkTableOfContents(e, d.bytes, { ...a, dryRun: true });
+      const found = r.entries.filter((x) => x.target).length;
+      const missing = r.entries.filter((x) => !x.target);
+      const already = r.entries.filter((x) => x.linked).length;
+      const map = r.offset !== undefined || r.romanOffset !== undefined
+        ? `PDF page = printed${r.offset !== undefined ? ` ${r.offset >= 0 ? '+' : '−'} ${Math.abs(r.offset)}${r.offsetRange && r.offsetRange[0] !== r.offsetRange[1] ? ` at first, drifting between ${r.offsetRange[0]} and ${r.offsetRange[1]} through the book` : ''}` : ' (arabic: not found)'}${r.romanOffset !== undefined ? `; roman numerals ${r.romanOffset >= 0 ? '+' : '−'} ${Math.abs(r.romanOffset)}` : ''}`
+        : r.entries.some((x) => x.how === 'label') ? 'by the page labels' : 'page numbers could not be matched to PDF pages';
+      const summary = `${r.entries.length} contents line(s) on page(s) ${r.tocPages.join(', ')}; ${found} matched (${map})${already ? `, ${already} already linked` : ''}${missing.length ? `, ${missing.length} not matched` : ''}.`;
+      const sample = r.entries.filter((x) => x.target).slice(0, 12).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed} → page ${x.target}${x.how === 'nearby' ? ' (title found nearby)' : ''}`).join('\n');
+      const unmatched = missing.slice(0, 6).map((x) => `  p${x.page} "${x.title.slice(0, 60)}" ${x.printed}`).join('\n');
+      const details = `${sample ? `\n${sample}` : ''}${unmatched ? `\nNot matched:\n${unmatched}` : ''}`;
+      if (a.dryRun || found - already === 0) {
+        return { text: `${a.dryRun ? 'Plan (nothing changed): ' : 'Nothing to link: '}${summary}${details}`, data: { tocPages: r.tocPages, entries: r.entries, offset: r.offset, romanOffset: r.romanOffset } };
+      }
+      const res = await change(ctx, a.doc, 'link table of contents', async (b) => {
+        r = await toc.linkTableOfContents(e, b, a);
+        return r.bytes ?? b;
+      }, `${found - already} link(s) added. ${summary}`);
+      res.text += details;
+      return res;
+    },
+  }),
+  tool({
     name: 'list_annotations', title: 'List annotations', category: 'annotate',
     description: 'List comments, highlights, links etc. with page, index, type, rect, text and author.',
     input: z.object({ doc, pages: pagesSel() }),
@@ -860,29 +916,31 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- forms */
   tool({
     name: 'list_form_fields', title: 'Form fields', category: 'forms',
-    description: 'List fillable form fields: name, type, current value, options, required, position.',
+    description: 'List fillable form fields: name, type, current value (and how it is shown), options, required, position, and the field\'s built-in rules (number/date/… format, allowed range, calculation such as "= SUM(a, b)"). Calculated fields fill themselves.',
     input: z.object({ doc }),
     annotations: { readOnly: true, idempotent: true },
     async run(a, ctx) {
       const f = await forms.listFields(ctx.ws.get(a.doc).bytes);
       return {
-        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
+        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.display ? ` shown as "${x.display}"` : ''}${x.rules ? ` [${x.rules}]` : ''}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
         data: { fields: f },
       };
     },
   }),
   tool({
     name: 'fill_form', title: 'Fill form', category: 'forms',
-    description: 'Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. flatten=true makes the result non-editable.',
+    description: 'Fill form fields by name: {"Ad Soyad": "Ayşe Yılmaz", "Onay": true, "Şehir": "İzmir"}. Use list_form_fields first. The form\'s built-in rules apply as in Acrobat (scripts are not run): values are checked against the field\'s format and range, calculated fields (totals…) update, numbers and dates are shown formatted. Do not fill calculated fields. flatten=true makes the result non-editable.',
     input: z.object({ doc, values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])), flatten: z.boolean().optional() }),
     async run(a, ctx) {
-      let info = { filled: [] as string[], errors: [] as string[] };
+      let info = { filled: [] as string[], errors: [] as string[], calculated: [] as string[] };
       const r = await change(ctx, a.doc, `fill ${Object.keys(a.values).length} field(s)`, async (b) => {
         const x = await forms.fillFields(b, ctx.fonts, a.values, a.flatten);
+        // nothing accepted: an error, and no change to undo
+        if (!x.filled.length && x.errors.length && !a.flatten) throw new PdfToolError(`No field filled:\n${x.errors.join('\n')}`, { next: 'check the values against list_form_fields (format, range) and the field names' });
         info = x;
         return x.bytes;
       });
-      r.text += `\nFilled: ${info.filled.length}${info.errors.length ? `\nProblems:\n${info.errors.join('\n')}` : ''}`;
+      r.text += `\nFilled: ${info.filled.length}${info.calculated.length ? `\nCalculated: ${info.calculated.join(', ')}` : ''}${info.errors.length ? `\nProblems:\n${info.errors.join('\n')}` : ''}`;
       r.data = { ...(r.data as object), ...info };
       return r;
     },
@@ -892,6 +950,43 @@ export const tools: ToolDef[] = [
     description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field. ${COORDS}`,
     input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional() }),
     run: (a, ctx) => change(ctx, a.doc, `create ${a.type} field "${a.name}"`, (b) => forms.createField(b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'detect_form_fields', title: 'Find form fields', category: 'forms', needsEngine: true,
+    description: 'Make a flat (printed-style) form fillable, like Acrobat\'s "Prepare Form": finds the empty boxes and table cells, small squares (check boxes), dotted or underlined blanks and "Label:" gaps on the page, and adds a text field, check box or signature area on each, named after its label (the cell on its left, the column heading above, or the text beside it). Areas that already have a field are skipped. Use dryRun to see the plan; then rename or remove fields as needed with create_form_field / list_form_fields.',
+    input: z.object({
+      doc,
+      pages: pagesSel(),
+      dryRun: z.boolean().optional().describe('Only report what would be added'),
+      ocr: z.boolean().optional().describe('Read labels that are drawn, not text, with OCR. Default: when the page has too little text'),
+      lang: z.string().optional().describe('OCR language, default "tur+eng"'),
+    }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const e = needEngine(ctx);
+      const existing = await forms.listFields(d.bytes);
+      const taken = existing.flatMap((f) => f.widgets);
+      const count = await e.pageCount(d.bytes);
+      const pages = a.pages ? parsePages(a.pages, count).map((i) => i + 1) : Array.from({ length: count }, (_, i) => i + 1);
+      const found: formdetect.DetectedField[] = [];
+      for (const p of pages) found.push(...await formdetect.detectFields(e, d.bytes, p, { ocr: a.ocr, lang: a.lang }, taken.filter((w) => w.page === p)));
+      // names must not clash with fields already in the document (or each other across pages)
+      const used = new Set(existing.map((f) => f.name));
+      for (const f of found) {
+        let n = f.name, k = 2;
+        while (used.has(n)) n = `${f.name} ${k++}`;
+        used.add(n); f.name = n;
+      }
+      const list = found.map((f) => `  p${f.page} ${f.type} "${f.name}" @${f.x},${f.y} ${f.width}x${f.height}${f.label === 'none' ? ' (no label found)' : ''}`).join('\n');
+      const kinds = ['text', 'checkbox', 'signature'].map((t) => [t, found.filter((f) => f.type === t).length] as const).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', ');
+      if (a.dryRun || !found.length) {
+        return { text: found.length ? `Plan (nothing changed): ${found.length} field(s) (${kinds}):\n${list}` : 'No empty boxes, check boxes or blanks found.', data: { fields: found } };
+      }
+      const r = await change(ctx, a.doc, `add ${found.length} form field(s)`, (b) => forms.createFields(b, ctx.fonts, found), `${found.length} field(s) added (${kinds}).`);
+      r.text += `\n${list}`;
+      r.data = { ...(r.data as object), fields: found };
+      return r;
+    },
   }),
 
   /* -------------------------------------------------------------- document properties */
@@ -941,7 +1036,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true,
+    name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true, output: { param: 'path' },
     description: 'Save an embedded file to disk.',
     input: z.object({ doc, name: z.string(), path: z.string().optional().describe('Default: the attachment name in the working folder') }),
     async run(a, ctx) {
@@ -1112,6 +1207,20 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'fix_text_encoding', title: 'Fix garbled text', category: 'convert', needsEngine: true,
+    description: 'Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". The tool reads the pages with OCR, learns which character every code of those fonts is, and adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.',
+    input: z.object({ doc, lang: z.string().optional(), pages: z.number().int().min(1).max(20).optional().describe('Pages read with OCR first (default 3); up to as many more are read where unknown characters remain'), ocr: z.boolean().optional().describe('false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes'), force: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const fix = await textenc.fixTextEncoding(ctx.engine!, d.bytes, { lang: a.lang, maxPages: a.pages ?? 3, force: a.force, ocr: a.ocr });
+      if (!fix) return { text: 'Nothing to fix: the text of this document already reads correctly (or no font lacks a character map). Use force to check every such font anyway.', data: { fixed: false } };
+      const r = await change(ctx, a.doc, 'Fix garbled text', async () => fix.bytes, `${fix.fonts} font(s): ${fix.learned} character(s) read with OCR${fix.guessed ? `, ${fix.guessed} from the ${fix.layout} table` : ''}${fix.unknown ? `, ${fix.unknown} code(s) not seen on the pages read` : ''}`);
+      r.text += '\nCheck with get_text or search_text.';
+      r.data = { ...(r.data as object), fixed: true, fonts: fix.fonts, learned: fix.learned, guessed: fix.guessed, unknown: fix.unknown, layout: fix.layout, pagesRead: fix.pagesRead };
+      return r;
+    },
+  }),
+  tool({
     name: 'repair', title: 'Repair damaged PDF', category: 'convert',
     description: 'Rescue a damaged PDF that will not open or shows errors: broken cross-reference table, truncated (half-downloaded) file, missing trailer, lost catalog or page tree. The file is scanned object by object, a new structure is written and the repaired copy is opened as a NEW document; the report says what was rebuilt, cut off or lost. Give path for a file that cannot be opened, or doc for an open one.',
     input: z.object({ path: z.string().optional().describe('File to repair (when it cannot be opened)'), doc, name: z.string().optional() }),
@@ -1174,7 +1283,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true,
+    name: 'export_images', title: 'Export pages as images', category: 'convert', needsFiles: true, needsEngine: true, when: { multipage: { format: ['tiff'] } },
     description: 'Save pages as image files (thumbnails, slides, social posts, archiving): PNG, JPEG, WEBP or TIFF. TIFF writes ONE multi-page file unless multipage=false.',
     input: z.object({ doc, pages: pagesSel(), dpi: z.number().min(30).max(600).optional(), format: z.enum(['png', 'jpeg', 'webp', 'tiff']).optional(), multipage: z.boolean().optional().describe('TIFF only: all pages in one file (default true)'), outputDir: z.string().optional().describe('Default: working folder') }),
     async run(a, ctx) {
@@ -1209,7 +1318,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true,
+    name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true, output: { param: 'path', ext: 'txt' },
     description: 'Write the document text to a .txt or .md file.',
     input: z.object({ doc, path: z.string().optional(), pages: pagesSel() }),
     async run(a, ctx) {
@@ -1217,7 +1326,7 @@ export const tools: ToolDef[] = [
       const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
       const md = (a.path ?? '').endsWith('.md');
       const body = res.map((p) => (md ? `## Page ${p.page}\n\n${p.text}` : p.text)).join(md ? '\n\n' : '\n\f\n');
-      const p = await needFiles(ctx).write(a.path ?? `${baseName(d.name)}.txt`, new TextEncoder().encode(body));
+      const p = await needFiles(ctx).write(a.path ? withExtension(a.path, 'txt') : `${baseName(d.name)}.txt`, new TextEncoder().encode(body));
       return { text: `Wrote ${body.length} characters → ${p}`, data: { path: p } };
     },
   }),
@@ -1281,7 +1390,7 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true,
+    name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true, output: { param: 'path' },
     description: 'Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for UstaPDF models, the U3D/PRC stream for PDF 3D made elsewhere. stream=true saves the U3D/PRC stream Acrobat reads.',
     input: z.object({ doc, page: pageNum, index: z.number().int().optional().describe('From list_3d_models; default: first model on the page'), path: z.string().optional(), stream: z.boolean().optional().describe('Save the PDF 3D (U3D/PRC) stream instead of the original file') }),
     async run(a, ctx) {
@@ -1293,7 +1402,7 @@ export const tools: ToolDef[] = [
 
   /* -------------------------------------------------------------- structure & export */
   tool({
-    name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true,
+    name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true, output: { param: 'path', ext: 'xlsx' },
     description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.',
     input: z.object({ doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
     annotations: { readOnly: true },
@@ -1315,12 +1424,13 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true,
+    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
     description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
     input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
+      if (a.path) a.path = withExtension(a.path, a.format);
       if (a.format === 'pptx') {
         const info = await document.getInfo(d.bytes);
         const r = await pptx.pdfToPptx(ctx.engine, d.bytes, { pages: a.pages, mode: a.slides, dpi: a.dpi, title: info.metadata.title ?? base });

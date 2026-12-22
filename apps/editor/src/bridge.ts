@@ -1,5 +1,5 @@
 /* Live link to the UstaPDF MCP server: Claude Desktop / Claude Code edit the documents open here. */
-import { fromBase64, toBase64, ValidationReport } from '@ustapdf/core';
+import { BUILD, BuildInfo, compareBuilds, fromBase64, McpClientInfo, toBase64, ValidationReport } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ws } from './host';
 import { t } from './i18n';
@@ -15,7 +15,15 @@ const pending = new Map<string, string>(); // requestId -> local id
 let seq = 0;
 let inbox: Promise<void> = Promise.resolve();
 let serverActive: string | undefined;
-let onStatus: (on: boolean) => void = () => {};
+/** how this editor's build compares with the server's: -1 the editor is older, 1 the server is older */
+export interface BridgeVersions { cmp: number; server?: BuildInfo; client?: McpClientInfo }
+let onStatus: (on: boolean, v?: BridgeVersions) => void = () => {};
+let versions: BridgeVersions | undefined;
+
+/** The link as last reported: connected, the server's build compared with this editor's, the AI app. */
+export function bridgeState() {
+  return { connected, versions };
+}
 const requests = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
 export const bridge = {
@@ -40,7 +48,10 @@ export const bridge = {
 };
 
 function url(): string {
-  const custom = localStorage.getItem('ustapdf.bridge');
+  // a development server (only) can be pointed elsewhere, e.g. at a test server, with VITE_USTAPDF_BRIDGE in
+  // .env.development.local: never read by a release build
+  const env = (import.meta as any).env;
+  const custom = localStorage.getItem('ustapdf.bridge') ?? (env?.DEV ? env.VITE_USTAPDF_BRIDGE : undefined);
   if (custom) return custom;
   // served by the MCP server itself: same origin
   if (location.protocol.startsWith('http') && location.pathname.startsWith('/') && location.port === (localStorage.getItem('ustapdf.bridgePort') ?? '7801')) {
@@ -53,7 +64,7 @@ function send(m: unknown) {
   if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m));
 }
 
-export function startBridge(statusCb: (on: boolean) => void) {
+export function startBridge(statusCb: (on: boolean, v?: BridgeVersions) => void) {
   onStatus = statusCb;
   connect();
   ws.on((e) => {
@@ -62,7 +73,7 @@ export function startBridge(statusCb: (on: boolean) => void) {
       case 'opened': {
         const requestId = `r${++seq}`;
         pending.set(requestId, e.doc.id);
-        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, data: toBase64(e.doc.bytes) });
+        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, dirty: e.doc.dirty, data: toBase64(e.doc.bytes) });
         break;
       }
       case 'changed': {
@@ -114,6 +125,7 @@ function connect() {
     requests.clear();
     if (connected) toast(t.bridgeOff);
     connected = false;
+    versions = undefined;
     onStatus(false);
     retry = setTimeout(connect, 4000);
   };
@@ -128,10 +140,18 @@ function connect() {
 
 async function handle(m: any) {
   switch (m.type) {
+    case 'mcpclient': {
+      // the AI app (Claude, Codex, Cursor…) introduced itself to the server after we connected
+      if (versions) { versions = { ...versions, client: m.client }; onStatus(true, versions); }
+      break;
+    }
     case 'hello': {
       connected = true;
       serverActive = ws.list().length ? undefined : m.activeId;
-      onStatus(true);
+      // a server without a build is from before builds were compared: older than this editor
+      versions = { cmp: compareBuilds(BUILD, m.build), server: m.build, client: m.client };
+      onStatus(true, versions);
+      send({ type: 'client', build: BUILD });
       const remote = new Map<string, any>((m.docs ?? []).map((d: any) => [d.id, d]));
       // keep pairs that still exist on the server (it may have restarted)
       for (const [local, id] of [...toRemote]) {
@@ -145,7 +165,7 @@ async function handle(m: any) {
         if (toRemote.has(d.id)) continue;
         const requestId = `r${++seq}`;
         pending.set(requestId, d.id);
-        send({ type: 'open', requestId, name: d.name, path: d.path, data: toBase64(d.bytes) });
+        send({ type: 'open', requestId, name: d.name, path: d.path, dirty: d.dirty, data: toBase64(d.bytes) });
       }
       sendView();
       break;

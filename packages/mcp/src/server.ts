@@ -1,6 +1,6 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { availableTools, callTool, document, engineOps, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
+import { availableTools, BUILD, callTool, document, engineOps, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
 import type { EditorBridge } from './bridge.js';
 
 export const SERVER_INSTRUCTIONS = `UstaPDF: a complete PDF editor for AI agents.
@@ -13,12 +13,14 @@ Workflow: open_pdf (or create_pdf / text_to_pdf) → inspect (get_info, get_text
 - Turkish and any Unicode text work everywhere (embedded Noto Sans, Noto Serif for Times-like and Noto Sans Mono for Courier-like text).
 - If the UstaPDF editor is connected (editor_status), the user sees your changes live; use show_in_editor to point them at a page.
 Recipes (which tools, in which order):
-- Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat form)? add_text at positions found with get_text_layout / render_page grid=true.
+- Fill a form: list_form_fields → fill_form {values:{name: value}} (one call for all fields) → render_page to check → save_pdf. No fields (a flat, printed-style form)? detect_form_fields (dryRun first) makes its empty boxes, check boxes and blanks fillable fields named after their labels; or add_text at positions found with get_text_layout / render_page grid=true.
 - Change existing text: search_text (exact spelling) → replace_text (keeps font, size and colour) → render_page. Scanned page: ocr mode=editable first.
 - Scanned document: ocr (lang tur+eng) → search_text to verify → save_pdf.
+- Text that looks right but copies, searches or extracts as garbage (open_pdf warns; mainframe statements): fix_text_encoding → get_text to check → save_pdf.
 - Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.
 - Sign: all edits first → sign_pdf (timestamp=true, ltv=true for long-term) → verify_signatures → save_pdf. Never edit after signing.
 - Archive: convert_to_pdfa → check_pdfa. Merge / split / reorder: merge_documents, split_document, move_pages / reorder_pages.
+- Printed table of contents that does not click: link_toc (dryRun first to see how printed page numbers map to PDF pages).
 - Same steps for many files: save_workflow once, then batch_process (folder or paths) or run_workflow per document.
 - Several edits that must succeed together: run_pipeline.`;
 
@@ -43,14 +45,21 @@ export interface ServerOptions {
 
 export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpServer {
   const server = new McpServer(
-    { name: 'ustapdf', title: 'UstaPDF', version: o.version ?? '0.1.0' },
+    { name: 'ustapdf', title: 'UstaPDF', version: o.version ?? BUILD.version },
     { instructions: SERVER_INSTRUCTIONS, capabilities: { logging: {}, resources: { listChanged: true }, tools: { listChanged: false }, prompts: {} } },
   );
+
+  // the editor shows which AI app is connected (Claude, Codex, Cursor…)
+  if (o.bridge) {
+    const bridge = o.bridge;
+    server.server.oninitialized = () => bridge.setMcpClient(server.server.getClientVersion());
+  }
 
   /* ---------------------------------------------------------------- tools */
   const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const list = availableTools({ files: !!ctx.files, engine: !!ctx.engine, ocr: !!ctx.engine?.ocr })
     .filter((t) => !cats || cats.has(t.category) || t.category === 'document');
+  let outdatedTold = false;
   for (const t of list) {
     server.registerTool(t.name, {
       title: t.title,
@@ -69,7 +78,11 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
       if (!r.isError && o.bridge?.connected && !t.annotations?.readOnly && typeof args?.page === 'number') {
         try { o.bridge.focus(ctx.ws.get(args.doc).id, args.page); } catch { /* ignore */ }
       }
-      return toMcp(r);
+      const res = toMcp(r);
+      // once: tell the AI that the user's editor is newer than this server
+      const note = o.bridge?.outdatedNote;
+      if (note && !outdatedTold) { outdatedTold = true; res.content.push({ type: 'text', text: note }); }
+      return res;
     });
   }
 
@@ -87,7 +100,8 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
       const text = bridge.connected
         ? `Editor connected (${bridge.connected} window${bridge.connected > 1 ? 's' : ''}).${doc ? ` Viewing "${doc.name}" [${doc.id}] page ${v.page}/${doc.pageCount}.` : ''}${v.selection?.text ? `\nSelected on p${v.selection.page}: "${v.selection.text}"` : ''}${v.tool ? `\nActive tool: ${v.tool}` : ''}`
         : `No editor connected.${o.editorUrl ? ` The editor is at ${o.editorUrl} (open_editor opens it); it connects to this server automatically.` : ' The user can open the UstaPDF editor; it connects automatically to this server.'}`;
-      return toMcp({ text, data: { connected: bridge.connected, view: v } });
+      const note = bridge.outdatedNote;
+      return toMcp({ text: note ? `${text}\n${note}` : text, data: { connected: bridge.connected, view: v, build: BUILD, newerEditor: bridge.newerEditor } });
     });
     if (o.editorUrl && o.openUrl) {
       const url = o.editorUrl;

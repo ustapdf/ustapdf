@@ -1,11 +1,11 @@
 import { isAndroid } from './android'; // first: sets window.ustapdfDesktop before ./app reads it
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { callTool, fromBase64, toBase64, isPdf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, pickFiles, run, toast } from './ui';
+import { ask, fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
@@ -81,7 +81,7 @@ const topbar = h('div', { class: 'topbar' },
   h('button', { title: `${t.open} (Ctrl+O)`, onclick: () => openDialog() }, `📂 ${t.open}`),
   h('button', { title: t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, `＋ ${t.newDoc}`),
   h('button', { title: `${t.save} (Ctrl+S)`, onclick: () => app.save() }, `💾 ${t.save}`),
-  h('button', { title: t.saveAs, onclick: () => app.save(true) }, '⋯'),
+  h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
   ...(isAndroid ? [h('button', {
     title: lang === 'tr' ? 'Paylaş' : 'Share',
     onclick: () => { const d = activeDoc(); if (d) void (window as any).ustapdfDesktop.share(d.name, d.bytes).catch((e: Error) => toast(e.message, true)); },
@@ -205,6 +205,13 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
   if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  // text that copies as garbage (fonts without a character map): offer the OCR fix, it takes a while
+  if ((r.data as { brokenText?: boolean } | undefined)?.brokenText) {
+    void modal(t.brokenTextTitle, h('p', {}, t.brokenText), [
+      { label: t.notNow },
+      { label: t.fixText, primary: true, onClick: () => { void run('fix_text_encoding', {}); } },
+    ]);
+  }
 }
 
 async function openDialog() {
@@ -304,6 +311,21 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keyup', (e) => { if (e.key === ' ') document.body.classList.remove('space-pan'); });
 window.addEventListener('blur', () => document.body.classList.remove('space-pan'));
 
+/* ------------------------------------------------------------------ files tools write (desktop) */
+// A path chosen with Browse… is written as is; any other name opens the save dialog with that name.
+if (desktop?.pickSavePath && desktop.writePath) {
+  files.onWrite = async (p, bytes) => {
+    if (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)) {
+      try { return await desktop!.writePath!(p, bytes); } catch { /* not chosen in a dialog: ask */ }
+    }
+    const name = files.basename(p);
+    const ext = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1];
+    const chosen = await desktop!.pickSavePath!({ name, ext });
+    if (!chosen) throw new Error(lang === 'tr' ? 'Kaydetme iptal edildi' : 'Saving was cancelled');
+    return desktop!.writePath!(chosen, bytes);
+  };
+}
+
 /* ------------------------------------------------------------------ drag & drop files */
 
 document.addEventListener('dragover', (e) => {
@@ -324,11 +346,19 @@ window.addEventListener('beforeunload', (e) => {
 initWatchedFolders();
 watchBridge();
 initUpdates();
+let versionWarned = false;
 // the MCP bridge talks to a local UstaPDF MCP server; a phone has none
 if (isAndroid) bridgePill.remove();
-else startBridge((on) => {
-  bridgePill.classList.toggle('on', on);
-  bridgePill.lastChild!.textContent = on ? t.bridgeOn : t.bridgeOff;
+else startBridge((on, v) => {
+  // after an update the AI app may still run the old MCP server (it starts it and keeps it until it restarts)
+  const client = clientDisplayName(v?.client) ?? t.aiClient;
+  const fill = (s: string) => s.replace(/\{client\}/g, client).replace('{server}', v?.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD));
+  const warn = on && v && v.cmp !== 0 ? fill(v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld) : '';
+  bridgePill.classList.toggle('on', on && !warn);
+  bridgePill.classList.toggle('warn', !!warn);
+  bridgePill.lastChild!.textContent = warn ? fill(t.bridgeOnOld) : on ? fill(t.bridgeOn) : t.bridgeOff;
+  bridgePill.title = warn || t.bridgeTip;
+  if (warn && !versionWarned) { versionWarned = true; toast(`⚠ ${warn}`, true, 15000); }
 });
 // ?open=<url> opens a PDF from the same origin (used by the MCP server's open_editor link)
 const openParam = new URLSearchParams(location.search).get('open');

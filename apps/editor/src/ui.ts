@@ -99,6 +99,7 @@ export async function fileBytes(f: File): Promise<Uint8Array> {
 
 export const ICONS: Record<string, string> = {
   select: '<path d="M5 3l14 8-6 2-3 6z"/>',
+  saveAs: '<path d="M12 21H5V3h11l4 4v5"/><path d="M8 3v5h7V3"/><path d="M14 21l.7-2.8 5.6-5.6 2.1 2.1-5.6 5.6z"/>',
   hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11V4a1.5 1.5 0 0 1 3 0v7"/><path d="M14 11V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.6-2.2L4.6 15.6a1.6 1.6 0 0 1 2.4-2.1L8 14.5"/>',
   panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
@@ -134,6 +135,7 @@ export const ICONS: Record<string, string> = {
   add_watermark: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 17l7-7" stroke-dasharray="2 2"/>',
   add_header_footer: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 6.5h8M8 17.5h8"/>',
   add_page_numbers: '<path d="M6 3h9l4 4v14H6z"/><path d="M10.5 10.5l-1 7M14 10.5l-1 7M8.5 12.5h6.5M8 15.5h6.5"/>',
+  link_toc: '<path d="M4 6h9M4 11h6M4 16h8"/><path d="M15.5 13.5l2-2a2.1 2.1 0 013 3l-2 2a2.1 2.1 0 01-3 0M18.5 18.5l-2 2a2.1 2.1 0 01-3-3l2-2a2.1 2.1 0 013 0"/>',
   add_qr_code: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 20h2M18 14h2"/>',
   add_attachment: '<path d="M20 11l-8 8a5 5 0 01-7-7l8-8a3.5 3.5 0 015 5l-8 8a2 2 0 01-3-3l7-7"/>',
   remove_annotations: '<path d="M5 4h14v12l-4 4H5z"/><path d="M9.5 8.5l5 5M14.5 8.5l-5 5"/>',
@@ -152,6 +154,8 @@ export const ICONS: Record<string, string> = {
   repair: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
   split_scanned_photos: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="12" width="8" height="7" rx="1" transform="rotate(-8 17 15.5)"/><path d="M3 20h6M15 4h6"/>',
   n_up: '<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/>',
+  field: '<rect x="3" y="8" width="13" height="8" rx="1" stroke-dasharray="2.5 2"/><path d="M6 12h4M19 5v6M16 8h6"/>',
+  detect_form_fields: '<rect x="2" y="5" width="10" height="5" rx="1"/><rect x="2" y="13" width="10" height="5" rx="1"/><circle cx="17.5" cy="14.5" r="3"/><path d="M19.7 16.7L22 19"/>',
   create_form_field: '<rect x="2" y="7" width="12" height="10" rx="1"/><path d="M5 12h5M19 9v6M16 12h6"/>',
   list_form_fields: '<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9"/>',
   find_sensitive_data: '<circle cx="10" cy="10" r="6.5"/><path d="M15 15l5.5 5.5"/><circle cx="10" cy="8.3" r="1.7"/><path d="M7.2 13.2a2.8 2.8 0 015.6 0"/>',
@@ -163,6 +167,7 @@ export const ICONS: Record<string, string> = {
   verify_signatures: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   timestamp_pdf: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   add_ltv: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M12 8v4l2.5 1.5"/>',
+  fix_text_encoding: '<path d="M4 7V5h10v2M9 5v12M7 17h4"/><path d="M14 14l2 2 4-5"/>',
   ocr: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 10h8M8 14h6"/>',
   export_document: '<path d="M14 3H6v18h12v-5M14 3l4 4v2"/><path d="M11 12.5h10M18 9.5l3 3-3 3"/>',
   convert_to_pdf: '<path d="M10 3h5l4 4v14H6v-5M6 9V3h4"/><path d="M2 12.5h10M9 9.5l3 3-3 3"/>',

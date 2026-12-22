@@ -1,6 +1,6 @@
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { callTool, DocEntry, fromBase64, toBase64, ToolContext, WorkspaceEvent } from '@ustapdf/core';
+import { BUILD, BuildInfo, callTool, clientDisplayName, compareBuilds, describeBuild, DocEntry, McpClientInfo, fromBase64, toBase64, ToolContext, WorkspaceEvent } from '@ustapdf/core';
 
 /**
  * Live bridge between the MCP workspace and UstaPDF editor windows (browser or desktop).
@@ -8,8 +8,8 @@ import { callTool, DocEntry, fromBase64, toBase64, ToolContext, WorkspaceEvent }
  * and documents the user opens or edits in the editor are visible to the AI.
  *
  * Protocol: JSON messages over WebSocket at /bridge (localhost only).
- *   server → editor: hello, doc, closed, activated, saved, focus
- *   editor → server: open, update, close, activate, view, undo, redo, save, validate (→ validated)
+ *   server → editor: hello (this server's build and the MCP client that started it), mcpclient, doc, closed, activated, saved, focus
+ *   editor → server: client (the editor's build), open, update, close, activate, view, undo, redo, save, validate (→ validated)
  */
 export interface EditorView { docId?: string; page?: number; pageCount?: number; selection?: { page: number; text: string; rects?: unknown[] }; tool?: string; at: number }
 
@@ -18,6 +18,25 @@ export class EditorBridge {
   private clients = new Map<WebSocket, string>();
   private seq = 0;
   view: EditorView = { at: 0 };
+  /** set when an editor newer than this server connected: the MCP client still runs an old server */
+  newerEditor?: BuildInfo;
+
+  /** the MCP client (Claude, Codex, Cursor…) that started this server, once it has introduced itself */
+  mcpClient?: McpClientInfo;
+
+  /** Called when the MCP client has introduced itself: editors show its name. */
+  setMcpClient(c: McpClientInfo | undefined) {
+    if (!c?.name) return;
+    this.mcpClient = { name: c.name, version: c.version, title: c.title };
+    for (const ws of this.clients.keys()) this.send(ws, { type: 'mcpclient', client: this.mcpClient });
+  }
+
+  /** A note for the AI when this server is older than the user's editor, else undefined. */
+  get outdatedNote(): string | undefined {
+    const e = this.newerEditor;
+    const app = clientDisplayName(this.mcpClient) ?? 'the MCP client';
+    return e && `Note: this UstaPDF MCP server is older (${describeBuild(BUILD)}) than the user's UstaPDF editor (${describeBuild(e)}). Fixes and new tools in the editor's version are missing here. Tell the user to restart ${app} so it starts the new server (with npx, the command should be "npx -y @ustapdf/mcp@latest"; in Claude Desktop, UstaPDF's "Connect" dialog installs the new extension).`;
+  }
 
   constructor(private ctx: ToolContext, http: HttpServer, private log: (msg: string) => void = () => {}) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 * 1024 });
@@ -60,7 +79,7 @@ export class EditorBridge {
     this.clients.set(ws, cid);
     this.log(`editor connected (${this.clients.size})`);
     const ws_ = this.ctx.ws;
-    this.send(ws, { type: 'hello', clientId: cid, server: 'ustapdf-mcp', activeId: ws_.activeId, docs: ws_.list().map((d) => ws_.summary(d)) });
+    this.send(ws, { type: 'hello', clientId: cid, server: 'ustapdf-mcp', build: BUILD, client: this.mcpClient, activeId: ws_.activeId, docs: ws_.list().map((d) => ws_.summary(d)) });
     for (const d of ws_.list()) this.send(ws, this.docMsg(d));
     ws.on('close', () => { this.clients.delete(ws); this.log(`editor disconnected (${this.clients.size})`); });
     ws.on('message', async (raw) => {
@@ -68,8 +87,15 @@ export class EditorBridge {
       try { m = JSON.parse(String(raw)); } catch { return; }
       try {
         switch (m.type) {
+          case 'client': {
+            if (compareBuilds(BUILD, m.build) < 0) {
+              this.newerEditor = m.build;
+              this.log(`the editor is newer (${describeBuild(m.build)}) than this server (${describeBuild(BUILD)}): restart the MCP client`);
+            }
+            break;
+          }
           case 'open': {
-            const d = await ws_.add(fromBase64(m.data), m.name ?? 'document.pdf', { path: m.path, origin: cid });
+            const d = await ws_.add(fromBase64(m.data), m.name ?? 'document.pdf', { path: m.path, origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined }); // the editor says whether it was edited
             this.send(ws, { type: 'opened', requestId: m.requestId, id: d.id, name: d.name });
             break;
           }

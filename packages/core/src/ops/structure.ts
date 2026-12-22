@@ -20,14 +20,22 @@ const ITALIC = /italic|oblique|-it\b|,italic/i;
 
 /** Group text runs into visual lines (top to bottom, left to right). */
 export function buildLines(pt: PageText): Line[] {
-  const items = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2)
-    .sort((a, b) => a.y + a.height / 2 - (b.y + b.height / 2));
+  const raw = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2);
+  // Runs are grouped by their baseline. Their boxes come from the font size, and a font with an odd
+  // matrix (some generated Type3 fonts) makes a run look many times taller than the text it draws:
+  // its box is cut to twice the page's typical size, so it stays on the line it is written on.
+  const typical = median(raw.map((i) => i.height)) || 10;
+  const items = raw.map((i) => {
+    const h = Math.min(i.height, typical * 2), base = i.baseline ?? i.y + i.height;
+    return h < i.height ? { ...i, y: base - h * 0.8, height: h, fontSize: Math.min(i.fontSize, typical) } : i;
+  });
+  const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height;
+  items.sort((a, b) => baseOf(a) - baseOf(b));
   const lines: TextItem[][] = [];
   for (const it of items) {
-    const cy = it.y + it.height / 2;
     const l = lines.find((ln) => {
       const r = ln[0];
-      return Math.abs(r.y + r.height / 2 - cy) < Math.min(r.height, it.height) * 0.45;
+      return Math.abs(baseOf(r) - baseOf(it)) < Math.min(r.height, it.height) * 0.45;
     });
     if (l) l.push(it); else lines.push([it]);
   }

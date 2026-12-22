@@ -86,6 +86,30 @@ export interface PdfjsEngineOptions {
   ocr?: Engine['ocr'];
 }
 
+/**
+ * Drop the spaces pdf.js invents inside words. pdf.js adds a space wherever the gap between two
+ * text runs is large compared with the font size; fonts used at a tiny size with large glyphs
+ * (mainframe Type3 fonts at 0.24 pt with 20-unit glyphs) then get a space between almost every
+ * letter. A space-only run is kept only when the gap it covers is a real share of the letters
+ * next to it.
+ */
+export function dropFakeSpaces<T extends { str: string; width: number; transform: number[]; hasEOL?: boolean }>(items: T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.str && !it.str.trim() && !it.hasEOL && it.transform?.[1] === 0) {
+      const prev = out[out.length - 1], next = items[i + 1];
+      if (prev?.str?.trim() && next?.str?.trim() && Math.abs(prev.transform[5] - next.transform[5]) < 0.5) {
+        const char = Math.min(prev.width / [...prev.str].length, next.width / [...next.str].length);
+        const gap = next.transform[4] - (prev.transform[4] + prev.width);
+        if (char > 0 && gap < char * 0.15) continue;
+      }
+    }
+    out.push(it);
+  }
+  return out;
+}
+
 export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngineOptions = {}): Engine {
   const cache = new Map<Uint8Array, Promise<any>>();
   const open = (bytes: Uint8Array): Promise<any> => {
@@ -236,8 +260,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       const content = await page.getTextContent({ includeMarkedContent: false });
       const items: TextItem[] = [];
       let text = '';
-      for (const it of content.items as any[]) {
-        if (typeof it.str !== 'string') continue;
+      for (const it of dropFakeSpaces((content.items as any[]).filter((i) => typeof i.str === 'string'))) {
         const tx = pdfjs.Util.transform(vp.transform, it.transform);
         const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(it.height) || 10;
         const angle = Math.atan2(tx[1], tx[0]);

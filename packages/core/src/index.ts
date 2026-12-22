@@ -1,4 +1,5 @@
 export * from './util.js';
+export * from './build.js';
 export * from './fonts.js';
 export * from './engine.js';
 export * from './workspace.js';
@@ -8,6 +9,8 @@ export * as pages from './ops/pages.js';
 export * as content from './ops/content.js';
 export * as annotations from './ops/annotations.js';
 export * as forms from './ops/forms.js';
+export * as formdetect from './ops/formdetect.js';
+export * as textenc from './ops/textenc.js';
 export * as document from './ops/document.js';
 export * as convert from './ops/convert.js';
 export * as engineOps from './ops/engineOps.js';

@@ -200,6 +200,10 @@
     "description": "Make an area clickable: open a URL or jump to a page."
   },
   {
+    "name": "link_toc",
+    "description": "Make a printed table of contents clickable: finds its \"Title ..... 12\" lines (on the first pages, or the given pages), works out which PDF page each printed ..."
+  },
+  {
     "name": "list_annotations",
     "description": "List comments, highlights, links etc. with page, index, type, rect, text and author."
   },
@@ -213,15 +217,19 @@
   },
   {
     "name": "list_form_fields",
-    "description": "List fillable form fields: name, type, current value, options, required, position."
+    "description": "List fillable form fields: name, type, current value (and how it is shown), options, required, position, and the field's built-in rules (number/date/… format..."
   },
   {
     "name": "fill_form",
-    "description": "Fill form fields by name: {\"Ad Soyad\": \"Ayşe Yılmaz\", \"Onay\": true, \"Şehir\": \"İzmir\"}. Use list_form_fields first. flatten=true makes the result non-editable."
+    "description": "Fill form fields by name: {\"Ad Soyad\": \"Ayşe Yılmaz\", \"Onay\": true, \"Şehir\": \"İzmir\"}. Use list_form_fields first."
   },
   {
     "name": "create_form_field",
     "description": "Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field."
+  },
+  {
+    "name": "detect_form_fields",
+    "description": "Make a flat (printed-style) form fillable, like Acrobat's \"Prepare Form\": finds the empty boxes and table cells, small squares (check boxes), dotted or under..."
   },
   {
     "name": "set_metadata",
@@ -278,6 +286,10 @@
   {
     "name": "split_scanned_photos",
     "description": "Several photos scanned together on one page (on the plain scanner background): find each one, cut it out and straighten it (tilts up to 20°). output \"pdf\" (d..."
+  },
+  {
+    "name": "fix_text_encoding",
+    "description": "Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right."
   },
   {
     "name": "repair",

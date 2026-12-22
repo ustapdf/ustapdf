@@ -1,7 +1,8 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
-import { annotations, content, model3d as m3d, toBase64 } from '@ustapdf/core';
-import { pdfjs, ws } from './host';
+import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, toBase64 } from '@ustapdf/core';
+import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -24,6 +25,23 @@ let views: PageView[] = [];
 let shown: { id: string; version: number; zoom: number } | undefined;
 let io: IntersectionObserver | undefined;
 let buildSeq = 0;
+let pendingFocus: { page: number; id: string; value?: string; start?: number; end?: number } | undefined;
+
+/* pdf.js's own link handling (as in Firefox's viewer): the annotation layer makes every link clickable, and the link
+ * service resolves its target: named and explicit destinations (table of contents, cross references), page actions,
+ * web and mail addresses. The service drives this viewer through the small adapter below. */
+const linkService = new PDFLinkService({ eventBus: new EventBus(), externalLinkTarget: LinkTarget.BLANK });
+linkService.setViewer({
+  get currentPageNumber() { return app.page; },
+  set currentPageNumber(n: number) { goto(n); },
+  pagesRotation: 0,
+  isInPresentationMode: false,
+  optionalContentConfigPromise: null,
+  pageLabelToPageNumber: () => null,
+  nextPage: () => { if (app.page < views.length) goto(app.page + 1); },
+  previousPage: () => { if (app.page > 1) goto(app.page - 1); },
+  scrollPageIntoView: ({ pageNumber, destArray }: { pageNumber: number; destArray?: any[] }) => scrollToDest(pageNumber, destArray),
+});
 
 export function mountViewer(el: HTMLElement) {
   viewerEl = el;
@@ -123,6 +141,16 @@ async function build(force = false) {
   const anchorPage = sameDoc ? app.page : 1;
   const anchorOffset = sameDoc && views[anchorPage - 1] ? viewerEl.scrollTop - views[anchorPage - 1].el.offsetTop : 0;
   const zoomChanged = sameDoc && shown!.zoom !== app.zoom;
+  // a form field being typed in keeps its focus (and what is typed) across the rebuild that an edit causes
+  const fe = document.activeElement as HTMLInputElement | null;
+  const fid = fe && viewerEl.contains(fe) ? fe.closest('.annotationLayer [data-element-id]')?.getAttribute('data-element-id') : null;
+  if (fe && fid && sameDoc) {
+    const page = Number(fe.closest<HTMLElement>('.page')?.dataset.page);
+    pendingFocus = { page, id: fid, value: 'value' in fe && fe.type !== 'checkbox' && fe.type !== 'radio' ? fe.value : undefined, start: fe.selectionStart ?? undefined, end: fe.selectionEnd ?? undefined };
+    // a page that never repaints (scrolled away, closed) must not keep catching keys
+    const pf = pendingFocus;
+    setTimeout(() => { if (pendingFocus === pf) pendingFocus = undefined; }, 3000);
+  } else pendingFocus = undefined;
 
   let pdf: any;
   try {
@@ -132,6 +160,7 @@ async function build(force = false) {
     return;
   }
   if (seq !== buildSeq) return;
+  linkService.setDocument(pdf);
   const next: PageView[] = [];
   const container = h('div', { class: 'pages' });
   for (let i = 1; i <= pdf.numPages; i++) {
@@ -147,6 +176,9 @@ async function build(force = false) {
     // keep the old page image visible until the new one is painted (no flicker on edits)
     const old = sameDoc && !zoomChanged ? views[i - 1]?.el.querySelector('canvas.pdf') : undefined;
     if (old) el.append(old);
+    // and its form fields (shown, not usable) until the new layer is ready
+    const oldLayer = old ? views[i - 1]?.el.querySelector<HTMLElement>('.annotationLayer') : undefined;
+    if (oldLayer) { oldLayer.inert = true; el.append(oldLayer); }
     const v: PageView = { n: i, el, w: vp.width, h: vp.height, proxy };
     attachOverlay(v);
     next.push(v);
@@ -182,11 +214,15 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   const canvas = h('canvas', { class: 'pdf' }) as HTMLCanvasElement;
   canvas.width = Math.floor(vp.width * dpr);
   canvas.height = Math.floor(vp.height * dpr);
+  // check boxes and radio buttons: their on/off looks are drawn here and shown by the annotation layer
+  const annotationCanvasMap = new Map<string, HTMLCanvasElement>();
   try {
     await v.proxy.render({
       canvas, canvasContext: canvas.getContext('2d')!, viewport: vp,
       transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      annotationMode: pdfjs.AnnotationMode.ENABLE,
+      // form fields are HTML inputs on the annotation layer: the canvas leaves them out
+      annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+      annotationCanvasMap,
     }).promise;
   } catch (e: any) {
     if (e?.name !== 'RenderingCancelledException') console.warn(e);
@@ -200,10 +236,113 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   const tl = h('div', { class: 'textLayer' });
   v.el.insertBefore(tl, v.el.querySelector('.overlay'));
   try {
-    const layer = new pdfjs.TextLayer({ textContentSource: v.proxy.streamTextContent(), container: tl, viewport: vp });
+    const tc = await v.proxy.getTextContent();
+    tc.items = dropFakeSpaces(tc.items as any[]); // no spaces inside words when copied
+    const layer = new pdfjs.TextLayer({ textContentSource: tc, container: tl, viewport: vp });
     await layer.render();
     v.textLayer = layer;
   } catch { /* text layer is optional */ }
+  // links, comment pop-ups and form fields (filled right on the page)
+  if (v.key !== key) return;
+  try {
+    const annotations = await v.proxy.getAnnotations({ intent: 'display' });
+    if (v.key !== key || !annotations.length) return;
+    v.el.querySelector('.annotationLayer')?.remove();
+    const div = h('div', { class: 'annotationLayer' });
+    v.el.insertBefore(div, v.el.querySelector('.overlay'));
+    const viewport = vp.clone({ dontFlip: true });
+    const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap, annotationEditorUIManager: null, structTreeLayer: null } as any);
+    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: true, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
+    wireForm(div, annotations);
+    if (pendingFocus?.page === v.n && views[v.n - 1] === v) {
+      const el = div.querySelector<HTMLInputElement>(`[data-element-id="${CSS.escape(pendingFocus.id)}"]`);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (pendingFocus.value !== undefined && 'value' in el) {
+          el.value = pendingFocus.value;
+          try { el.setSelectionRange(pendingFocus.start ?? el.value.length, pendingFocus.end ?? el.value.length); } catch { /* not a text input */ }
+        }
+      }
+      pendingFocus = undefined;
+    }
+  } catch (e) { console.warn('annotation layer', e); }
+}
+
+/** Keys typed while the page is redrawn after a field was filled (the field is briefly gone) go into that
+ *  field when it comes back, not to the editor's shortcuts. */
+document.addEventListener('keydown', (e) => {
+  const p = pendingFocus;
+  if (!p || p.value === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target as HTMLElement;
+  if (t.closest?.('input, textarea, select, [contenteditable]')) return;
+  const start = p.start ?? p.value.length, end = p.end ?? start;
+  if (e.key.length === 1) p.value = p.value.slice(0, start) + e.key + p.value.slice(end), p.start = p.end = start + 1;
+  else if (e.key === 'Backspace') { const s0 = start === end ? Math.max(0, start - 1) : start; p.value = p.value.slice(0, s0) + p.value.slice(end); p.start = p.end = s0; }
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+/** Filling on the page: a changed field goes through fill_form, so the form's formats, ranges and calculations
+ *  apply exactly as for the Form panel and the AI (the document is then redrawn with the results). */
+function wireForm(div: HTMLElement, annotations: any[]) {
+  const byId = new Map(annotations.map((a) => [a.id, a]));
+  for (const el of div.querySelectorAll<HTMLInputElement>('input, textarea')) el.dataset.initial = el.value;
+  // as in Acrobat, a formatted field shows its plain value while typed in ("1234.5" for "1.234,50 €")
+  div.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.type === 'checkbox' || el.type === 'radio') return;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (typeof a?.fieldValue !== 'string') return;
+    setTimeout(() => {
+      // only while it still shows the formatted text (not text being typed, e.g. kept across a redraw)
+      if (document.activeElement !== el || el.value === a.fieldValue || el.value !== el.dataset.initial) return;
+      el.dataset.shown = el.value;
+      el.value = a.fieldValue;
+    });
+  });
+  div.addEventListener('focusout', (e) => {
+    const el = e.target as HTMLInputElement;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (el.dataset.shown !== undefined && el.value === a?.fieldValue) el.value = el.dataset.shown;
+    delete el.dataset.shown;
+  });
+  div.addEventListener('change', (e) => {
+    const el = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+    const a = byId.get(el.getAttribute('data-element-id') ?? '');
+    if (!a?.fieldName || a.readOnly) return;
+    let value: unknown;
+    if (el instanceof HTMLSelectElement) value = el.multiple ? [...el.selectedOptions].map((o) => o.textContent ?? '') : el.selectedOptions[0]?.textContent ?? '';
+    else if (el instanceof HTMLInputElement && el.type === 'checkbox') value = el.checked;
+    else if (el instanceof HTMLInputElement && el.type === 'radio') { if (!el.checked) return; value = a.buttonValue; }
+    else value = el.value;
+    // nothing really changed (e.g. focus showed the plain value, then left)
+    const same = Array.isArray(a.fieldValue) ? Array.isArray(value) && value.join('\n') === a.fieldValue.join('\n') || (!Array.isArray(value) && a.fieldValue.length === 1 && a.fieldValue[0] === value) : typeof value === 'string' && value === (a.fieldValue ?? '');
+    if (same) return;
+    void run('fill_form', { values: { [a.fieldName]: value } }, { quiet: true }).then((r) => {
+      // refused (format, range): back to the field's value, as Acrobat does
+      if (!r.isError || !el.isConnected) return;
+      if (el instanceof HTMLSelectElement) {
+        const keep = new Set([a.fieldValue ?? []].flat().map(String));
+        for (const o of el.options) o.selected = keep.has(o.textContent ?? '') || keep.has(o.value);
+      } else if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) el.checked = !el.checked;
+      else el.value = String(a.fieldValue ?? '');
+    });
+  });
+}
+
+/** Scroll to a link's target: a page, and on it the point a destination names (XYZ left top, FitH top, FitR …). */
+function scrollToDest(page: number, dest?: any[]) {
+  const v = views[page - 1];
+  if (!v) return;
+  const kind = dest?.[1]?.name;
+  const num = (x: unknown) => (typeof x === 'number' ? x : undefined);
+  const left = kind === 'XYZ' ? num(dest![2]) : kind === 'FitV' || kind === 'FitBV' || kind === 'FitR' ? num(dest![2]) : undefined;
+  const top = kind === 'XYZ' ? num(dest![3]) : kind === 'FitH' || kind === 'FitBH' ? num(dest![2]) : kind === 'FitR' ? num(dest![5]) : undefined;
+  const [x, y] = v.proxy.getViewport({ scale: app.zoom }).convertToViewportPoint(left ?? 0, top ?? v.proxy.view[3]);
+  app.page = page;
+  viewerEl.scrollTo({ top: v.el.offsetTop + (top === undefined ? 0 : Math.max(0, y)) - 10, left: left === undefined ? viewerEl.scrollLeft : v.el.offsetLeft + Math.max(0, x) - 10 });
+  app.viewChanged();
 }
 
 function welcome() {
@@ -323,10 +462,12 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'pen']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'pen', 'field']);
 const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser']);
 
 export function updateOverlays() {
+  // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
+  if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
   viewerEl?.querySelectorAll('.overlay').forEach((o) => {
     o.classList.toggle('passive', passive);
@@ -457,7 +598,110 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
     }
     case 'model3d':
       return void place3dModel(page, tiny(r) ? undefined : r);
+    case 'field':
+      return void drawField(v, r);
   }
+}
+
+/* ------------------------------------------------------------------ form fields drawn by hand */
+
+let detected: { key: string; fields: Promise<formdetect.DetectedField[]> } | undefined;
+
+/** The boxes and labels found on a page (cached: adding fields does not change the page's drawing). */
+function detectedOn(d: DocEntry, page: number): Promise<formdetect.DetectedField[]> {
+  const key = `${d.id}:${d.version}:${page}`;
+  if (detected?.key !== key) {
+    const entry = { key, fields: formdetect.detectFields(engine, d.bytes, page).catch((e) => {
+      console.warn('UstaPDF: field detection failed', e);
+      if (detected === entry) detected = undefined; // try again next time
+      return [] as formdetect.DetectedField[];
+    }) };
+    detected = entry;
+  }
+  return detected.fields;
+}
+
+const FIELD_TYPES: [string, string, string][] = [
+  ['text', 'Metin', 'Text'], ['multiline', 'Çok satırlı metin', 'Multi-line text'], ['checkbox', 'Onay kutusu', 'Check box'],
+  ['dropdown', 'Açılır liste', 'Drop-down list'], ['listbox', 'Liste kutusu', 'List box'], ['radio', 'Seçenek düğmeleri', 'Radio buttons'], ['signature', 'İmza alanı', 'Signature area'],
+];
+
+async function drawField(v: PageView, drawnRect: Rect) {
+  const d = activeDoc();
+  if (!d) return;
+  const tr = lang === 'tr';
+  const page = v.n;
+  // a click without a drag: a usual single-line box from there
+  const r = tiny(drawnRect) ? { x: drawnRect.x, y: drawnRect.y - 8, width: 140, height: 16 } : drawnRect;
+  const mark = h('div', { class: 'field-mark', style: { left: `${r.x * app.zoom}px`, top: `${r.y * app.zoom}px`, width: `${r.width * app.zoom}px`, height: `${r.height * app.zoom}px` } });
+  v.el.append(mark);
+
+  const type = h('select', {}, ...FIELD_TYPES.map(([k, a, b]) => h('option', { value: k }, tr ? a : b))) as HTMLSelectElement;
+  const name = h('input', { placeholder: tr ? 'Etiket okunuyor…' : 'Reading the label…', style: { width: '100%' } }) as HTMLInputElement;
+  const options = h('textarea', { rows: 3, placeholder: tr ? 'Her satıra bir seçenek' : 'One option per line', style: { width: '100%' } }) as HTMLTextAreaElement;
+  const required = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
+  const optRow = h('label', { style: { display: 'none' } }, tr ? 'Seçenekler' : 'Options', options);
+  const showOpts = () => { optRow.style.display = ['dropdown', 'listbox', 'radio'].includes(type.value) ? '' : 'none'; };
+  type.addEventListener('change', showOpts);
+  const body = h('div', { class: 'field-form' },
+    h('label', {}, tr ? 'Tür' : 'Type', type),
+    h('label', {}, tr ? 'Alan adı' : 'Field name', name),
+    optRow,
+    h('label', { class: 'check' }, required, tr ? 'Zorunlu' : 'Required'),
+    note);
+  if (drawnRect.width <= 24 && drawnRect.height <= 24 && !tiny(drawnRect)) type.value = 'checkbox';
+
+  let place = { ...r } as Rect & { fontSize?: number; borderColor?: string };
+  let typed = false;
+  name.addEventListener('input', () => { typed = true; });
+  type.addEventListener('change', () => { typed = true; });
+  // snap to the box under the drawing, named after its label (may take a moment the first time)
+  void (async () => {
+    const s = await formdetect.suggestField(engine, d.bytes, page, r, await detectedOn(d, page)).catch(() => undefined);
+    if (!s || !mark.isConnected) return;
+    if (s.snapped) {
+      place = { x: s.x, y: s.y, width: s.width, height: s.height, fontSize: s.fontSize, borderColor: s.borderColor };
+      Object.assign(mark.style, { left: `${s.x * app.zoom}px`, top: `${s.y * app.zoom}px`, width: `${s.width * app.zoom}px`, height: `${s.height * app.zoom}px` });
+      note.textContent = tr ? 'Sayfadaki kutuya oturtuldu.' : 'Fitted to the box on the page.';
+    }
+    if (!typed) {
+      if (s.name) name.value = s.name;
+      type.value = s.type === 'text' && s.multiline ? 'multiline' : s.type;
+      showOpts();
+    }
+    name.placeholder = tr ? 'Ör. Ad Soyad' : 'e.g. Full name';
+  })();
+
+  let ok = false;
+  await modal(tr ? 'Form alanı ekle' : 'Add form field', body, [
+    { label: t.close },
+    {
+      label: tr ? 'Ekle' : 'Add', primary: true, onClick: async () => {
+        const base = name.value.trim().replace(/\./g, '');
+        if (!base) { name.classList.add('bad'); name.focus(); note.textContent = tr ? 'Alana bir ad verin (doldururken bu adla bulunur).' : 'Give the field a name (it is filled by this name).'; return false; }
+        const opts = options.value.split('\n').map((x) => x.trim()).filter(Boolean);
+        if (['dropdown', 'listbox', 'radio'].includes(type.value) && !opts.length) { note.textContent = tr ? 'En az bir seçenek yazın.' : 'Enter at least one option.'; options.focus(); return false; }
+        // a name already in use would make the new box share that field's value
+        const used = new Set((await forms.listFields(activeDoc()!.bytes)).map((f) => f.name));
+        let fieldName = base, k = 2;
+        while (used.has(fieldName)) fieldName = `${base} ${k++}`;
+        const multiline = type.value === 'multiline';
+        const r2 = await run('create_form_field', {
+          type: multiline ? 'text' : type.value, name: fieldName, page, x: place.x, y: place.y, width: place.width, height: place.height,
+          ...(multiline ? { multiline: true } : {}), ...(opts.length ? { options: opts } : {}), ...(required.checked ? { required: true } : {}),
+          ...(place.fontSize ? { fontSize: multiline ? 10 : place.fontSize } : {}), ...(place.borderColor ? { borderColor: place.borderColor } : {}),
+        }, { quiet: true });
+        ok = !r2.isError;
+        if (!ok) { note.textContent = r2.text; return false; }
+        if (fieldName !== base) toast(tr ? `"${base}" adı kullanılıyordu; alan "${fieldName}" adıyla eklendi.` : `"${base}" was taken; the field was added as "${fieldName}".`);
+      },
+    },
+  ]);
+  mark.remove();
+  // our own field does not change the page's boxes: keep what was found for the next one
+  const now = activeDoc();
+  if (ok && now && detected?.key === `${d.id}:${d.version}:${page}`) detected.key = `${now.id}:${now.version}:${page}`;
 }
 
 async function clickTool(tool: string, v: PageView, x: number, y: number) {
@@ -604,9 +848,30 @@ function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
     segs.push({ text: text.replace(/\s+/g, ' ').trim(), rect: { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...cur.map((p) => p.y + p.h)) - y) } });
     cur = [];
   };
+  // a drawn vertical line between two pieces (a table or title-block cell border) also ends a segment
+  const canvas = v.el.querySelector('canvas.pdf') as HTMLCanvasElement | null;
+  let px: Uint8ClampedArray | undefined, cw = 0, ch = 0, k = 1;
+  try {
+    const c2 = canvas?.getContext('2d', { willReadFrequently: true });
+    if (canvas && c2) { cw = canvas.width; ch = canvas.height; k = cw / v.w; px = c2.getImageData(0, 0, cw, ch).data; }
+  } catch { px = undefined; }
+  const ruled = (x0: number, x1: number, y0: number, y1: number) => {
+    if (!px) return false;
+    const ya = Math.max(0, Math.round(y0 * k)), yb = Math.min(ch - 1, Math.round(y1 * k));
+    for (let x = Math.max(0, Math.round(x0 * k)); x <= Math.min(cw - 1, Math.round(x1 * k)); x++) {
+      let dark = 0;
+      for (let y = ya; y <= yb; y++) {
+        const i = (y * cw + x) * 4;
+        if (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11 < 140) dark++;
+      }
+      if (yb > ya && dark >= (yb - ya + 1) * 0.85) return true;
+    }
+    return false;
+  };
   let end = -Infinity;
   for (const p of pieces) {
-    if (cur.length && p.x - end > Math.max(p.h, 6) * 1.5) flush();
+    const gap = p.x - end;
+    if (cur.length && (gap > Math.max(p.h, 6) * 1.5 || (gap > 0.8 && ruled(end + 0.2, p.x - 0.2, row.y, row.y + row.height)))) flush();
     cur.push(p);
     end = Math.max(end, p.x + p.w);
   }

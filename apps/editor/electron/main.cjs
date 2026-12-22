@@ -38,9 +38,32 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     for (const p of pendingFiles.splice(0)) sendFile(p);
   });
+  // right-click: Electron shows no menu by itself. Copy for selected page text, cut/paste in text boxes.
+  win.webContents.on('context-menu', async (_e, p) => {
+    const f = p.editFlags || {};
+    const hasSel = !!(p.selectionText && p.selectionText.trim());
+    if (!hasSel && !p.isEditable) return;
+    let code = 'en';
+    try { code = String(await win.webContents.executeJavaScript("localStorage.getItem('ustapdf.lang') || navigator.language", true)).toLowerCase(); } catch { /* keep English */ }
+    const tr = code.startsWith('tr');
+    const L = (a, b) => (tr ? a : b);
+    const items = p.isEditable
+      ? [
+        { role: 'undo', label: L('Geri al', 'Undo'), enabled: !!f.canUndo },
+        { role: 'redo', label: L('Yinele', 'Redo'), enabled: !!f.canRedo },
+        { type: 'separator' },
+        { role: 'cut', label: L('Kes', 'Cut'), enabled: !!f.canCut },
+        { role: 'copy', label: L('Kopyala', 'Copy'), enabled: !!f.canCopy },
+        { role: 'paste', label: L('Yapıştır', 'Paste'), enabled: !!f.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: L('Tümünü seç', 'Select all') },
+      ]
+      : [{ role: 'copy', label: L('Kopyala', 'Copy') }];
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
   // open external links in the system browser, never inside the app
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
@@ -125,6 +148,30 @@ ipcMain.handle('ustapdf:pick-folder', async (_e, title) => {
   const f = path.resolve(r.filePaths[0]);
   allowedFolders.add(f);
   return f;
+});
+// Output files the user named in a save dialog (tool forms: "Browse…"): only these paths may be written.
+const allowedFiles = new Set();
+ipcMain.handle('ustapdf:pick-save-path', async (_e, o = {}) => {
+  const ext = typeof o.ext === 'string' && /^[a-z0-9]{1,8}$/i.test(o.ext) ? o.ext.toLowerCase() : '';
+  const r = await dialog.showSaveDialog(win, {
+    title: typeof o.title === 'string' ? o.title : undefined,
+    defaultPath: typeof o.name === 'string' ? o.name : undefined,
+    filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }, { name: '*', extensions: ['*'] }] : [],
+  });
+  if (r.canceled || !r.filePath) return null;
+  let f = path.resolve(r.filePath);
+  // a name typed without an extension gets the one asked for (Windows does not always add it)
+  if (ext && !path.extname(f)) f += `.${ext}`;
+  allowedFiles.add(f);
+  return f;
+});
+ipcMain.handle('ustapdf:write-path', async (_e, file, data) => {
+  const target = path.resolve(String(file));
+  if (!allowedFiles.has(target)) throw new Error('This file was not chosen in a save dialog in this session');
+  const tmp = `${target}.ustapdf-tmp`;
+  await fs.writeFile(tmp, Buffer.from(data));
+  await fs.rename(tmp, target);
+  return target;
 });
 /** Write one file into a picked folder; an existing name gets " (2)", " (3)"… unless overwrite. */
 ipcMain.handle('ustapdf:write-in-folder', async (_e, folder, name, data, overwrite) => {

@@ -3,7 +3,7 @@ import { availableTools, ToolDef } from '@ustapdf/core';
 import { app, desktop, ToolName } from './app';
 import { ctx } from './host';
 import { files } from './host';
-import { categoryTitles, lang, t, toolTitle } from './i18n';
+import { categoryTitles, lang, t, toolDescription, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
@@ -18,7 +18,7 @@ const sel = () => pagesArg();
 
 const CATS: Record<Cat, Item[]> = {
   edit: [
-    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { mode: 'whiteout' },
+    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { tool: 'link_toc' }, { mode: 'whiteout' },
     { tool: 'replace_text' }, { tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }, { tool: 'add_qr_code' }, { tool: 'add_attachment' },
   ],
   comment: [
@@ -44,8 +44,8 @@ const CATS: Record<Cat, Item[]> = {
     { tool: 'merge_documents' }, { tool: 'split_document' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'reverse_pages' }, { tool: 'n_up' }, { tool: 'booklet' }, { tool: 'overlay_pdf' }, { tool: 'remove_blank_pages' }, { tool: 'auto_rotate' },
   ],
   forms: [
-    { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
-    { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' },
+    { mode: 'field' }, { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
+    { tool: 'detect_form_fields' }, { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' },
   ],
   protect: [
     { mode: 'redact' },
@@ -54,7 +54,7 @@ const CATS: Record<Cat, Item[]> = {
     ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
   ],
   convert: [
-    { tool: 'ocr' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
+    { tool: 'ocr' }, { tool: 'fix_text_encoding' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
     { tool: 'extract_tables' }, { tool: 'compress_as_images' }, { tool: 'adjust_colors' }, { tool: 'optimize' }, { tool: 'repair' }, { tool: 'split_scanned_photos' }, { tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' },
     { tool: 'check_accessibility' }, { tool: 'auto_tag' },
   ],
@@ -67,13 +67,14 @@ const CAT_TITLES: Record<Cat, string> = {
 
 /** Short toolbar labels; the dialog title keeps the full tool name. */
 const SHORT: Record<string, [string, string]> = {
+  fix_text_encoding: ['Metni düzelt', 'Fix text'],
   replace_text: ['Metni değiştir', 'Replace text'], add_watermark: ['Filigran', 'Watermark'], add_header_footer: ['Üst/alt bilgi', 'Header/footer'],
-  add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'],
+  add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'], link_toc: ['İçindekileri bağla', 'Link contents'],
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
   remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
-  create_form_field: ['Alan oluştur', 'Add field'], list_form_fields: ['Alanları listele', 'List fields'],
+  create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
@@ -151,7 +152,7 @@ export function renderRibbon() {
       if (!def) continue;
       const title = toolTitle(def.name, def.title);
       const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
-      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${def.description}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
+      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${toolDescription(def.name, def.description)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
     }
   }
   buttons.push(h('span', { class: 'sep' }), h('button', { class: 'rbtn cmd', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, icon('alltools'), h('span', {}, t.allTools)));

@@ -42,17 +42,31 @@ async function openOne(): Promise<Record<string, any> | undefined> {
 /* ------------------------------------------------------------------ scanned documents */
 
 /** A scanned document was opened: offer to read its text. */
-export function offerOcr() {
-  void modal(t.scannedTitle, h('p', { style: { maxWidth: '460px' } }, t.scannedText), [
+export function offerOcr(s?: Scanned) {
+  const some = !!s && s.pages.length < s.checked;
+  const list = s ? ranges(s.pages) : '';
+  // one picture page in a long document is more often a cover or a figure than a scan: say it, do not interrupt
+  if (s && some && s.pages.length === 1 && s.total > 3) return toast(fill(t.scannedOne, { pages: list }), false, 9000);
+  // every page was looked at: read only the scanned ones (otherwise all; pages with text are skipped anyway)
+  const pages = s && some && s.checked === s.total ? list : undefined;
+  const lead = s && some ? fill(s.checked === s.total ? t.scannedSome : t.scannedSomeSampled, { n: s.pages.length, total: s.total, checked: s.checked, pages: list.length > 60 ? `${list.slice(0, 60)}…` : list }) : '';
+  void modal(some ? t.scannedSomeTitle : t.scannedTitle, h('div', { style: { maxWidth: '460px' } }, lead ? h('p', {}, h('strong', {}, lead)) : null, h('p', {}, t.scannedText)), [
     { label: t.notNow },
-    { label: t.makeEditable, onClick: () => { void readScan('editable'); } },
-    { label: t.makeSearchable, primary: true, onClick: () => { void readScan('searchable'); } },
+    { label: t.makeEditable, onClick: () => { void readScan('editable', pages); } },
+    { label: t.makeSearchable, primary: true, onClick: () => { void readScan('searchable', pages); } },
   ]);
 }
+/** What open_pdf says about pages that are only a picture. */
+export interface Scanned { pages: number[]; checked: number; total: number }
+function ranges(p: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < p.length; i++) { let j = i; while (p[j + 1] === p[j] + 1) j++; out.push(j > i ? `${p[i]}-${p[j]}` : String(p[i])); i = j; }
+  return out.join(',');
+}
 
-async function readScan(mode: 'searchable' | 'editable') {
+async function readScan(mode: 'searchable' | 'editable', pages?: string) {
   toast(t.ocrWorking, false, 900000);
-  const r = await run('ocr', mode === 'editable' ? { mode } : {}, { quiet: true });
+  const r = await run('ocr', { ...(mode === 'editable' ? { mode } : {}), ...(pages ? { pages } : {}) }, { quiet: true });
   if (r.isError) return;
   const read = [...r.text.matchAll(/^p\d+: (\d+) words/gm)];
   const words = read.reduce((n, m) => n + Number(m[1]), 0);
@@ -67,14 +81,18 @@ const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '
 
 /** The report of a conversion (looks, text, editing, what was left out), or nothing for other results. */
 export function qualityBox(r: ToolResult): HTMLElement | null {
-  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[] }; warnings?: string[]; path?: string } | undefined;
+  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
   const q = d?.quality;
   if (!q) return null;
   const level = (v: string) => (v === 'kept' ? t.kept : v === 'partly' ? t.partly : t.notKept);
-  const row = (label: string, v: string) => h('div', { class: `qrow q-${v.replace(' ', '')}` }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK[v] ?? ''), h('span', {}, label), h('strong', {}, level(v)));
+  const row = (label: string, v: string, value = level(v)) => h('div', { class: `qrow q-${v.replace(' ', '')}` }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK[v] ?? ''), h('span', {}, label), h('strong', {}, value));
+  const m = q.measured;
   const lost = q.lost.map((k) => (t as Record<string, string>)[`lost_${k}`] ?? k);
   return h('div', { class: 'quality' },
-    row(t.convLooks, q.looks), row(t.convText, q.text), row(t.convEditing, q.editing),
+    row(t.convText, q.text, m?.words ? fill(t.pctKept, { p: Math.floor(m.share * 100) }) : undefined),
+    m?.words ? h('div', { class: 'qengine' }, fill(t.convMeasured, { kept: m.kept, words: m.words }), m.tablesFound ? ` ${fill(t.convTables, { found: m.tablesFound, written: m.tablesWritten ?? '?' })}` : '') : null,
+    row(t.convLooks, q.looks), row(t.convEditing, q.editing),
+    m ? h('div', { class: 'qengine' }, t.convNotMeasured) : null,
     lost.length ? h('div', { class: 'qlost' }, h('strong', {}, t.convLost), h('ul', {}, ...lost.map((x) => h('li', {}, x)))) : null,
     d?.warnings?.length ? h('details', {}, h('summary', {}, fill(t.convNotes, { n: d.warnings.length })), h('ul', {}, ...d.warnings.map((x) => h('li', {}, x)))) : null,
     h('div', { class: 'qengine' }, fill(t.convEngine, { engine: q.engine === 'LibreOffice' ? 'LibreOffice' : t.convBuiltIn })));
@@ -139,7 +157,7 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
   async ocr() {
     const data = await openOne();
     if (!data) return;
-    if (data.scanned) offerOcr();
+    if (data.scanned) offerOcr(data.scanned as Scanned);
     else toast(t.taskOcrHasText, false, 8000);
   },
   async form() {

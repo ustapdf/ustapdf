@@ -229,25 +229,46 @@ export async function findPhotos(engine: Engine | undefined, bytes: Uint8Array, 
   return out;
 }
 
+/** Pages that are only a picture. checked < total: a long document, of which evenly spread pages were looked at. */
+export interface ScannedPages { pages: number[]; checked: number; total: number }
+const INK_LOOKS = 40;
+
 /**
- * A quick look, without OCR: is this a scanned document? Up to six pages spread over the document
- * are read; a page counts when it has no text but something is drawn on it. Says how many of the
- * pages looked at are like that, or nothing when at least half of them have text.
+ * Which pages are scans, without OCR: no text, but something drawn. Every page is read up to `limit`
+ * pages (reading text is quick); beyond that, `limit` pages spread over the document.
  */
-export async function looksScanned(engine: Engine | undefined, bytes: Uint8Array, pageCount: number): Promise<{ sampled: number; textless: number } | undefined> {
+export async function scannedPages(engine: Engine | undefined, bytes: Uint8Array, pageCount: number, limit = 300): Promise<ScannedPages | undefined> {
   if (!engine || pageCount < 1) return undefined;
   try {
-    const n = Math.min(pageCount, 6);
-    const picks = [...new Set(Array.from({ length: n }, (_, i) => 1 + Math.round((i * (pageCount - 1)) / Math.max(1, n - 1))))];
+    const n = Math.min(pageCount, limit);
+    const picks = n === pageCount ? Array.from({ length: n }, (_, i) => i + 1)
+      : [...new Set(Array.from({ length: n }, (_, i) => 1 + Math.round((i * (pageCount - 1)) / (n - 1))))];
     const textless: number[] = [];
     for (const p of picks) if ((await engine.pageText(bytes, p)).text.replace(/\s/g, '').length < 3) textless.push(p);
-    if (!textless.length || textless.length * 2 < picks.length) return undefined;
-    // an empty page is not a scan: something must be drawn on one of them
+    if (!textless.length) return undefined;
+    // an empty page is not a scan: something must be drawn on it. Looking is slower than reading text,
+    // so of many textless pages only some are looked at and the rest follow the majority.
+    let pages = textless;
     if (engine.renderPixels) {
-      let drawn = false;
-      for (const p of textless.slice(0, 2)) if (inkRatio(await engine.renderPixels(bytes, p, { dpi: 24 })) > 0.004) { drawn = true; break; }
-      if (!drawn) return undefined;
+      const look = textless.length <= INK_LOOKS ? textless : Array.from({ length: INK_LOOKS }, (_, i) => textless[Math.round((i * (textless.length - 1)) / (INK_LOOKS - 1))]);
+      const drawn = new Set<number>();
+      for (const p of look) if (inkRatio(await engine.renderPixels(bytes, p, { dpi: 24 })) > 0.0015) drawn.add(p);
+      const most = drawn.size * 2 >= look.length;
+      const looked = new Set(look);
+      pages = textless.filter((p) => (looked.has(p) ? drawn.has(p) : most));
     }
-    return { sampled: picks.length, textless: textless.length };
+    return pages.length ? { pages, checked: picks.length, total: pageCount } : undefined;
   } catch { return undefined; }
+}
+
+/** [1,2,3,7] → "1-3,7", the form every pages parameter takes. */
+export function pageRanges(pages: number[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    let j = i;
+    while (j + 1 < pages.length && pages[j + 1] === pages[j] + 1) j++;
+    out.push(j > i ? `${pages[i]}-${pages[j]}` : String(pages[i]));
+    i = j;
+  }
+  return out.join(',');
 }

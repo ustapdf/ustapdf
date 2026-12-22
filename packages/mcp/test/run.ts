@@ -874,7 +874,9 @@ async function main() {
   await call('save_pdf', { path: 'tarama.pdf' });
   await call('close_document', {});
   const so = await call('open_pdf', { path: 'tarama.pdf' });
-  check((so.data as any).scanned?.textless === 1 && /Looks scanned/.test(so.text) && /ocr/.test(so.text), 'open_pdf notices a scanned document and names ocr');
+  check((so.data as any).scanned?.pages?.join() === '1' && /Looks scanned/.test(so.text) && /ocr/.test(so.text), 'open_pdf notices a scanned document and names ocr');
+  const sx = await call('export_document', { format: 'docx', path: 'tarama.docx' });
+  check((sx.data as any).quality.measured.words === 0 && (sx.data as any).quality.text === 'not kept' && /has no text/.test(sx.text), 'exporting a scan says there was no text to carry over');
   await call('close_document', {});
   await call('create_pdf', { pages: 2, name: 'bos-sayfa.pdf' });
   await call('save_pdf', { path: 'bos-sayfa.pdf' });
@@ -887,6 +889,15 @@ async function main() {
   await call('close_document', {});
   const ro = await call('open_pdf', { path: 'metin.pdf' });
   check(!(ro.data as any).scanned, 'a document with text is not taken for a scan');
+  // a few scanned pages among many with text: found page by page, and only those are read
+  await call('merge_documents', { sources: [...Array.from({ length: 5 }, () => ({ doc: 'metin.pdf' })), { doc: 'tarama.pdf' }, ...Array.from({ length: 13 }, () => ({ doc: 'metin.pdf' })), { doc: 'tarama.pdf' }], name: 'karma.pdf' });
+  await call('save_pdf', { path: 'karma.pdf' });
+  await call('close_document', {});
+  const mo = await call('open_pdf', { path: 'karma.pdf' });
+  const ms = (mo.data as any).scanned;
+  check(ms?.pages?.join() === '6,20' && ms.checked === 20 && /Partly scanned: 2 of 20 page\(s\)/.test(mo.text) && /ocr pages="6,20"/.test(mo.text), '2 scanned pages among 20 are found and named');
+  await call('close_document', {});
+  await call('select_document', { doc: 'metin.pdf' });
 
   // replace_text preview: says how the text would change and changes nothing
   const v0 = (await call('get_text', {})).text;
@@ -902,11 +913,16 @@ async function main() {
   // conversions say what they keep
   const qd = await call('export_document', { format: 'docx', path: 'metin.docx' });
   check((qd.data as any).quality.looks === 'not kept' && (qd.data as any).quality.text === 'kept' && /Not carried over: pictures/.test(qd.text), 'Word export says the layout and pictures are not carried over');
+  const qm = (qd.data as any).quality.measured;
+  check(qm.words > 5 && qm.kept === qm.words && /text 100% kept \(measured: \d+ of \d+ words/.test(qd.text), 'Word export counts the words that reached the file');
+  const qi = await call('export_document', { format: 'pptx', slides: 'image', path: 'metin-resim.pptx' });
+  check((qi.data as any).quality.measured.kept === 0 && (qi.data as any).quality.text === 'not kept', 'picture slides are measured as carrying no text');
   const qp = await call('export_document', { format: 'pptx', path: 'metin.pptx' });
   check((qp.data as any).quality.looks === 'kept' && (qp.data as any).quality.editing === 'partly', 'PowerPoint export says it looks the same and is partly editable');
   await call('close_document', {});
   const qc = await call('convert_to_pdf', { path: 'metin.docx', engine: 'builtin' });
   check((qc.data as any).quality.engine === 'built-in converter' && (qc.data as any).quality.looks === 'partly' && /Result: looks partly/.test(qc.text), 'Office to PDF names the converter and what it keeps');
+  check((qc.data as any).quality.measured?.share === 1, 'Office to PDF finds every word of the source in the PDF');
   await call('close_document', {});
 
   // text stored in IBM EBCDIC codes (mainframe statements): copies as garbage until fixed

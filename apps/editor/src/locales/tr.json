@@ -260,7 +260,16 @@
     "pvLayoutNone": "Sayfada başka hiçbir şey yerinden oynamaz.",
     "pvLayoutMoves": "{n} satırın devamı yeni metne göre kayar; diğer satırlar yerinde kalır.",
     "pvOverflow": "{n} yerde yeni metin satıra sığmıyor ve sütunun dışına taşacak. Daha kısa bir metin yazın.",
-    "pvApply": "Uygula'ya basınca değişir; Ctrl+Z geri alır."
+    "pvApply": "Uygula'ya basınca değişir; Ctrl+Z geri alır.",
+    "scannedSomeTitle": "Bazı sayfalar taranmış",
+    "scannedSome": "{total} sayfanın {n} tanesi yalnızca resim (sayfa {pages}). Yalnızca bu sayfaların yazısı tanınır; metni olan sayfalara dokunulmaz.",
+    "scannedSomeSampled": "Bakılan {checked} sayfanın {n} tanesi yalnızca resim (belge {total} sayfa). Metni olan sayfalara dokunulmaz.",
+    "scannedOne": "Sayfa {pages} yalnızca resim: içinde arama yapılamaz. Yazısını tanımak için Dönüştür → OCR.",
+    "pctKept": "%{p} korundu",
+    "convMeasured": "Ölçüldü: kaynaktaki {words} kelimenin {kept} tanesi sonuç dosyasında bulundu.",
+    "convTables": "{found} tablonun {written} tanesi yazıldı.",
+    "convNotMeasured": "Görünüm ve düzenlenebilirlik ölçülmedi; dönüştürme türüne göre yazıldı.",
+    "lost_noText": "PDF'te aktarılacak metin yok (taranmış olabilir; önce metin tanıma çalıştırın)"
   },
   "categories": {
     "document": "Belge",

@@ -22,7 +22,7 @@ import { initWatchedFolders } from './workflows';
 import { watchBridge } from './activity';
 import { connectDialog } from './connect';
 import { initUpdates } from './update';
-import { initTasks, offerOcr } from './tasks';
+import { initTasks, offerOcr, type Scanned } from './tasks';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -235,7 +235,7 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
   }
   const data = (r.data ?? {}) as Record<string, any>;
   // a scan: offer to read its text (not for restricted or signed documents, which OCR would change)
-  if (data.scanned && o.offers !== false && !data.restricted && !sigs) offerOcr();
+  if (data.scanned && o.offers !== false && !data.restricted && !sigs) offerOcr(data.scanned as Scanned);
   return data;
 }
 initTasks({

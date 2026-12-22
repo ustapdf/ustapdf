@@ -260,7 +260,16 @@
     "pvLayoutNone": "Nothing else on the page moves.",
     "pvLayoutMoves": "The rest of {n} line(s) moves to follow the new text; other lines stay where they are.",
     "pvOverflow": "In {n} place(s) the new text does not fit its line and would run past the column. Use a shorter text.",
-    "pvApply": "Apply makes the change; Ctrl+Z takes it back."
+    "pvApply": "Apply makes the change; Ctrl+Z takes it back.",
+    "scannedSomeTitle": "Some pages are scanned",
+    "scannedSome": "{n} of the {total} pages are only a picture (page {pages}). Only these pages are read; pages that have text are left alone.",
+    "scannedSomeSampled": "{n} of the {checked} pages looked at are only a picture (the document has {total} pages). Pages that have text are left alone.",
+    "scannedOne": "Page {pages} is only a picture: it cannot be searched. To read its text use Convert → OCR.",
+    "pctKept": "{p}% kept",
+    "convMeasured": "Measured: {kept} of the source's {words} words were found in the result.",
+    "convTables": "{written} of {found} table(s) written.",
+    "convNotMeasured": "Looks and editing were not measured; they follow from the kind of conversion.",
+    "lost_noText": "The PDF has no text to carry over (it may be a scan; run text recognition first)"
   },
   "categories": {
     "document": "Document",

@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, PDFString, PDFHexString, decodePDFRawStream } from '@cantoo/pdf-lib';
 import { pageFrame, parseColor, parsePages, PdfToolError, uniqueSorted } from '../util.js';
 import { encodePng } from './binary.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 
 const N = (s: string) => PDFName.of(s);
 const nameOf = (v: unknown) => (v instanceof PDFName ? v.decodeText() : undefined);
@@ -131,7 +131,7 @@ function imageToFile(doc: PDFDocument, stream: PDFRawStream): { ext: ExtractedIm
 }
 
 export async function extractEmbeddedImages(bytes: Uint8Array, o: { pages?: string; minSize?: number; limit?: number } = {}): Promise<{ images: ExtractedImage[]; skipped: SkippedImage[] }> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const seen = new Set<string>();
   const images: ExtractedImage[] = [];
   const skipped: SkippedImage[] = [];

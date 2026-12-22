@@ -3,7 +3,7 @@
  * before sanitize removes it. Read only.
  */
 import { PDFArray, PDFDict, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, decodePDFRawStream } from '@cantoo/pdf-lib';
-import { load } from './common.js';
+import { load, loadToRead } from './common.js';
 
 export interface FoundScript {
   /** where it is attached, e.g. "document", "page 2", "field 'Toplam'" */
@@ -39,7 +39,7 @@ function text(o: unknown): string {
 }
 
 export async function findScripts(bytes: Uint8Array): Promise<FoundScript[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const ctx = doc.context;
   const look = (o: unknown) => (o instanceof PDFRef ? ctx.lookup(o) : o);
   const out: FoundScript[] = [];

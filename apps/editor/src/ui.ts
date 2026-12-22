@@ -1,4 +1,5 @@
-import { callTool, ToolResult } from '@ustapdf/core';
+import { callTool, restrictionsOf, ToolResult } from '@ustapdf/core';
+import { activeDoc } from './app';
 import { logged } from './activity';
 import { recorded } from './recorder';
 import { ctx } from './host';
@@ -40,13 +41,28 @@ export function busy(on: boolean) {
 export async function run(name: string, args: Record<string, unknown>, o: { quiet?: boolean } = {}): Promise<ToolResult> {
   busy(true);
   try {
-    const r = await recorded(name, args, () => logged('user', name, args, () => callTool(name, args, ctx)));
+    const call = () => recorded(name, args, () => logged('user', name, args, () => callTool(name, args, ctx)));
+    let r = await call();
+    // a restricted document: ask for the owner password, then do what was asked
+    if (r.isError && (r.data as any)?.error?.code === 'restricted' && await unlock()) r = await call();
     if (r.isError) toast(r.text, true);
     else if (!o.quiet) toast(r.text.split('\n')[0].replace(/^✓\s*/, '✓ '));
     if (r.signaturesInvalidated) await signatureBroken();
     return r;
   } finally {
     busy(false);
+  }
+}
+
+/** Ask for the owner password of the active restricted document until it opens or the user gives up. */
+export async function unlock(): Promise<boolean> {
+  const d = activeDoc();
+  if (!d || !restrictionsOf(d.bytes)) return false;
+  for (let title = t.ownerPassword; ;) {
+    const password = await ask(`🔒 ${d.name}: ${title}`, '', '', false, true);
+    if (password === null) return false;
+    if (password && !(await callTool('decrypt_pdf', { doc: d.id, password }, ctx)).isError) return true;
+    title = t.wrongPassword;
   }
 }
 
@@ -74,10 +90,10 @@ export function modal(title: string, body: HTMLElement, actions: { label: string
   });
 }
 
-export async function ask(title: string, placeholder = '', initial = '', multiline = false): Promise<string | null> {
+export async function ask(title: string, placeholder = '', initial = '', multiline = false, secret = false): Promise<string | null> {
   const input = multiline
     ? h('textarea', { placeholder, rows: 4, style: { width: '420px' } }, initial) as HTMLTextAreaElement
-    : h('input', { placeholder, value: initial, style: { width: '420px' } }) as HTMLInputElement;
+    : h('input', { type: secret ? 'password' : 'text', placeholder, value: initial, style: { width: '420px' } }) as HTMLInputElement;
   let value: string | null = null;
   if (!multiline) input.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') { value = input.value; (document.querySelector('.modal-bg') as HTMLElement)?.click(); } });
   await modal(title, input, [{ label: t.close }, { label: t.done, primary: true, onClick: () => { value = input.value; } }]);

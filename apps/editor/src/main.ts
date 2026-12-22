@@ -1,10 +1,10 @@
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, restrictionsOf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
+import { ask, fileBytes, h, icon, modal, pickFiles, run, toast, unlock } from './ui';
 import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
@@ -114,6 +114,7 @@ function renderTabs() {
     onclick: () => { if (d.id !== ws.activeId) ws.activate(d.id, 'ui'); },
   },
   d.dirty ? h('span', { class: 'dirty', title: t.unsaved }, '●') : null,
+  restrictionsOf(d.bytes) ? h('button', { class: 'lock', title: t.unlockTip, onclick: (e: Event) => { e.stopPropagation(); if (d.id !== ws.activeId) ws.activate(d.id, 'ui'); void unlock(); } }, '🔒') : null,
   d.name,
   h('button', { class: 'x', title: t.close, onclick: (e: Event) => { e.stopPropagation(); closeDoc(d.id); } }, '✕'))));
   const d = activeDoc();
@@ -174,8 +175,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   }
   files.add(name, bytes);
   let r = await callTool('open_pdf', { base64: toBase64(bytes), name }, ctx);
-  while (r.isError && /password/i.test(r.text)) {
-    const pw = await ask(`${name}: ${t.password}`);
+  for (let title = t.password; r.isError && /password/i.test(r.text); title = t.wrongPassword) {
+    const pw = await ask(`${name}: ${title}`, '', '', false, true);
     if (pw === null) return;
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
@@ -185,6 +186,7 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
   if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  if ((r.data as { restricted?: unknown } | undefined)?.restricted) toast(`🔒 ${t.restrictedOpen}`, false, 7000);
   // text that copies as garbage (fonts without a character map): offer the OCR fix, it takes a while
   if ((r.data as { brokenText?: boolean } | undefined)?.brokenText) {
     void modal(t.brokenTextTitle, h('p', {}, t.brokenText), [

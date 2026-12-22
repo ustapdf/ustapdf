@@ -3,7 +3,7 @@ import {
   pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
 } from '@cantoo/pdf-lib';
 import { colorToArray, pageFrame, parseColor, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
@@ -148,7 +148,7 @@ function annotsOf(page: PDFPage): PDFArray | undefined {
 }
 
 export async function listAnnotations(bytes: Uint8Array, pages?: string): Promise<AnnotationInfo[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const out: AnnotationInfo[] = [];
   for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
     const page = doc.getPage(i);

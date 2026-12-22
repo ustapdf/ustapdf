@@ -4,7 +4,7 @@
  * Works without the AI; an agent can still pick another name with rename_document.
  */
 import type { Engine, TextItem } from '../engine.js';
-import { load } from './common.js';
+import { load, loadToRead } from './common.js';
 
 /** Document types, strongest phrases first; Turkish and English. */
 const TYPES: { name: [string, string]; re: RegExp }[] = [
@@ -87,7 +87,7 @@ function heading(items: TextItem[], pageHeight: number): string | undefined {
 export interface NameSuggestion { name: string; type?: string; date?: string; title?: string; source: string }
 
 export async function suggestFileName(engine: Engine | undefined, bytes: Uint8Array, o: { lang?: 'tr' | 'en'; ascii?: boolean } = {}): Promise<NameSuggestion[]> {
-  const doc = await load(bytes).catch(() => undefined);
+  const doc = await loadToRead(bytes).catch(() => undefined);
   let metaTitle = '';
   let created: Date | undefined;
   try { metaTitle = doc?.getTitle() ?? ''; created = doc?.getCreationDate(); } catch { /* unreadable metadata */ }

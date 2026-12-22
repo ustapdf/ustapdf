@@ -316,23 +316,84 @@ export function toCsv(rows: string[][], sep = ','): string {
   return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n';
 }
 
-/** "1.234,56" / "1,234.56" / "%12" → number, else undefined */
-export function parseNumber(s: string): number | undefined {
-  const t = s.trim().replace(/\s/g, '').replace(/^[₺$€£]|[₺$€£]$|TL$/i, '');
-  if (!t || !/^[-+]?[\d.,]+%?$/.test(t)) return undefined;
-  const pct = t.endsWith('%');
-  let v = pct ? t.slice(0, -1) : t;
-  if (/^[-+]?\d{1,3}(\.\d{3})+(,\d+)?$/.test(v) || /^[-+]?\d+,\d+$/.test(v)) v = v.replace(/\./g, '').replace(',', '.');
-  else if (/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(v)) v = v.replace(/,/g, '');
-  else if (!/^[-+]?\d+(\.\d+)?$/.test(v)) return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) ? (pct ? n / 100 : n) : undefined;
+/** Which sign is the decimal sign: comma ("1.234,56") or point ("1,234.56"). */
+export type NumberStyle = 'comma' | 'point';
+
+/** A cell read as a number: its value and the Excel format that shows it the way it was written. */
+export interface NumberCell { value: number; format: string }
+
+/**
+ * Read a cell as a number, without changing what it says.
+ *  - not a number: text, and what a number cell could not show again: a leading zero ("007", a phone
+ *    or account number), a plus sign, more than 15 digits (a number cell keeps only 15);
+ *  - 'ambiguous': "1,234" or "1.234", which is one thousand or one and a bit depending on the decimal
+ *    sign in use. `style` (taken from the other numbers around it) settles it.
+ */
+export function readNumber(s: string, style?: NumberStyle): NumberCell | 'ambiguous' | undefined {
+  const m = /^(%)?\s*(₺|\$|€|£)?\s*([-+]?[\d.,]+)\s*(₺|\$|€|£|TL|USD|EUR)?\s*(%)?$/i.exec(s.trim().replace(/\u00a0/g, ' '));
+  if (!m) return undefined;
+  const [, p1, c1, body, c2, p2] = m;
+  if ((c1 && c2) || (p1 && p2) || ((p1 || p2) && (c1 || c2))) return undefined;
+  const neg = body.startsWith('-');
+  const v = body.replace(/^[-+]/, '');
+  if (body.startsWith('+') || /^0\d/.test(v) || v.replace(/\D/g, '').length > 15) return undefined;
+  let int: string, dec = '', grouped = false;
+  const shape = (decimal: ',' | '.') => {
+    const group = decimal === ',' ? '\\.' : ',';
+    const mm = new RegExp(`^(\\d{1,3}(?:${group}\\d{3})+|\\d+)(?:\\${decimal}(\\d+))?$`).exec(v);
+    return mm ? { int: mm[1].replace(/[.,]/g, ''), dec: mm[2] ?? '', grouped: /[.,]/.test(mm[1]) } : undefined;
+  };
+  const comma = shape(','), point = shape('.');
+  if (/^\d+$/.test(v)) { int = v; }
+  else if (comma && point) {
+    // "1,234" / "1.234": both readings are well formed
+    const r = style === 'comma' ? comma : style === 'point' ? point : undefined;
+    if (!r) return 'ambiguous';
+    ({ int, dec, grouped } = r);
+  } else if (comma || point) ({ int, dec, grouped } = (comma ?? point)!);
+  else return undefined;
+  let value = Number(`${int}${dec ? `.${dec}` : ''}`);
+  if (!Number.isFinite(value)) return undefined;
+  if (neg) value = -value;
+  const pct = !!(p1 || p2);
+  let format = `${grouped ? '#,##0' : '0'}${dec ? `.${'0'.repeat(dec.length)}` : ''}`;
+  if (pct) { value = Number((value / 100).toPrecision(15)); format += '%'; }
+  else if (c1) format = `"${c1}"${format}`;
+  else if (c2) format = `${format} "${c2}"`;
+  else if (!grouped && !dec) format = '';
+  return { value, format };
+}
+
+/** The decimal sign a set of cells uses, from those that can only be read one way. */
+export function numberStyle(cells: string[]): NumberStyle | undefined {
+  let comma = 0, point = 0;
+  for (const c of cells) {
+    if (readNumber(c) === 'ambiguous' || !/[.,]/.test(c)) continue;
+    const a = readNumber(c, 'comma'), b = readNumber(c, 'point');
+    if (!a || !b || a === 'ambiguous' || b === 'ambiguous' || a.value !== b.value) continue;
+    // read the same either way, so it could only be read one way: which one?
+    if (/,\d+\D*$/.test(c.trim()) && !/,\d{3}\D*$/.test(c.trim()) || /\.\d{3},/.test(c) || /^\D*\d{1,3}(\.\d{3}){2,}\D*$/.test(c.trim())) comma++;
+    else point++;
+  }
+  return comma > point ? 'comma' : point > comma ? 'point' : undefined;
+}
+
+/** "1.234,56" / "1,234.56" / "%12" → number, else undefined (also for what cannot be told: "1,234") */
+export function parseNumber(s: string, style?: NumberStyle): number | undefined {
+  const r = readNumber(s, style);
+  return r && r !== 'ambiguous' ? r.value : undefined;
 }
 
 const colName = (i: number): string => (i < 26 ? String.fromCharCode(65 + i) : colName(Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26)));
 
 /** Minimal valid .xlsx: one sheet per table, numbers stored as numbers, first row bold. */
-export function toXlsx(sheets: { name: string; rows: string[][] }[]): Uint8Array {
+export function toXlsx(sheets: { name: string; rows: string[][] }[], report?: { asText?: string[] }): Uint8Array {
+  // the decimal sign: what the column shows, else the sheet, else the whole file
+  const body = (rows: string[][]) => rows.slice(1).flat().filter(Boolean);
+  const all = numberStyle(sheets.flatMap((s) => body(s.rows)));
+  const formats: string[] = [];
+  const styleOf = (format: string) => { if (!format) return ''; let k = formats.indexOf(format); if (k < 0) k = formats.push(format) - 1; return ` s="${k + 2}"`; };
+  const unsure: string[] = [];
   if (!sheets.length) sheets = [{ name: 'Sheet1', rows: [] }];
   const used = new Set<string>();
   const names = sheets.map((s, i) => {
@@ -349,16 +410,24 @@ export function toXlsx(sheets: { name: string; rows: string[][] }[]): Uint8Array
     'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>`,
   };
   sheets.forEach((s, i) => {
+    const sheetStyle = numberStyle(body(s.rows)) ?? all;
+    const styles = (s.rows[0] ?? []).map((_, c) => numberStyle(s.rows.slice(1).map((r) => r[c] ?? '')) ?? sheetStyle);
     const widths = (s.rows[0] ?? []).map((_, c) => Math.min(60, Math.max(8, ...s.rows.map((r) => (r[c] ?? '').length + 2))));
     const rowsXml = s.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => {
       if (v === '' || v == null) return '';
       const ref = `${colName(ci)}${ri + 1}`;
       const st = ri === 0 ? ' s="1"' : '';
-      const num = ri === 0 ? undefined : parseNumber(v);
-      return num !== undefined ? `<c r="${ref}"${st}><v>${num}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+      const num = ri === 0 ? undefined : readNumber(v, styles[ci]);
+      if (num === 'ambiguous') unsure.push(v);
+      return num && num !== 'ambiguous' ? `<c r="${ref}"${styleOf(num.format)}><v>${num.value}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
     }).join('')}</row>`).join('');
     files[`xl/worksheets/sheet${i + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${widths.length ? `<cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rowsXml}</sheetData></worksheet>`;
   });
+  // number formats: a number looks the way it was written (decimals, thousands, %, currency)
+  if (formats.length) files['xl/styles.xml'] = files['xl/styles.xml']
+    .replace('<fonts count="2">', `<numFmts count="${formats.length}">${formats.map((f, k) => `<numFmt numFmtId="${164 + k}" formatCode="${esc(f)}"/>`).join('')}</numFmts><fonts count="2">`)
+    .replace(/<cellXfs count="2">(.*?)<\/cellXfs>/, (_, x) => `<cellXfs count="${2 + formats.length}">${x}${formats.map((_f, k) => `<xf numFmtId="${164 + k}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}</cellXfs>`);
+  if (report) report.asText = unsure;
   return zip(files);
 }
 

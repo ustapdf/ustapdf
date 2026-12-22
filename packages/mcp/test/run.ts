@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, pades, toolMap, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, pades, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
@@ -934,6 +934,134 @@ async function main() {
     const two = await call('replace_text', { find: 'Jane Doe', replace: 'Ann Roe' });
     const twoText = (await call('get_text', {})).text;
     check(!two.isError && /Dear customer please contact/.test(twoText) && !/Jane/.test(twoText) && !/\bDoe\b/.test(twoText) && /about the invoice today/.test(twoText), `a match over two lines removes its own words only: ${twoText.replace(/\s+/g, ' ').slice(0, 120)}`);
+    await call('close_document', {});
+  }
+
+  // what is drawn is measured against the page, not against a fixed darkness
+  {
+    // pale grey boxes are boxes
+    await call('create_pdf', { pages: 1, name: 'soluk-form.pdf' });
+    await call('add_text', { text: 'Ad', x: 60, y: 110, size: 11 });
+    await call('add_text', { text: 'Soyad', x: 60, y: 160, size: 11 });
+    await call('add_shapes', { pages: '1', shapes: [100, 150, 200].map((y) => ({ type: 'rectangle', x: 120, y: y - 12, width: 220, height: 24, stroke: '#bfbfbf', strokeWidth: 0.8 })) });
+    const pale = await call('detect_form_fields', { dryRun: true, ocr: false });
+    check(((pale.data as any)?.fields?.length ?? 0) >= 3, `boxes with pale grey borders are found: ${pale.text.split('\n')[0]}`);
+    // a failed recognition is an error, not "no labels"
+    await call('close_document', {});
+    await call('create_pdf', { pages: 1, name: 'yazisiz-form.pdf' });
+    await call('add_shapes', { pages: '1', shapes: [100, 150].map((y) => ({ type: 'rectangle', x: 120, y: y - 12, width: 220, height: 24, stroke: 'black', strokeWidth: 0.8 })) });
+    const realOcr = ctx.engine!.ocr;
+    ctx.engine!.ocr = async () => { throw new Error('language data not available'); };
+    const failed = await call('detect_form_fields', { dryRun: true, ocr: true }, true);
+    ctx.engine!.ocr = realOcr;
+    check(!!failed.isError && /text recognition failed/.test(failed.text) && /ocr=false/.test(failed.text), 'a failed text recognition is reported, not hidden');
+    await call('close_document', {});
+    // a page with only a small signature is not blank; an empty page is
+    await call('create_pdf', { pages: 3, name: 'imzali.pdf' });
+    await call('add_shapes', { pages: '2', shapes: [{ type: 'line', x1: 380, y1: 700, x2: 440, y2: 690, stroke: '#1a237e', strokeWidth: 1 }] });
+    const bl = await call('remove_blank_pages', { dryRun: true });
+    check(/\b1\b/.test(bl.text) && /\b3\b/.test(bl.text) && !((bl.data as any)?.blank ?? []).some((b: any) => b.page === 2), `a page with only a small signature stroke is not blank: ${bl.text.split('\n')[0]}`);
+    await call('close_document', {});
+  }
+
+  // PDF → PowerPoint: a text is either a text box or still in the picture, never in neither
+  {
+    await call('create_pdf', { pages: 1, name: 'soluk.pdf' });
+    await call('add_text', { text: 'Koyu yazi', x: 60, y: 80, size: 20, color: '#000000' });
+    await call('add_text', { text: 'Soluk filigran', x: 60, y: 140, size: 20, color: '#f0f0f0' });
+    await call('add_text', { text: 'Yari saydam', x: 60, y: 200, size: 20, color: '#0000ff', opacity: 0.3 });
+    await call('add_text', { text: 'Egik yazi', x: 300, y: 400, size: 20, color: '#cc0000', rotate: 90 });
+    const fx = await call('export_document', { format: 'pptx', path: 'soluk.pptx' });
+    const sl = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'soluk.pptx')))).get('ppt/slides/slide1.xml'));
+    const shape = (t: string) => sl.split('<p:sp>').find((x) => x.includes(`<a:t>${t}</a:t>`)) ?? '';
+    check(/4 editable text box/.test(fx.text) && /srgbClr val="F0F0F0"/.test(shape('Soluk filigran')), `very pale text is a text box with its own colour: ${fx.text.split('\n')[0]}`);
+    check(/<a:alpha val="30000"\/>/.test(shape('Yari saydam')) && /srgbClr val="0000FF"/.test(shape('Yari saydam')), 'half-transparent text keeps its colour and its transparency');
+    check(/<a:xfrm rot="16200000">/.test(shape('Egik yazi')) && !/rot=/.test(shape('Koyu yazi')), 'rotated text is a rotated text box');
+    // the box of a line stands on its baseline (y = 80 + ascent): bottom = baseline + descent of the font it is mapped to
+    const off = /<a:off x="\d+" y="(\d+)"\/><a:ext cx="\d+" cy="(\d+)"/.exec(shape('Koyu yazi'));
+    const baseY = (await call('get_text_layout', { page: 1 })).text.match(/y=([\d.]+) w=[\d.]+ h=([\d.]+) size=20\] Koyu/);
+    const bottom = off ? (Number(off[1]) + Number(off[2])) / 12700 : 0;
+    check(!!off && !!baseY && bottom > Number(baseY[1]) + 14 && bottom < Number(baseY[1]) + 24, `the text box stands on the baseline of the text (bottom ${bottom.toFixed(1)})`);
+    await call('close_document', {});
+  }
+
+  // Excel: a cell is a number only when a number cell says the same thing
+  {
+    const rep: { asText?: string[] } = {};
+    const sheet = (rows: string[][], r = rep) => new TextDecoder().decode(binary.unzip(structure.toXlsx([{ name: 'T', rows }], r)).get('xl/worksheets/sheet1.xml'));
+    const ids = sheet([['Ad', 'Telefon', 'Sicil', 'IBAN no', 'Tutar'], ['Ali', '05321234567', '007', '12345678901234567890', '1.250,50'], ['Veli', '+905321234567', '012', '98765432109876543210', '300']]);
+    check(['05321234567', '007', '12345678901234567890', '+905321234567', '012'].every((v) => ids.includes(`<t xml:space="preserve">${v}</t>`)), 'numbers with a leading zero, a plus sign or more than 15 digits stay as written');
+    check(/<v>1250.5<\/v>/.test(ids) && /<v>300<\/v>/.test(ids), 'amounts are numbers');
+    const tr = sheet([['Kalem', 'Tutar'], ['a', '1,234'], ['b', '12,50'], ['c', '1.250']]);
+    check(/<v>1.234<\/v>/.test(tr) && /<v>12.5<\/v>/.test(tr) && /<v>1250<\/v>/.test(tr) && !rep.asText?.length, 'a column that shows its decimal sign settles "1,234" and "1.250"');
+    const un = sheet([['Kalem', 'Tutar'], ['a', '1,234'], ['b', '2,500']]);
+    check(un.includes('<t xml:space="preserve">1,234</t>') && rep.asText?.length === 2, '"1,234" with nothing to tell the decimal sign stays text, and is reported');
+    const fm = new TextDecoder().decode(binary.unzip(structure.toXlsx([{ name: 'T', rows: [['a', 'b'], ['%12', '₺1.250,00']] }])).get('xl/styles.xml'));
+    check(fm.includes('formatCode="0%"') && fm.includes('#,##0.00') && fm.includes('₺'), 'percent and currency cells keep their look through a number format');
+  }
+
+  // replaced text keeps the colour the old text was painted with (not one guessed from the picture)
+  {
+    await call('create_pdf', { pages: 1, name: 'rozet.pdf' });
+    await call('add_shapes', { pages: '1', shapes: [{ type: 'rectangle', x: 56, y: 96, width: 64, height: 22, fill: '#1E3A8A' }] });
+    await call('add_text', { text: 'YENI', x: 62, y: 100, size: 12, color: '#FFFFFF' });
+    await call('add_text', { text: 'ince gri yazi', x: 62, y: 300, size: 7, color: '#9E9E9E' });
+    const w1 = await call('replace_text', { find: 'YENI', replace: 'ESKI' });
+    check(/"ESKI" \S+ 12pt #ffffff/i.test(w1.text), `white text on a small blue badge stays white: ${w1.text.split('\n')[1]}`);
+    const w2 = await call('replace_text', { find: 'gri', replace: 'kul' });
+    check(/7pt #9e9e9e/i.test(w2.text), `thin grey text keeps its exact colour: ${w2.text.split('\n')[1]}`);
+    await call('close_document', {});
+  }
+
+  // flatten burns in annotations that carry no drawing of their own; it never deletes one undrawn
+  {
+    await call('create_pdf', { pages: 1, name: 'duzlestir.pdf' });
+    await call('add_text_box_annotation', { page: 1, x: 60, y: 100, width: 220, height: 40, text: 'Şerh: ödeme yapıldı', size: 12, color: '#B71C1C', border: '#000000' });
+    await call('add_note', { page: 1, x: 400, y: 100, text: 'kontrol edildi' });
+    const fl = await call('flatten', {});
+    const after = (await call('get_text', {})).text;
+    const inkAt = async (r: { x: number; y: number; width: number; height: number }) => { const p = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72, region: r, annotations: false }); let n = 0; for (let i = 0; i < p.data.length; i += 4) if (p.data[i] + p.data[i + 1] + p.data[i + 2] < 700) n++; return n; };
+    check(/2 annotation\(s\) burned/.test(fl.text) && /Şerh: ödeme yapıldı/.test(after), `a text box without an appearance is drawn into the page: ${fl.text.split('\n').slice(-1)[0]}`);
+    check((await inkAt({ x: 400, y: 100, width: 20, height: 20 })) > 100, 'the mark of a sticky note stays on the page');
+    check(/No annotations|0 annotation/i.test((await call('list_annotations', {})).text), 'nothing is left to edit after flatten');
+    // a kind that cannot be drawn here is left in place and reported
+    const { PDFDocument: PD, PDFName: PN } = await import('@cantoo/pdf-lib');
+    const cd = await PD.create(); const cp = cd.addPage([300, 300]);
+    cp.node.addAnnot(cd.context.register(cd.context.obj({ Type: 'Annot', Subtype: 'Caret', Rect: [50, 50, 70, 70], F: 4 })));
+    void PN;
+    await fs.writeFile(path.join(out, 'caret.pdf'), await cd.save());
+    await call('close_document', {});
+    await call('open_pdf', { path: 'caret.pdf' });
+    const fc = await call('flatten', {});
+    check(/1 annotation\(s\) carry no drawing/.test(fc.text) && /Caret/.test((await call('list_annotations', {})).text), 'an annotation that cannot be drawn is kept and reported, not deleted');
+    await call('close_document', {});
+  }
+
+  // pages are put on a sheet the way they are shown: only the crop box, turned by their rotation
+  {
+    await call('create_pdf', { pages: 2, name: 'nup.pdf' });
+    await call('add_text', { pages: '1', text: 'UST SOL', x: 30, y: 30, size: 30 });
+    await call('add_text', { pages: '1', text: 'KENAR DISI', x: 30, y: 780, size: 30 });
+    await call('add_text', { pages: '2', text: 'IKINCI', x: 30, y: 30, size: 30 });
+    await call('rotate_pages', { pages: '2', angle: 90 });
+    await call('crop_pages', { pages: '1', top: 0, left: 0, right: 0, bottom: 200 });
+    await call('save_pdf', { path: 'nup.pdf' });
+    const run = (t: string) => /\[x=([\d.]+) y=([\d.]+) w=([\d.]+) h=([\d.]+)[^\]]*\] /.exec(t)?.slice(1).map(Number) ?? [];
+    await call('n_up', { perSheet: 2 });
+    const nl = (await call('get_text_layout', { page: 1 })).text;
+    const ik = run(nl.slice(nl.indexOf('\n', nl.indexOf('UST SOL'))));
+    check(!/KENAR DISI/.test(nl) && /UST SOL/.test(nl), 'n_up: what the crop box cuts off is not brought back');
+    check(ik.length === 4 && ik[3] > ik[2] && ik[0] > 421, `n_up: a rotated page is drawn the way it is shown (${ik.join(' ')})`);
+    await call('close_document', {});
+    await call('booklet', {});
+    const bl2 = [(await call('get_text_layout', { page: 1 })).text, (await call('get_text_layout', { page: 2 })).text].join('\n');
+    check(!/KENAR DISI/.test(bl2) && /UST SOL/.test(bl2), 'booklet: cropped content stays cut off');
+    await call('close_document', {});
+    await call('close_document', {});
+    await call('create_pdf', { pages: 1, name: 'zemin.pdf' });
+    await call('overlay_pdf', { source: 'nup.pdf' });
+    const ol = (await call('get_text_layout', { page: 1 })).text;
+    check(/UST SOL/.test(ol) && !/KENAR DISI/.test(ol), 'overlay: only the visible part of the other page is laid over');
     await call('close_document', {});
   }
 

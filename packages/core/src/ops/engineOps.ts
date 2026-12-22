@@ -1,9 +1,10 @@
-import { PDFArray, PDFDict, PDFName, PDFRef, degrees, rgb } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFName, PDFRef, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
 import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { pageGlyphs, type Glyph, type PageGlyphs } from './glyphs.js';
+import { layoutWords, type LaidWord } from './ocrlayout.js';
 
 function needEngine(engine?: Engine): Engine {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
@@ -450,7 +451,7 @@ function wordColours(px: PagePixels, r: Rect): { bg: [number, number, number]; i
  * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
  * mode "editable" covers each recognised word in the image and draws it as real, visible text.
  */
-export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string }[] }> {
+export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number }[] }> {
   const e = needEngine(engine);
   if (!e.ocr) throw new PdfToolError('OCR is not available in this environment', { next: 'use the UstaPDF MCP server or the desktop editor (OCR may be turned off there with USTAPDF_OFFLINE)' });
   const count = await e.pageCount(bytes);
@@ -459,89 +460,74 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
   const editable = o.mode === 'editable';
   const boldFont = editable ? await resolveFont(doc, fonts, { family: 'Noto Sans', bold: true }, 'ğ') : font;
   if (editable && !e.renderPixels) throw new PdfToolError('Editable OCR needs pixel rendering, which this environment does not have');
-  const report: { page: number; words: number; skipped?: string }[] = [];
+  const report: { page: number; words: number; skipped?: string; asImage?: number }[] = [];
   for (const i of uniqueSorted(parsePages(o.pages, count))) {
     if (!o.force) {
       const pt = await e.pageText(bytes, i + 1);
       if (pt.text.replace(/\s/g, '').length > 40) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
     }
     const r = await e.renderPage(bytes, i + 1, { dpi: o.dpi ?? 300, annotations: false, maxPixels: 5000 });
-    const words = await e.ocr(r.data, o.lang ?? 'tur+eng');
+    const read = (await e.ocr(r.data, o.lang ?? 'tur+eng')).filter((w) => w.text.trim() && w.confidence >= 30);
     const page = doc.getPage(i);
     const f = pageFrame(page);
-    const px = editable ? await e.renderPixels!(bytes, i + 1, { dpi: 300, annotations: false, maxPixels: 5000 }) : undefined;
-    let n = 0;
-    const kept = words.filter((w) => w.text.trim() && w.confidence >= 30);
-    if (px) {
-      // editable: only words that are clearly text; signatures, stamps and drawings stay as they are in the image
-      const hs = kept.map((w) => (w.bbox.y1 - w.bbox.y0) / r.scale).sort((a, b) => a - b);
-      const typical = hs.length ? hs[hs.length >> 1] : 0;
-      const sure = kept.filter((w) => {
-        const t = w.text.trim();
-        const letters = [...t].filter((ch) => /[\p{L}\p{N}]/u.test(ch)).length;
-        const h = (w.bbox.y1 - w.bbox.y0) / r.scale;
-        return w.confidence >= 70 && letters >= Math.max(1, [...t].length * 0.6) && h <= typical * 2.2;
-      });
-      const m = 0.5;
-      // measure every word first: colours, stroke weight and the size its width asks for
-      const ms = sure.map((w) => {
-        const t = w.text.trim();
-        const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
-        const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
-        return { t, x, y0, y1, wPts, hPts, c: wordColours(px, { x, y: y0, width: wPts, height: hPts }), size: 0, bold: false };
-      });
-      for (const q of ms) {
-        // bold: strokes thick for the letter height (scans blur thin strokes to ~2 pixels, so small text counts as regular)
-        q.bold = q.c.stroke >= 1 && q.c.stroke / (q.hPts / 0.72) > 0.11;
-        const unit = (q.bold ? boldFont : font).widthOfTextAtSize(q.t, 1) || 1;
-        q.size = Math.max(1, Math.min(q.wPts / unit, q.hPts * 2.2));
-      }
-      // one size per line of text: words on the same baseline band share the median, never wider than they were
-      const sorted = [...ms].sort((a, b) => a.y1 - b.y1 || a.x - b.x);
-      for (let k = 0; k < sorted.length;) {
-        let e2 = k + 1;
-        while (e2 < sorted.length && Math.abs(sorted[e2].y1 - sorted[k].y1) < Math.max(1.5, typical * 0.35)) e2++;
-        const line = sorted.slice(k, e2);
-        const sz = line.map((q) => q.size).sort((a, b) => a - b)[line.length >> 1];
-        for (const q of line) q.size = Math.min(q.size * 1.12, Math.max(sz, q.size * 0.9));
-        k = e2;
-      }
+    // the words are measured again in the page image: lines, baselines and the real extent of each word
+    const px = e.renderPixels ? await e.renderPixels(bytes, i + 1, { dpi: 300, annotations: false, maxPixels: 5000 }) : undefined;
+    const words = layoutWords(read, r.scale, px);
+    const lines = new Map<number, LaidWord[]>();
+    for (const w of words) lines.set(w.line, [...(lines.get(w.line) ?? []), w]);
+    const medianOf = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+    const unitOf = (t: string, fnt = font) => fnt.widthOfTextAtSize(t, 1) || 1;
+    // an invisible word: the size of its line, squeezed to the width it has on the page, on the line's baseline
+    const hidden = (w: LaidWord, size: number) => {
+      const p = f.toUser(w.x0, w.base);
+      const squeeze = Math.min(400, Math.max(25, ((w.x1 - w.x0) / (unitOf(w.text) * size)) * 100));
+      page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze));
+      page.drawText(w.text, { x: p.x, y: p.y, size, font, opacity: 0, rotate: degrees(f.rotation) });
+      page.pushOperators(popGraphicsState());
+    };
+    const lineSize = (line: LaidWord[]) => Math.max(1, medianOf(line.map((w) => (w.x1 - w.x0) / unitOf(w.text))));
+    let n = 0, left = 0;
+    if (editable && px) {
       const draws: { t: string; x: number; base: number; size: number; font: typeof font; ink: [number, number, number] }[] = [];
-      // all covers first, then all text: a later cover must never hide an earlier word
-      for (const q of ms) {
-        const desc = /[gjpqyşçğŞÇ,;]/.test(q.t) ? q.size * 0.21 : 0;
-        const [ux1, uy1, ux2, uy2] = f.rectToUser(q.x - m, q.y0 - m, q.wPts + m * 2, q.hPts + m * 2);
-        page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(q.c.bg[0] / 255, q.c.bg[1] / 255, q.c.bg[2] / 255) });
-        draws.push({ t: q.t, x: q.x, base: q.y1 - desc, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
+      const later: [LaidWord, number][] = [];
+      for (const line of lines.values()) {
+        const size0 = lineSize(line);
+        // the line decides: where most of it was read with confidence it is text, and its words become real text.
+        // A word read badly, or one that is not mostly letters, stays as it is in the image (and searchable).
+        const good = line.filter((w) => w.confidence >= 70).length * 2 > line.length;
+        const isText = (w: LaidWord) => { const ch = [...w.text]; return w.measured && w.confidence >= (good ? 55 : 70) && ch.filter((c) => /[\p{L}\p{N}]/u.test(c)).length >= Math.max(1, ch.length * 0.6); };
+        const ms = line.filter(isText).map((w) => {
+          const c = wordColours(px, { x: w.x0, y: w.top, width: w.x1 - w.x0, height: w.bottom - w.top });
+          return { w, c, bold: false, size: 0 };
+        });
+        for (const w of line) if (!ms.some((q) => q.w === w)) { later.push([w, size0]); left++; }
+        // weight: strokes thick for the letter height (scans blur thin strokes to ~2 pixels, so small text counts as regular);
+        // one weight per line, since a word measured differently from its neighbours is a measuring error
+        for (const q of ms) q.bold = q.c.stroke >= 1 && q.c.stroke / ((q.w.bottom - q.w.top) / 0.72) > 0.11;
+        const bold = ms.filter((q) => q.bold).length * 2 > ms.length;
+        for (const q of ms) { if (ms.length > 2) q.bold = bold; q.size = (q.w.x1 - q.w.x0) / unitOf(q.w.text, q.bold ? boldFont : font); }
+        const sz = ms.length ? medianOf(ms.map((q) => q.size)) : 0;
+        for (const q of ms) {
+          // one size per line; a word may differ a little from it, never be wider than it was
+          q.size = Math.max(1, Math.min(q.size * 1.12, Math.max(sz, q.size * 0.9)));
+          // cover exactly the ink of the word (and the faint edge of its strokes)
+          const e1 = 1 / px.scale;
+          const [ux1, uy1, ux2, uy2] = f.rectToUser(q.w.x0 - e1, q.w.top - e1, q.w.x1 - q.w.x0 + e1 * 2, q.w.bottom - q.w.top + e1 * 2);
+          page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(q.c.bg[0] / 255, q.c.bg[1] / 255, q.c.bg[2] / 255) });
+          draws.push({ t: q.w.text, x: q.w.x0, base: q.w.base, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
+        }
       }
+      // all covers first, then all text: a later cover must never hide an earlier word
       for (const d of draws) {
         const p = f.toUser(d.x, d.base);
         page.drawText(d.t, { x: p.x, y: p.y, size: d.size, font: d.font, color: rgb(d.ink[0] / 255, d.ink[1] / 255, d.ink[2] / 255), rotate: degrees(f.rotation) });
         n++;
       }
-      // the rest stays as image, but still searchable through an invisible layer
-      for (const w of kept) {
-        if (sure.includes(w)) continue;
-        const t = w.text.trim();
-        const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
-        const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
-        const unit = font.widthOfTextAtSize(t, 1) || 1;
-        const base = f.toUser(x, y1 - hPts * 0.15);
-        page.drawText(t, { x: base.x, y: base.y, size: Math.max(1, Math.min(wPts / unit, hPts * 1.3)), font, opacity: 0, rotate: degrees(f.rotation) });
-      }
-      report.push({ page: i + 1, words: n });
+      for (const [w, size] of later) hidden(w, size);
+      report.push({ page: i + 1, words: n, ...(left ? { asImage: left } : {}) });
       continue;
     }
-    for (const w of kept) {
-      const t = w.text.trim();
-      const x = w.bbox.x0 / r.scale, y0 = w.bbox.y0 / r.scale, y1 = w.bbox.y1 / r.scale;
-      const wPts = (w.bbox.x1 - w.bbox.x0) / r.scale, hPts = y1 - y0;
-      const unit = font.widthOfTextAtSize(t, 1) || 1;
-      const size = Math.max(1, Math.min(wPts / unit, hPts * 1.3));
-      const base = f.toUser(x, y1 - hPts * 0.15);
-      page.drawText(t, { x: base.x, y: base.y, size, font, opacity: 0, rotate: degrees(f.rotation) });
-      n++;
-    }
+    for (const line of lines.values()) { const size = lineSize(line); for (const w of line) { hidden(w, size); n++; } }
     report.push({ page: i + 1, words: n });
   }
   return { bytes: await save(doc), pages: report };

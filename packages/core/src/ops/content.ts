@@ -79,7 +79,7 @@ export interface TextStyle extends FontSpec {
 }
 
 /** Draw (possibly multi-line, rotated) text whose top-left corner is at visual (x, y). */
-async function drawTextBlock(doc: PDFDocument, fonts: FontProvider, page: PDFPage, text: string, x: number, y: number, s: TextStyle & {
+export async function drawTextBlock(doc: PDFDocument, fonts: FontProvider, page: PDFPage, text: string, x: number, y: number, s: TextStyle & {
   maxWidth?: number; rotate?: number; background?: string; padding?: number; underline?: boolean; strike?: boolean;
 }) {
   const f = pageFrame(page);

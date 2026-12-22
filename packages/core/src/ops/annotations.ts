@@ -1,7 +1,9 @@
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPage, PDFRef, PDFStream, PDFString,
-  pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
+  pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject, rgb,
 } from '@cantoo/pdf-lib';
+import type { FontProvider } from '../fonts.js';
+import { drawTextBlock } from './content.js';
 import { colorToArray, pageFrame, parseColor, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
 import { load, save, loadToRead } from './common.js';
 
@@ -204,14 +206,66 @@ export async function removeAnnotations(bytes: Uint8Array, o: { pages?: string; 
 }
 
 /**
- * Burn annotation appearances into the page content so they can no longer be edited or removed.
+ * Draw an annotation that carries no appearance of its own, from what it says about itself (the
+ * way a viewer shows it). False when this kind cannot be drawn here: it is then left as it is.
+ */
+async function drawPlain(doc: PDFDocument, fonts: FontProvider | undefined, page: PDFPage, d: PDFDict, type: string): Promise<boolean> {
+  const nums = (key: string) => d.lookupMaybe(PDFName.of(key), PDFArray)?.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : NaN));
+  const col = (key: string) => { const c = nums(key); return c?.length === 3 ? rgb(c[0], c[1], c[2]) : c?.length === 1 ? rgb(c[0], c[0], c[0]) : undefined; };
+  const rect = nums('Rect');
+  if (!rect || rect.length !== 4 || rect.some((v) => !Number.isFinite(v))) return false;
+  const x = Math.min(rect[0], rect[2]), y = Math.min(rect[1], rect[3]), w = Math.abs(rect[2] - rect[0]), h = Math.abs(rect[3] - rect[1]);
+  const bs = d.lookupMaybe(PDFName.of('BS'), PDFDict)?.lookupMaybe(PDFName.of('W'), PDFNumber)?.asNumber();
+  const opacity = d.lookupMaybe(PDFName.of('CA'), PDFNumber)?.asNumber() ?? 1;
+  const stroke = col('C'), fill = col('IC');
+  const lw = bs ?? 1;
+  if (type === 'FreeText') {
+    if (!fonts) return false;
+    if (fill) page.drawRectangle({ x, y, width: w, height: h, color: fill, opacity });
+    if (stroke && lw > 0) page.drawRectangle({ x, y, width: w, height: h, borderColor: stroke, borderWidth: lw, borderOpacity: opacity });
+    const da = decode(d.get(PDFName.of('DA'))) ?? '';
+    const size = Number(/([\d.]+)\s+Tf/.exec(da)?.[1]) || 12;
+    const c = /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg/.exec(da)?.slice(1).map(Number) ?? (/([\d.]+)\s+g\b/.exec(da) ? Array(3).fill(Number(/([\d.]+)\s+g\b/.exec(da)![1])) : [0, 0, 0]);
+    const hex = `#${c.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`;
+    const f = pageFrame(page);
+    const a = f.toVisual(rect[0], rect[1]), b = f.toVisual(rect[2], rect[3]);
+    const vx = Math.min(a.x, b.x), vy = Math.min(a.y, b.y), vw = Math.abs(b.x - a.x);
+    const contents = decode(d.get(PDFName.of('Contents'))) ?? '';
+    if (contents.trim()) await drawTextBlock(doc, fonts, page, contents, vx + 2, vy + 2, { size, color: hex, opacity, maxWidth: Math.max(size, vw - 4) });
+    return true;
+  }
+  if (type === 'Text') {
+    // a sticky note: its mark stays on the page (the comment itself was never part of the page)
+    const s = Math.min(w, h) || 18;
+    page.drawRectangle({ x, y: y + h - s, width: s, height: s, color: stroke ?? rgb(1, 0.84, 0.31), borderColor: rgb(0.2, 0.2, 0.2), borderWidth: 0.6, opacity, borderOpacity: opacity });
+    for (const t of [0.3, 0.5, 0.7]) page.drawLine({ start: { x: x + s * 0.2, y: y + h - s * t }, end: { x: x + s * 0.8, y: y + h - s * t }, thickness: 0.6, color: rgb(0.2, 0.2, 0.2), opacity });
+    return true;
+  }
+  if (type === 'Square') { page.drawRectangle({ x: x + lw / 2, y: y + lw / 2, width: w - lw, height: h - lw, color: fill, borderColor: stroke ?? (fill ? undefined : rgb(0, 0, 0)), borderWidth: lw, opacity, borderOpacity: opacity }); return true; }
+  if (type === 'Circle') { page.drawEllipse({ x: x + w / 2, y: y + h / 2, xScale: (w - lw) / 2, yScale: (h - lw) / 2, color: fill, borderColor: stroke ?? (fill ? undefined : rgb(0, 0, 0)), borderWidth: lw, opacity, borderOpacity: opacity }); return true; }
+  const poly = (p: number[]) => { for (let k = 0; k + 3 < p.length; k += 2) page.drawLine({ start: { x: p[k], y: p[k + 1] }, end: { x: p[k + 2], y: p[k + 3] }, thickness: lw, color: stroke ?? rgb(0, 0, 0), opacity }); };
+  if (type === 'Line') { const l = nums('L'); if (l?.length !== 4) return false; poly(l); return true; }
+  if (type === 'Ink') {
+    const list = d.lookupMaybe(PDFName.of('InkList'), PDFArray);
+    if (!list) return false;
+    for (let k = 0; k < list.size(); k++) { const st = list.lookup(k); if (st instanceof PDFArray) poly(st.asArray().map((v) => (v as PDFNumber).asNumber())); }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Burn annotations into the page content so they can no longer be edited or removed. An annotation
+ * is drawn from its appearance; one without an appearance is drawn from its own description, and
+ * where that is not possible it is left in place and counted in `left` (never deleted undrawn).
  * Links and popups are dropped; form widgets are only flattened when includeWidgets is true.
  */
-export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string; includeWidgets?: boolean } = {}): Promise<{ bytes: Uint8Array; flattened: number }> {
+export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string; includeWidgets?: boolean; fonts?: FontProvider } = {}): Promise<{ bytes: Uint8Array; flattened: number; left: Record<string, number> }> {
   const doc = await load(bytes);
   let flattened = 0;
-  if (o.includeWidgets) {
-    try { doc.getForm().flatten(); } catch { /* no form */ }
+  const left: Record<string, number> = {};
+  if (o.includeWidgets && doc.catalog.lookup(PDFName.of('AcroForm'))) {
+    try { doc.getForm().flatten(); } catch (e) { throw new PdfToolError(`The form could not be flattened: ${(e as Error).message}`, { next: 'flatten without includeForms to burn in the annotations only' }); }
   }
   for (const i of uniqueSorted(parsePages(o.pages, doc.getPageCount()))) {
     const page = doc.getPage(i);
@@ -247,9 +301,12 @@ export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string;
           popGraphicsState(),
         );
         flattened++;
+      } else if (!hidden) {
+        if (await drawPlain(doc, o.fonts, page, d, t)) flattened++;
+        else { left[t || 'unknown'] = (left[t || 'unknown'] ?? 0) + 1; continue; }
       }
       arr.remove(k);
     }
   }
-  return { bytes: await save(doc), flattened };
+  return { bytes: await save(doc), flattened, left };
 }

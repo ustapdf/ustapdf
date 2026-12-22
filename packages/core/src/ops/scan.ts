@@ -41,10 +41,12 @@ export function inkRatio(px: PagePixels, tolerance = 48): number {
 export interface BlankPage { page: number; ink: number; text: boolean }
 
 /**
- * Pages with no text and (almost) nothing drawn. `threshold` is the share of "ink" pixels, in
- * percent, below which a page counts as blank (default 0.1%: scanner dust passes, a short line
- * of handwriting does not).
+ * Pages with no text and nothing drawn. A page is not blank when it has a stroke: a connected shape at
+ * least `STROKE_PT` long (a signature, a line of handwriting, a rule), however little of the page it
+ * covers. Scanner dust is many small specks and passes. `threshold` is the share of ink pixels, in
+ * percent, above which a page is not blank either (default 0.1%).
  */
+const STROKE_PT = 5;
 export async function findBlankPages(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; threshold?: number } = {}): Promise<{ blank: BlankPage[]; checked: number }> {
   const e = needEngine(engine);
   const count = await e.pageCount(bytes);
@@ -55,11 +57,40 @@ export async function findBlankPages(engine: Engine | undefined, bytes: Uint8Arr
     const pt = await e.pageText(bytes, i + 1);
     const hasText = /\S/.test(pt.text);
     if (hasText) continue;
-    const px = await e.renderPixels(bytes, i + 1, { dpi: 36, annotations: true, maxPixels: 600 });
+    const px = await e.renderPixels(bytes, i + 1, { dpi: 72, annotations: true, maxPixels: 1400 });
     const ink = inkRatio(px);
-    if (ink <= limit) blank.push({ page: i + 1, ink: Math.round(ink * 1e5) / 1e3, text: false });
+    if (ink > limit || hasStroke(px, STROKE_PT * px.scale)) continue;
+    blank.push({ page: i + 1, ink: Math.round(ink * 1e5) / 1e3, text: false });
   }
   return { blank, checked: idx.length };
+}
+
+/** Is there a connected shape at least `min` pixels long, away from the outer 3% of the page (scan edges)? */
+function hasStroke(px: PagePixels, min: number, tolerance = 48): boolean {
+  const { width: w, height: h, data: d } = px;
+  const bg = background(px);
+  const mx = Math.floor(w * 0.03), my = Math.floor(h * 0.03);
+  const seen = new Uint8Array(w * h);
+  const ink = (x: number, y: number) => Math.abs(lum(d, (y * w + x) * 4) - bg) > tolerance;
+  const stack: number[] = [];
+  for (let y = my; y < h - my; y++) for (let x = mx; x < w - mx; x++) {
+    const s = y * w + x;
+    if (seen[s] || !ink(x, y)) continue;
+    let x0 = x, x1 = x, y0 = y, y1 = y;
+    stack.push(s); seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop()!, cx = p % w, cy = (p - cx) / w;
+      if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx < mx || ny < my || nx >= w - mx || ny >= h - my) continue;
+        const q = ny * w + nx;
+        if (!seen[q] && ink(nx, ny)) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    if (Math.max(x1 - x0, y1 - y0) + 1 >= min) return true;
+  }
+  return false;
 }
 
 /* --------------------------------------------------------------------- #14 page orientation */

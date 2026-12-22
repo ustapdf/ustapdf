@@ -937,6 +937,33 @@ async function main() {
     await call('close_document', {});
   }
 
+  // what is drawn is measured against the page, not against a fixed darkness
+  {
+    // pale grey boxes are boxes
+    await call('create_pdf', { pages: 1, name: 'soluk-form.pdf' });
+    await call('add_text', { text: 'Ad', x: 60, y: 110, size: 11 });
+    await call('add_text', { text: 'Soyad', x: 60, y: 160, size: 11 });
+    await call('add_shapes', { pages: '1', shapes: [100, 150, 200].map((y) => ({ type: 'rectangle', x: 120, y: y - 12, width: 220, height: 24, stroke: '#bfbfbf', strokeWidth: 0.8 })) });
+    const pale = await call('detect_form_fields', { dryRun: true, ocr: false });
+    check(((pale.data as any)?.fields?.length ?? 0) >= 3, `boxes with pale grey borders are found: ${pale.text.split('\n')[0]}`);
+    // a failed recognition is an error, not "no labels"
+    await call('close_document', {});
+    await call('create_pdf', { pages: 1, name: 'yazisiz-form.pdf' });
+    await call('add_shapes', { pages: '1', shapes: [100, 150].map((y) => ({ type: 'rectangle', x: 120, y: y - 12, width: 220, height: 24, stroke: 'black', strokeWidth: 0.8 })) });
+    const realOcr = ctx.engine!.ocr;
+    ctx.engine!.ocr = async () => { throw new Error('language data not available'); };
+    const failed = await call('detect_form_fields', { dryRun: true, ocr: true }, true);
+    ctx.engine!.ocr = realOcr;
+    check(!!failed.isError && /text recognition failed/.test(failed.text) && /ocr=false/.test(failed.text), 'a failed text recognition is reported, not hidden');
+    await call('close_document', {});
+    // a page with only a small signature is not blank; an empty page is
+    await call('create_pdf', { pages: 3, name: 'imzali.pdf' });
+    await call('add_shapes', { pages: '2', shapes: [{ type: 'line', x1: 380, y1: 700, x2: 440, y2: 690, stroke: '#1a237e', strokeWidth: 1 }] });
+    const bl = await call('remove_blank_pages', { dryRun: true });
+    check(/\b1\b/.test(bl.text) && /\b3\b/.test(bl.text) && !((bl.data as any)?.blank ?? []).some((b: any) => b.page === 2), `a page with only a small signature stroke is not blank: ${bl.text.split('\n')[0]}`);
+    await call('close_document', {});
+  }
+
   // a scan (pages that are only a picture) is noticed when it opens; an empty page is not a scan
   await call('images_to_pdf', { paths: ['page1.png'], size: 'A4', name: 'tarama.pdf' });
   await call('save_pdf', { path: 'tarama.pdf' });

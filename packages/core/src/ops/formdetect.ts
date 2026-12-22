@@ -2,6 +2,7 @@
  * squares (check boxes) and dotted or underlined blanks, each named after its label (the cell on its left, the
  * column heading above, or the text beside it). The page is looked at as an image, so drawn and scanned forms work
  * too; labels that are drawn rather than written as text are read with OCR when the host has it. */
+import { PdfToolError } from '../util.js';
 import type { Engine, OcrWord, Rect } from '../engine.js';
 import type { NewField } from './forms.js';
 
@@ -23,6 +24,11 @@ interface Cell { x: number; y: number; w: number; h: number; filled: boolean; wo
 
 const DPI = 150;
 
+/** Reading the labels failed: say so, an empty result would look like a page without labels. */
+function ocrFailed(e: unknown): never {
+  throw new PdfToolError(`The labels could not be read: text recognition failed (${(e as Error)?.message ?? e})`, { why: 'the recognition data could not be loaded (no network on first use, or OCR turned off)', next: 'run again with ocr=false to make the fields without names taken from their labels' });
+}
+
 export async function detectFields(engine: Engine, bytes: Uint8Array, page: number, o: DetectOptions = {}, taken: Rect[] = []): Promise<DetectedField[]> {
   if (!engine.renderPixels) throw new Error('This host cannot render pages to pixels');
   const px = await engine.renderPixels(bytes, page, { dpi: DPI, annotations: false, maxPixels: 4000 });
@@ -30,7 +36,16 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
   const s = px.scale; // pixels per point
   const lum = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) lum[i] = (data[i * 4] * 299 + data[i * 4 + 1] * 587 + data[i * 4 + 2] * 114) / 1000;
-  const dark = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < H && lum[y * W + x] < 170;
+  // what counts as drawn is measured against this page: its paper (the most frequent brightness) and its
+  // darkest ink. A fixed limit missed pale grey rules and took a tinted scan for solid ink.
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < W * H; i++) hist[lum[i]]++;
+  let paper = 255, most = -1;
+  for (let v = 0; v < 256; v++) if (hist[v] > most) { most = hist[v]; paper = v; }
+  let darkest = 0, inkSeen = 0;
+  while (darkest < paper && (inkSeen += hist[darkest]) < W * H * 0.002) darkest++;
+  const DARK = paper - Math.max(28, (paper - darkest) * 0.2);
+  const dark = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < H && lum[y * W + x] < DARK;
 
   /* ---------------------------------------------------------------- lines (also the edges of filled bars) */
   const minLen = Math.round(7 * s), gap = 2, thick = Math.round(2.5 * s);
@@ -89,14 +104,14 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
   const inset = Math.round(2 * s);
   const inkIn = (x0: number, y0: number, x1: number, y1: number) => {
     let n = 0, t = 0;
-    for (let y = Math.max(0, y0); y < Math.min(H, y1); y += 1) for (let x = Math.max(0, x0); x < Math.min(W, x1); x += 1) { t++; if (lum[y * W + x] < 170) n++; }
+    for (let y = Math.max(0, y0); y < Math.min(H, y1); y += 1) for (let x = Math.max(0, x0); x < Math.min(W, x1); x += 1) { t++; if (lum[y * W + x] < DARK) n++; }
     return t ? n / t : 0;
   };
   const cellsPx = boxes.map((b) => ({ ...b, ink: inkIn(b.x + inset, b.y + inset, b.x + b.w - inset, b.y + b.h - inset) }));
 
   /* ---------------------------------------------------------------- words: the text layer, or OCR */
   const words: Word[] = [];
-  const pt = await engine.pageText(bytes, page).catch(() => undefined);
+  const pt = await engine.pageText(bytes, page); // a page whose text cannot be read is an error, not a page without text
   for (const it of pt?.items ?? []) if (it.str.trim()) words.push({ text: it.str.trim(), x: it.x, y: it.y, w: it.width, h: it.height });
   const labelArea = cellsPx.filter((c) => c.ink > 0.01 && c.ink < 0.5);
   const covered = (c: { x: number; y: number; w: number; h: number }) => words.some((w) => center(w, c.x / s, c.y / s, c.w / s, c.h / s));
@@ -122,7 +137,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
     for (const l of hLines) if (l.x2 - l.x1 >= long && !cellsPx.some((c) => c.ink >= 0.5 && l.y >= c.y - thick && l.y <= c.y + c.h + thick && l.x1 >= c.x - tol && l.x2 <= c.x + c.w + tol)) white(l.x1, l.y - 1, l.x2, l.y + 2);
     for (const l of vLines) if (l.y2 - l.y1 >= long && !cellsPx.some((c) => c.ink >= 0.5 && l.x >= c.x - thick && l.x <= c.x + c.w + thick && l.y1 >= c.y - tol && l.y2 <= c.y + c.h + tol)) white(l.x - 1, l.y1, l.x + 2, l.y2);
     const png = await engine.encodePixels({ width: W, height: H, data: img }, 'image/png');
-    const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(() => []);
+    const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(ocrFailed);
     for (const w of found) {
       const text = w.text.replace(/[|\[\]{}“”"]/g, '').trim();
       if (!/[\p{L}\p{N}]/u.test(text) || w.confidence < 30 || (text.length === 1 && w.confidence < 80)) continue;
@@ -147,7 +162,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
         out[i] = out[i + 1] = out[i + 2] = g; out[i + 3] = 255;
       }
       const png = await engine.encodePixels({ width: cw * k, height: ch * k, data: out }, 'image/png');
-      const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(() => []);
+      const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(ocrFailed);
       for (const w of found) {
         const text = w.text.replace(/[|\[\]{}“”"]/g, '').trim();
         if (!/[\p{L}\p{N}]/u.test(text) || w.confidence < 30) continue;
@@ -393,7 +408,7 @@ export async function suggestField(engine: Engine, bytes: Uint8Array, page: numb
     const { f } = hit;
     return { type: f.type, name: f.name, x: f.x, y: f.y, width: f.width, height: f.height, multiline: f.multiline, fontSize: f.fontSize, borderColor: f.borderColor, snapped: true };
   }
-  const pt = await engine.pageText(bytes, page).catch(() => undefined);
+  const pt = await engine.pageText(bytes, page); // a page whose text cannot be read is an error, not a page without text
   const ws: Word[] = (pt?.items ?? []).filter((i) => i.str.trim()).map((i) => ({ text: i.str.trim(), x: i.x, y: i.y, w: i.width, h: i.height }));
   const left = ws.filter((w) => Math.abs(w.y + w.h / 2 - cy) < Math.max(r.height / 2, w.h) && w.x + w.w <= r.x + 2 && r.x - (w.x + w.w) < 150).sort((a, b) => b.x - a.x);
   const above = ws.filter((w) => w.y + w.h <= r.y + 2 && r.y - (w.y + w.h) < 25 && w.x < r.x + r.width && w.x + w.w > r.x).sort((a, b) => b.y - a.y);

@@ -13,6 +13,7 @@
  * become a ToUnicode map on each font, which every reader then uses; the page looks the same.
  * Known layouts (EBCDIC 037) are only a first guess for codes that no word voted on.
  */
+import { PdfToolError } from '../util.js';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { Engine } from '../engine.js';
 
@@ -293,8 +294,10 @@ async function learn(engine: Engine, doc: PDFDocument, fonts: FontInfo[], lang: 
     read.add(p);
     const glyphs = glyphsOf.get(p)!;
     const img = await engine.renderPage(marked, p, { dpi: OCR_DPI, format: 'png' } as any);
-    const words = (await engine.ocr!(img.data, lang).catch(() => [])).filter((w) => w.confidence >= 25 && w.text.trim());
-    const s = 72 / OCR_DPI;
+    // a failed recognition is an error: an empty result would read as "nothing to fix"
+    const words = (await engine.ocr!(img.data, lang).catch((e) => { throw new PdfToolError(`The characters could not be read off the page: text recognition failed (${e?.message ?? e})`, { why: 'the recognition data could not be loaded (no network on first use, or OCR turned off)' }); })).filter((w) => w.confidence >= 25 && w.text.trim());
+    // the picture is as large as the engine made it: long pages are rendered below the dpi asked for
+    const s = 1 / img.scale;
     const inBox = (x0: number, x1: number, y0: number, y1: number) => glyphs.filter((g) => g.x >= x0 && g.x <= x1 && g.y >= y0 && g.y <= y1).sort((a, b) => a.x - b.x).map((g) => g.id);
     // words
     for (const w of words) {

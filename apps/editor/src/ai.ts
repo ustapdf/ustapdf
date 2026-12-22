@@ -1,19 +1,70 @@
-/* In-app AI assistant: Claude drives the same PDF tools as the MCP server, locally in the browser. */
-import Anthropic from '@anthropic-ai/sdk';
+/* In-app AI assistant: the chosen model drives the same PDF tools as the MCP server, locally in the browser. */
+import { AnthropicChat, anthropicStatus, isAnthropicAbort } from './ai-anthropic';
+import { AiChat, AiError, CompletionsChat, ResponsesChat, ToolSpec } from './ai-chat';
 import { recorded } from './recorder';
 import { logged } from './activity';
-import { availableTools, callTool, toBase64, toolJsonSchema, type ReadScope, ToolResult } from '@ustapdf/core';
+import { availableTools, callTool, toolJsonSchema, type ReadScope, ToolResult } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { fileBytes, h, pickFiles } from './ui';
 
-const MODELS = [
-  ['claude-opus-5-5', 'Claude Opus 5.5'],
-  ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
-  ['claude-haiku-5-5', 'Claude Haiku 5.5'],
+interface Provider {
+  id: string;
+  label: string;
+  /** [model id, label]; the first is the default */
+  models: [string, string][];
+  /** the model name can be typed in (models are suggestions) */
+  freeModel?: boolean;
+  efforts: string[];
+  /** where the key is kept (localStorage) */
+  keyStore: string;
+  keyHint: string;
+  keyUrl?: string;
+  /** API address; undefined: the user enters it */
+  base?: string;
+  chat(base: string, key: string): AiChat;
+}
+const PROVIDERS: Provider[] = [
+  {
+    id: 'anthropic', label: 'Anthropic (Claude)', base: 'https://api.anthropic.com', keyStore: 'ustapdf.apiKey', keyHint: 'sk-ant-…', keyUrl: 'console.anthropic.com',
+    models: [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5'], ['claude-haiku-5-5', 'Claude Haiku 5.5']],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    chat: (_base, key) => new AnthropicChat(key),
+  },
+  {
+    id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', keyStore: 'ustapdf.apiKey.openai', keyHint: 'sk-…', keyUrl: 'platform.openai.com', freeModel: true,
+    models: [['gpt-6.2-sol', ''], ['gpt-6.3-astra', ''], ['gpt-6.1-terra', ''], ['gpt-6-luna', '']],
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    chat: (base, key) => new ResponsesChat(base, key),
+  },
+  {
+    id: 'gemini', label: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta/openai', keyStore: 'ustapdf.apiKey.gemini', keyHint: 'AIza…', keyUrl: 'aistudio.google.com', freeModel: true,
+    models: [['gemini-3.8-flash', ''], ['gemini-helium', ''], ['gemini-4-neon', ''], ['gemini-4-hydrogen', '']],
+    efforts: ['low', 'medium', 'high'],
+    chat: (base, key) => new CompletionsChat(base, key),
+  },
+  {
+    id: 'compatible', label: lang === 'tr' ? 'OpenAI uyumlu (Ollama, LM Studio, OpenRouter)' : 'OpenAI-compatible (Ollama, LM Studio, OpenRouter)', keyStore: 'ustapdf.apiKey.compatible', keyHint: '', freeModel: true,
+    models: [], efforts: [],
+    chat: (base, key) => new CompletionsChat(base, key),
+  },
 ];
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** Common base URLs; the page's Content-Security-Policy (index.html) allows these hosts and this computer only. */
+const COMPATIBLE_URLS = ['http://localhost:11434/v1', 'http://localhost:1234/v1', 'https://openrouter.ai/api/v1'];
+const allowedBase = (u: string) => {
+  try { const x = new URL(u); return x.origin === 'https://openrouter.ai' || (x.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(x.hostname)); } catch { return false; }
+};
+/** For small (local) models: 108 tool descriptions fill their context and confuse them. */
+const BASIC_TOOLS = new Set(['list_documents', 'undo', 'get_info', 'get_text', 'search_text', 'get_text_layout', 'render_page', 'merge_documents', 'extract_pages', 'delete_pages', 'rotate_pages', 'move_pages',
+  'insert_blank_pages', 'add_text', 'replace_text', 'whiteout', 'add_watermark', 'add_page_numbers', 'highlight_text', 'add_note', 'list_form_fields', 'fill_form', 'find_sensitive_data', 'redact', 'ocr', 'export_text']);
+
+const store = {
+  provider: () => PROVIDERS.find((p) => p.id === localStorage.getItem('ustapdf.aiProvider')) ?? PROVIDERS[0],
+  // Claude keeps the setting names it always had
+  name: (p: Provider, what: string) => (p.id === 'anthropic' ? `ustapdf.${what}` : `ustapdf.${what}.${p.id}`),
+  basicTools: () => localStorage.getItem('ustapdf.aiBasicTools') !== 'off',
+};
 
 const SYSTEM = `You are the assistant built into UstaPDF, a PDF editor. The user sees the open documents in the editor while you work; every change you make with the tools appears there immediately and can be undone by the user (Ctrl+Z) or with the undo tool.
 
@@ -27,10 +78,10 @@ How to work:
 - Prefer one run_pipeline call for many small edits to the same document.
 - Answer in the user's language. Be concise.`;
 
-const EDITOR_TOOLS = [{
+const EDITOR_TOOLS: ToolSpec[] = [{
   name: 'show_page',
   description: 'Scroll the editor to a page of the active document and optionally flash areas (PDF points, top-left origin) and show a short message there.',
-  input_schema: {
+  schema: {
     type: 'object',
     properties: {
       page: { type: 'integer', minimum: 1 },
@@ -40,10 +91,10 @@ const EDITOR_TOOLS = [{
     },
     required: ['page'],
   },
-  eager_input_streaming: true,
 }];
 
-let history: any[] = [];
+/** the conversation, and the provider settings it was started with */
+let chatWith: { chat: AiChat; id: string } | undefined;
 let running: { abort(): void } | undefined;
 let stopRequested = false;
 
@@ -97,36 +148,67 @@ function scopeControls(): HTMLElement {
       h('span', { class: 'muted', style: { fontSize: '12px' } }, tr ? 'Gönderilen her şey Günlük sekmesinde görünür.' : 'Everything that was sent is listed in the Log tab.')));
 }
 
-function toolsParam() {
-  const list = availableTools({ files: true, engine: true, ocr: true }).map((tl) => {
+function toolSpecs(basic: boolean): ToolSpec[] {
+  const list = availableTools({ files: true, engine: true, ocr: true }).filter((tl) => !basic || BASIC_TOOLS.has(tl.name)).map((tl) => {
     const { $schema, ...schema } = toolJsonSchema(tl) as any;
-    return { name: tl.name, description: tl.description, input_schema: { type: 'object', ...schema }, eager_input_streaming: true };
+    return { name: tl.name, description: tl.description, schema };
   });
   return [...list, ...EDITOR_TOOLS];
 }
 
-function toolResultContent(r: ToolResult): any[] {
-  const content: any[] = [{ type: 'text', text: r.text || (r.isError ? 'Error' : 'OK') }];
-  for (const img of r.images ?? []) content.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: toBase64(img.data) } });
-  return content;
-}
-
 export function mountAi(): HTMLElement {
-  const keyInput = h('input', { type: 'password', placeholder: 'sk-ant-…', value: localStorage.getItem('ustapdf.apiKey') ?? '', autocomplete: 'off' }) as HTMLInputElement;
-  keyInput.addEventListener('change', () => localStorage.setItem('ustapdf.apiKey', keyInput.value.trim()));
-  const modelSel = h('select', {}, ...MODELS.map(([id, label]) => h('option', { value: id, selected: localStorage.getItem('ustapdf.model') === id }, label))) as HTMLSelectElement;
-  modelSel.addEventListener('change', () => localStorage.setItem('ustapdf.model', modelSel.value));
-  const effortSel = h('select', { title: 'effort' }, ...EFFORTS.map((e) => h('option', { value: e, selected: (localStorage.getItem('ustapdf.effort') ?? 'medium') === e }, e))) as HTMLSelectElement;
-  effortSel.addEventListener('change', () => localStorage.setItem('ustapdf.effort', effortSel.value));
+  const tr = lang === 'tr';
+  const providerSel = h('select', {}, ...PROVIDERS.map((p) => h('option', { value: p.id, selected: store.provider() === p }, p.label))) as HTMLSelectElement;
+  const settings = h('div', { style: { display: 'grid', gap: '6px' } });
+  const hint = h('div', { style: { color: 'var(--muted)' } });
+  let keyInput: HTMLInputElement;
+  let baseInput: HTMLInputElement | undefined;
+  let modelBox: HTMLInputElement | HTMLSelectElement;
+  let effortSel: HTMLSelectElement | undefined;
+
+  function drawSettings() {
+    const p = store.provider();
+    const keep = (el: HTMLInputElement | HTMLSelectElement, key: string) => { el.addEventListener('change', () => localStorage.setItem(key, el.value.trim())); return el; };
+    keyInput = keep(h('input', { type: 'password', placeholder: p.keyHint || (tr ? 'yerel sunucuda gerekmez' : 'not needed for a local server'), value: localStorage.getItem(p.keyStore) ?? '', autocomplete: 'off' }) as HTMLInputElement, p.keyStore) as HTMLInputElement;
+    const model = localStorage.getItem(store.name(p, 'model'));
+    modelBox = keep(p.freeModel
+      ? h('input', { type: 'text', list: 'ai-models', value: model ?? p.models[0]?.[0] ?? '', placeholder: tr ? 'model adı' : 'model name', autocomplete: 'off', spellcheck: false, style: { minWidth: '0', flex: '1' } }) as HTMLInputElement
+      : h('select', {}, ...p.models.map(([id, label]) => h('option', { value: id, selected: model === id }, label))) as HTMLSelectElement, store.name(p, 'model'));
+    const effort = localStorage.getItem(store.name(p, 'effort')) ?? 'medium';
+    effortSel = p.efforts.length ? keep(h('select', { title: 'effort' }, ...p.efforts.map((e) => h('option', { value: e, selected: effort === e }, e))) as HTMLSelectElement, store.name(p, 'effort')) as HTMLSelectElement : undefined;
+    baseInput = p.base ? undefined : keep(h('input', { type: 'url', list: 'ai-urls', value: localStorage.getItem('ustapdf.aiBaseUrl') ?? COMPATIBLE_URLS[0], autocomplete: 'off', spellcheck: false }) as HTMLInputElement, 'ustapdf.aiBaseUrl') as HTMLInputElement;
+    baseInput?.addEventListener('change', drawHint);
+    const col = { style: { display: 'grid', gap: '3px' } };
+    settings.replaceChildren(
+      ...(baseInput ? [h('label', col, tr ? 'Sunucu adresi (base URL)' : 'Server address (base URL)', baseInput, h('datalist', { id: 'ai-urls' }, ...COMPATIBLE_URLS.map((u) => h('option', { value: u }))))] : []),
+      h('label', col, t.apiKey.replace('{provider}', p.id === 'anthropic' ? 'Anthropic' : p.id === 'compatible' ? '' : p.label).trim(), keyInput),
+      h('div', { class: 'row' }, t.model, modelBox, ...(effortSel ? [effortSel] : []), ...(p.freeModel ? [h('datalist', { id: 'ai-models' }, ...p.models.map(([id]) => h('option', { value: id })))] : [])),
+      ...(p.base ? [] : [h('label', {}, h('input', { type: 'checkbox', checked: store.basicTools(), onchange: (e: Event) => { localStorage.setItem('ustapdf.aiBasicTools', (e.target as HTMLInputElement).checked ? 'on' : 'off'); drawHint(); } }),
+        tr ? ' Yalnızca temel araçlar (küçük ve yerel modeller için önerilir)' : ' Basic tools only (recommended for small and local models)')]),
+    );
+    drawHint();
+  }
+
+  function drawHint() {
+    const p = store.provider();
+    const base = p.base ?? baseInput?.value.trim() ?? '';
+    let host = base;
+    try { host = new URL(base).host; } catch { /* being typed */ }
+    hint.replaceChildren(t.aiHint.replace('{n}', String(toolSpecs(!p.base && store.basicTools()).length - EDITOR_TOOLS.length)), ' ',
+      tr ? `İstedikleriniz ve asistanın okudukları doğrudan ${host} adresine gönderilir. ` : `What you ask and what the assistant reads goes directly to ${host}. `,
+      p.id !== 'anthropic' ? '' : tr
+        ? 'Model bir isteği güvenlik nedeniyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir (fallback açık).'
+        : 'If the model declines a request for safety reasons, the server automatically retries it on a suitable model (fallback is on).');
+  }
+
+  providerSel.addEventListener('change', () => { localStorage.setItem('ustapdf.aiProvider', providerSel.value); drawSettings(); });
+  drawSettings();
 
   const head = h('div', { class: 'aihead' },
-    h('label', { style: { display: 'grid', gap: '3px' } }, t.apiKey, keyInput),
-    h('div', { class: 'row' }, t.model, modelSel, effortSel),
+    h('label', { class: 'row' }, tr ? 'Sağlayıcı' : 'Provider', providerSel),
+    settings,
     scopeControls(),
-    h('div', { style: { color: 'var(--muted)' } }, t.aiHint.replace('{n}', String(availableTools({ files: true, engine: true, ocr: true }).length)), ' ',
-      lang === 'tr'
-        ? 'Model bir isteği güvenlik nedeniyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir (fallback açık).'
-        : 'If the model declines a request for safety reasons, the server automatically retries it on a suitable model (fallback is on).'));
+    hint);
   const chat = h('div', { class: 'chat' });
   const input = h('textarea', { placeholder: t.aiPlaceholder }) as HTMLTextAreaElement;
   const sendBtn = h('button', { class: 'primary' }, t.send) as HTMLButtonElement;
@@ -143,7 +225,7 @@ export function mountAi(): HTMLElement {
       }
     },
   }, '📎');
-  const clearBtn = h('button', { onclick: () => { if (running) return; history = []; chat.replaceChildren(); } }, t.clear);
+  const clearBtn = h('button', { onclick: () => { if (running) return; chatWith = undefined; chat.replaceChildren(); } }, t.clear);
   const box = h('div', { class: 'aiinput' }, chips, input, h('div', { class: 'row' }, attach, clearBtn, h('span', { class: 'spacer' }), sendBtn));
   const root = h('div', { style: { display: 'contents' } }, head, chat, box);
 
@@ -169,69 +251,64 @@ export function mountAi(): HTMLElement {
   async function send() {
     const text = input.value.trim();
     if (!text || running) return;
+    const p = store.provider();
     const apiKey = keyInput.value.trim();
-    if (!apiKey) {
-      keyInput.focus();
-      note(lang === 'tr' ? 'Önce Anthropic API anahtarınızı girin (console.anthropic.com).' : 'Enter your Anthropic API key first (console.anthropic.com).');
-      return;
+    const model = modelBox.value.trim();
+    const base = (p.base ?? baseInput!.value.trim()).replace(/\/+$/, '');
+    const need = (el: HTMLElement, msg: string) => { el.focus(); note(msg); };
+    if (!apiKey && p.keyUrl) return need(keyInput, tr ? `Önce ${p.label} API anahtarınızı girin (${p.keyUrl}).` : `Enter your ${p.label} API key first (${p.keyUrl}).`);
+    if (!p.base && !allowedBase(base)) return need(baseInput!, tr ? 'Bu adres kullanılamıyor. Güvenlik nedeniyle yalnızca bu bilgisayardaki sunuculara (http://localhost:…) ve openrouter.ai adresine bağlanılabilir.' : 'This address cannot be used. For safety, only servers on this computer (http://localhost:…) and openrouter.ai are allowed.');
+    if (!model) return need(modelBox, tr ? 'Önce model adını yazın.' : 'Enter the model name first.');
+    localStorage.setItem(p.keyStore, apiKey);
+    // each provider has its own conversation format: another provider, address or key starts a new one
+    const id = [p.id, base, apiKey].join('\n');
+    if (chatWith?.id !== id) {
+      if (chatWith) note(tr ? 'Sağlayıcı ayarı değişti: yeni konuşma başladı.' : 'The provider settings changed: a new conversation started.');
+      chatWith = { id, chat: p.chat(base, apiKey) };
     }
-    localStorage.setItem('ustapdf.apiKey', apiKey);
+    const conv = chatWith.chat;
     input.value = '';
     bubble('user', text);
-    history.push({ role: 'user', content: [{ type: 'text', text: `<editor_state>\n${editorState()}\n</editor_state>\n\n${text}` }] });
-    const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+    conv.user(`<editor_state>\n${editorState()}\n</editor_state>\n\n${text}`);
+    const abort = new AbortController();
+    running = abort;
     stopRequested = false;
     sendBtn.textContent = t.stop;
-    const tools = toolsParam();
+    const tools = toolSpecs(!p.base && store.basicTools());
+    const effort = effortSel?.value;
     try {
       for (let turn = 0; turn < 60 && !stopRequested; turn++) {
         let textBubble: HTMLElement | undefined;
-        const stream = client.beta.messages.stream({
-          model: modelSel.value,
-          max_tokens: 64000,
-          thinking: { type: 'adaptive' },
-          output_config: { effort: effortSel.value as any },
-          betas: ['server-side-fallback-2026-07-01'],
-          fallbacks: 'default',
-          system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
-          tools: tools as any,
-          messages: history,
-        } as any);
-        running = stream;
-        stream.on('text', (delta: string) => {
-          textBubble ??= bubble('assistant');
-          textBubble.textContent += delta;
-          chat.scrollTop = chat.scrollHeight;
+        const { stop: why, calls } = await conv.turn({
+          model, effort, system: SYSTEM, tools, signal: abort.signal,
+          onText: (delta) => {
+            textBubble ??= bubble('assistant');
+            textBubble.textContent += delta;
+            chat.scrollTop = chat.scrollHeight;
+          },
         });
-        const msg: any = await stream.finalMessage();
-        history.push({ role: 'assistant', content: msg.content });
-
-        if (msg.stop_reason === 'refusal') {
-          note(lang === 'tr' ? 'Model bu isteği yanıtlamayı reddetti.' : 'The model declined this request.');
+        if (why === 'refusal') {
+          note(tr ? 'Model bu isteği yanıtlamayı reddetti.' : 'The model declined this request.');
           break;
         }
-        if (msg.stop_reason === 'max_tokens') {
-          note(lang === 'tr' ? 'Yanıt uzunluk sınırına ulaştı.' : 'The reply hit the length limit.');
-          // a tool call cut off mid-input must not run
-          history.pop();
-          history.push({ role: 'assistant', content: msg.content.filter((b: any) => b.type !== 'tool_use') });
-          if (!history.at(-1).content.length) history.pop();
+        if (why === 'length') {
+          note(tr ? 'Yanıt uzunluk sınırına ulaştı.' : 'The reply hit the length limit.');
           break;
         }
-        if (msg.stop_reason === 'pause_turn') continue;
-        if (msg.stop_reason !== 'tool_use') break;
+        if (why === 'again') continue;
+        if (why !== 'tools') break;
 
-        const results: any[] = [];
-        for (const block of msg.content) {
-          if (block.type !== 'tool_use') continue;
+        const results: { call: (typeof calls)[number]; result: ToolResult }[] = [];
+        for (const block of calls) {
           if (stopRequested) {
-            results.push({ type: 'tool_result', tool_use_id: block.id, content: 'Stopped by the user.', is_error: true });
+            results.push({ call: block, result: { text: 'Stopped by the user.', isError: true } });
             continue;
           }
           const tb = bubble('tool', `⚙ ${toolTitle(block.name, block.name)}…`);
           let r: ToolResult;
-          if (block.name === 'show_page') {
-            const a = block.input ?? {};
+          if (block.invalid) r = { text: block.invalid, isError: true };
+          else if (block.name === 'show_page') {
+            const a = block.input as any;
             try {
               if (a.doc) ws.activate(a.doc, 'ui');
               app.refreshViewer();
@@ -241,23 +318,24 @@ export function mountAi(): HTMLElement {
               r = { text: e?.message ?? String(e), isError: true };
             }
           } else {
-            r = await recorded(block.name, (block.input ?? {}) as Record<string, unknown>, () => logged('ai', block.name, (block.input ?? {}) as Record<string, unknown>, () => callTool(block.name, block.input ?? {}, { ...ctx, readScope: readScope() })));
+            r = await recorded(block.name, block.input, () => logged('ai', block.name, block.input, () => callTool(block.name, block.input, { ...ctx, readScope: readScope() })));
           }
           tb.textContent = `${r.isError ? '✗' : '✓'} ${toolTitle(block.name, block.name)} — ${r.text.split('\n')[0].slice(0, 160)}`;
           tb.classList.toggle('err', !!r.isError);
           for (const img of r.images ?? []) tb.append(h('img', { src: URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType })) }));
-          results.push({ type: 'tool_result', tool_use_id: block.id, content: toolResultContent(r), ...(r.isError ? { is_error: true } : {}) });
+          results.push({ call: block, result: r });
         }
-        history.push({ role: 'user', content: results });
+        conv.results(results);
       }
     } catch (e: any) {
-      if (stopRequested || e?.name === 'AbortError' || e instanceof Anthropic.APIUserAbortError) {
-        note(lang === 'tr' ? 'Durduruldu.' : 'Stopped.');
-        repairHistory();
+      if (stopRequested || e?.name === 'AbortError' || isAnthropicAbort(e)) {
+        note(tr ? 'Durduruldu.' : 'Stopped.');
+        conv.repair();
       } else {
-        const status = e instanceof Anthropic.APIError ? ` (${e.status ?? ''})` : '';
-        bubble('tool err', `${t.error}${status}: ${e?.error?.error?.message ?? e?.message ?? String(e)}`);
-        repairHistory();
+        const status = anthropicStatus(e) ?? (e instanceof AiError && e.status ? ` (${e.status})` : '');
+        const offline = !p.base && e instanceof TypeError ? (tr ? ` — ${base} adresine ulaşılamadı. Sunucu çalışıyor mu, tarayıcıdan gelen isteklere (CORS) izin veriyor mu?` : ` — could not reach ${base}. Is the server running, and does it allow requests from a browser (CORS)?`) : '';
+        bubble('tool err', `${t.error}${status}: ${e?.error?.error?.message ?? e?.message ?? String(e)}${offline}`);
+        conv.repair();
       }
     } finally {
       running = undefined;
@@ -266,15 +344,4 @@ export function mountAi(): HTMLElement {
   }
 
   return root;
-}
-
-/** After an interruption, make the history valid again: every tool_use needs a tool_result. */
-function repairHistory() {
-  const last = history.at(-1);
-  if (last?.role === 'assistant' && last.content.some((b: any) => b.type === 'tool_use')) {
-    history.push({ role: 'user', content: last.content.filter((b: any) => b.type === 'tool_use').map((b: any) => ({ type: 'tool_result', tool_use_id: b.id, content: 'Interrupted by the user.', is_error: true })) });
-    history.push({ role: 'assistant', content: [{ type: 'text', text: '(interrupted)' }] });
-  } else if (last?.role === 'user') {
-    history.push({ role: 'assistant', content: [{ type: 'text', text: '(interrupted)' }] });
-  }
 }

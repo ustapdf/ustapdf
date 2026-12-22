@@ -1,5 +1,15 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
 import { PdfToolError, notePageCount } from '../util.js';
+import { findRestrictions } from '../restrict.js';
+
+export const restrictedError = (what = 'This PDF is restricted: its author allows viewing it, but changing it needs the owner password') => new PdfToolError(what, {
+  code: 'restricted', next: 'ask the user for the owner password and call decrypt_pdf with it; viewing, search_text, render_page and save_pdf (protection kept) work without it',
+});
+
+/** For operations that only read: a restricted PDF (see restrict.ts) opens like in any reader. */
+export async function loadToRead(bytes: Uint8Array): Promise<PDFDocument> {
+  return load(bytes, await findRestrictions(bytes) ? '' : undefined);
+}
 
 export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
   try {
@@ -7,6 +17,7 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
   } catch (e: any) {
     const msg = String(e?.message ?? e);
     if (/encrypt/i.test(msg) || /password/i.test(msg)) {
+      if (password === undefined && await findRestrictions(bytes)) throw restrictedError();
       throw new PdfToolError(password
         ? 'Wrong password for this encrypted PDF'
         : 'This PDF is encrypted: open it with its password');

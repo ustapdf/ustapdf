@@ -13,7 +13,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, PDFString, PDFBool, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { Engine, TextItem } from '../engine.js';
 import { pageFrame, PdfToolError } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 import { declarePdfUa, embedMissingFonts } from './pdfa.js';
 import type { FontProvider } from '../fonts.js';
 import { analysePages, pageLayout, type Line } from './structure.js';
@@ -517,7 +517,7 @@ function listFigureElems(doc: PDFDocument): { dict: PDFDict; page?: number }[] {
 }
 
 export async function listFigures(bytes: Uint8Array): Promise<{ index: number; page?: number; alt?: string }[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   return listFigureElems(doc).map((f, index) => {
     const alt = f.dict.lookup(N('Alt'));
     return { index, page: f.page, alt: alt instanceof PDFString || alt instanceof PDFHexString ? alt.decodeText() : undefined };

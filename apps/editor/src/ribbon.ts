@@ -1,68 +1,133 @@
 /* Top toolbar: category tabs, then that category's drawing tools and commands. */
 import { availableTools, ToolDef } from '@ustapdf/core';
-import { app, desktop, ToolName } from './app';
+import { app, activeDoc, desktop, ToolName } from './app';
+import { pageBox, percent, setPercent, zoomSelect } from './controls';
 import { ctx } from './host';
 import { files } from './host';
 import { categoryTitles, lang, t, toolDescription, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
+import { showLeft } from './leftbar';
+import { aids, clearGuides, hasGuides, toggleAid } from './rulers';
+import { LAYOUTS } from './status';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
+import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
 
-type Cat = 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
-type Item =
+type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
+/** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
+type Item = { big?: boolean } & (
   | { mode: ToolName }
-  | { act: string; label: string; icon?: string; run: () => unknown }
-  | { tool: string };
+  | { act: string; label: string; icon?: string; run: () => unknown; on?: () => boolean; off?: () => boolean; tip?: string }
+  | { tool: string }
+  | { node: () => HTMLElement });
+interface Group { title: string; items: Item[] }
 
 const sel = () => pagesArg();
+const none = () => !activeDoc();
+const count = () => activeDoc()?.pageCount ?? 0;
+const pointers: Group = { title: t.g_tools, items: [{ mode: 'select', big: true }, { mode: 'hand', big: true }] };
 
-const CATS: Record<Cat, Item[]> = {
+const pageJump = (ic: string, title: string, page: () => number) => h('button', { class: 'sbtn', title, 'aria-label': title, onclick: () => { if (activeDoc()) app.goto(page()); } }, icon(ic));
+
+/** One page box and one zoom list for the View tab, kept across redraws of the ribbon. */
+let viewPage: HTMLElement | undefined;
+let viewZoom: HTMLElement | undefined;
+
+const CATS: Record<Cat, Group[]> = {
+  view: [
+    pointers,
+    { title: t.g_go, items: [
+      { node: () => viewPage ??= h('div', { class: 'rpage' }, pageJump('first', t.firstPage, () => 1), pageBox(), pageJump('last', t.lastPage, () => count())) },
+      { act: 'prev', label: t.prevPage, icon: 'prev', run: () => stepPage(-1), off: () => app.page <= 1 },
+      { act: 'next', label: t.nextPage, icon: 'next', run: () => stepPage(1), off: () => app.page >= count() },
+      { act: 'back', label: t.prevView, tip: 'Alt+←', icon: 'back', run: () => goView(-1), off: () => !canGo(-1) },
+      { act: 'fwd', label: t.nextView, tip: 'Alt+→', icon: 'fwd', run: () => goView(1), off: () => !canGo(1) },
+    ] },
+    { title: t.g_zoom, items: [
+      { act: 'actual', label: t.actualSize, tip: 'Ctrl+1', icon: 'actual', big: true, run: () => setPercent(100), on: () => !app.fit && percent() === 100, off: none },
+      { act: 'fitw', label: t.fitWidth, tip: 'Ctrl+2', icon: 'fitWidth', run: () => applyFit('width'), on: () => app.fit === 'width', off: none },
+      { act: 'fitp', label: t.fitPage, tip: 'Ctrl+0', icon: 'fitPage', run: () => applyFit('page'), on: () => app.fit === 'page', off: none },
+      { node: () => viewZoom ??= zoomSelect() },
+      { act: 'zin', label: t.zoomIn, tip: 'Ctrl +', icon: 'zoomIn', run: () => setZoom(app.zoom * 1.2), off: none },
+      { act: 'zout', label: t.zoomOut, tip: 'Ctrl −', icon: 'zoomOut', run: () => setZoom(app.zoom / 1.2), off: none },
+    ] },
+    { title: t.g_layout, items: [
+      { act: 'turnr', label: t.turnView, icon: 'rotr', big: true, tip: t.turnViewTip, run: () => turnView(90), on: () => app.viewRot !== 0, off: none },
+      ...LAYOUTS.map(([k, ic, label]) => ({ act: k, label, icon: ic, run: () => setLayout(k), on: () => app.layout === k })),
+    ] },
+    { title: t.g_show, items: [
+      { act: 'ruler', label: t.ruler, icon: 'ruler', run: () => toggleAid('ruler'), on: () => aids.ruler },
+      { act: 'grid', label: t.grid, tip: t.gridTip, icon: 'grid', run: () => toggleAid('grid'), on: () => aids.grid },
+      { act: 'guides', label: t.guides, tip: t.rulerTip, icon: 'guides', run: () => toggleAid('guides'), on: () => aids.guides },
+      { act: 'snap', label: t.snap, tip: t.snapTip, icon: 'snap', run: () => toggleAid('snap'), on: () => aids.snap },
+      { act: 'noguides', label: t.clearGuides, icon: 'trash', run: () => clearGuides(), off: () => !hasGuides() },
+    ] },
+    { title: t.g_window, items: [
+      { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
+    ] },
+  ],
   edit: [
-    { mode: 'select' }, { mode: 'hand' }, { mode: 'text' }, { mode: 'edittext' }, { mode: 'image' }, { mode: 'signature' }, { mode: 'link' }, { tool: 'link_toc' }, { mode: 'whiteout' },
-    { tool: 'replace_text' }, { tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }, { tool: 'add_qr_code' }, { tool: 'add_attachment' },
+    pointers,
+    { title: t.g_text, items: [{ mode: 'text', big: true }, { mode: 'edittext', big: true }, { tool: 'replace_text' }, { mode: 'whiteout' }] },
+    { title: t.g_insert, items: [{ mode: 'image', big: true }, { mode: 'signature', big: true }, { tool: 'add_qr_code' }, { tool: 'add_attachment' }] },
+    { title: t.g_links, items: [{ mode: 'link' }, { tool: 'link_toc' }] },
+    { title: t.g_marks, items: [{ tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }] },
   ],
   comment: [
-    { mode: 'highlight' }, { mode: 'underline' }, { mode: 'strike' }, { mode: 'note' }, { mode: 'pen' },
-    { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'stamp' }, { mode: 'eraser' },
-    { tool: 'remove_annotations' }, { tool: 'flatten' },
+    pointers,
+    { title: t.g_markup, items: [{ mode: 'highlight', big: true }, { mode: 'underline' }, { mode: 'strike' }] },
+    { title: t.g_notes, items: [{ mode: 'note', big: true }, { mode: 'stamp', big: true }] },
+    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }] },
+    { title: t.g_manage, items: [{ tool: 'remove_annotations' }, { tool: 'flatten' }] },
   ],
   pages: [
-    { act: 'rotl', label: t.rotateL, icon: 'rotl', run: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) },
-    { act: 'rotr', label: t.rotateR, icon: 'rotr', run: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) },
-    { act: 'del', label: t.del, icon: 'trash', run: () => deleteSelected() },
-    { act: 'dup', label: t.duplicate, icon: 'copy', run: () => run('duplicate_pages', { pages: sel() }, { quiet: true }) },
-    { act: 'blank', label: t.insertBlank, icon: 'plus', run: () => run('insert_blank_pages', { after: app.page }, { quiet: true }) },
-    {
-      act: 'ins', label: t.insertPdf, icon: 'insert', run: async () => {
-        const [f] = await pickFiles('application/pdf,.pdf');
-        if (!f) return;
-        files.add(f.name, await fileBytes(f));
-        await run('insert_pdf', { source: f.name, after: app.page });
+    { title: t.g_rotate, items: [
+      { act: 'rotl', label: t.rotateL, icon: 'rotl', run: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) },
+      { act: 'rotr', label: t.rotateR, icon: 'rotr', run: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) },
+      { tool: 'auto_rotate' },
+    ] },
+    { title: t.pages, items: [
+      {
+        act: 'ins', label: t.insertPdf, icon: 'insert', big: true, run: async () => {
+          const [f] = await pickFiles('application/pdf,.pdf');
+          if (!f) return;
+          files.add(f.name, await fileBytes(f));
+          await run('insert_pdf', { source: f.name, after: app.page });
+        },
       },
-    },
-    { act: 'ext', label: t.extract, icon: 'extract', run: () => run('extract_pages', { pages: sel() }) },
-    { tool: 'merge_documents' }, { tool: 'split_document' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'reverse_pages' }, { tool: 'n_up' }, { tool: 'booklet' }, { tool: 'overlay_pdf' }, { tool: 'remove_blank_pages' }, { tool: 'auto_rotate' },
+      { act: 'blank', label: t.insertBlank, icon: 'plus', run: () => run('insert_blank_pages', { after: app.page }, { quiet: true }) },
+      { act: 'dup', label: t.duplicate, icon: 'copy', run: () => run('duplicate_pages', { pages: sel() }, { quiet: true }) },
+      { act: 'ext', label: t.extract, icon: 'extract', run: () => run('extract_pages', { pages: sel() }) },
+      { act: 'del', label: t.del, icon: 'trash', run: () => deleteSelected() },
+      { tool: 'remove_blank_pages' }, { tool: 'reverse_pages' },
+    ] },
+    { title: t.g_combine, items: [{ tool: 'merge_documents', big: true }, { tool: 'split_document', big: true }, { tool: 'overlay_pdf' }] },
+    { title: t.g_size, items: [{ tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'n_up' }, { tool: 'booklet' }] },
   ],
   forms: [
-    { mode: 'field' }, { act: 'fill', label: t.fillForm, icon: 'form', run: () => showPanel('form') },
-    { tool: 'detect_form_fields' }, { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' },
+    { title: t.g_fill, items: [{ act: 'fill', label: t.fillForm, icon: 'form', big: true, run: () => { showPanel('form'); onShowTools(); } }] },
+    { title: t.g_fields, items: [{ mode: 'field', big: true }, { tool: 'detect_form_fields', big: true }, { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' }] },
   ],
   protect: [
-    { mode: 'redact' },
-    { tool: 'find_sensitive_data' }, { tool: 'redact' }, { tool: 'encrypt_pdf' }, { tool: 'decrypt_pdf' }, { tool: 'show_javascript' }, { tool: 'sanitize' },
-    { tool: 'sign_pdf' }, { tool: 'list_signing_certificates' }, { tool: 'verify_signatures' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
-    ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
+    { title: t.g_redact, items: [{ mode: 'redact', big: true }, { tool: 'find_sensitive_data' }, { tool: 'redact' }] },
+    { title: t.g_security, items: [{ tool: 'encrypt_pdf', big: true }, { tool: 'decrypt_pdf' }, { tool: 'show_javascript' }, { tool: 'sanitize' }] },
+    { title: t.g_sign, items: [
+      { tool: 'sign_pdf', big: true }, { tool: 'verify_signatures', big: true }, { tool: 'list_signing_certificates' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+      ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
+    ] },
   ],
   convert: [
-    { tool: 'ocr' }, { tool: 'fix_text_encoding' }, { tool: 'export_document' }, { tool: 'convert_to_pdf' }, { tool: 'images_to_pdf' }, { tool: 'export_images' },
-    { tool: 'extract_tables' }, { tool: 'compress_as_images' }, { tool: 'adjust_colors' }, { tool: 'optimize' }, { tool: 'repair' }, { tool: 'split_scanned_photos' }, { tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' },
-    { tool: 'check_accessibility' }, { tool: 'auto_tag' },
+    { title: t.g_recognize, items: [{ tool: 'ocr', big: true }, { tool: 'fix_text_encoding' }] },
+    { title: t.export, items: [{ tool: 'export_document', big: true }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
+    { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' }] },
+    { title: t.g_improve, items: [{ tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
+    { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' }] },
   ],
-  model3d: [{ mode: 'model3d' }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }],
+  model3d: [{ title: t.models3d, items: [{ mode: 'model3d', big: true }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }] }],
 };
 
 const CAT_TITLES: Record<Cat, string> = {
-  edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: categoryTitles.model3d,
+  view: t.r_view, edit: t.r_edit, comment: t.r_comment, pages: t.pages, forms: t.forms, protect: t.r_protect, convert: t.r_convert, model3d: categoryTitles.model3d,
 };
 
 /** Short toolbar labels; the dialog title keeps the full tool name. */
@@ -109,8 +174,11 @@ export function mountRibbon(el: HTMLElement, viewControls: Node[], showTools: ()
   onShowTools = showTools;
   catsEl = h('div', { class: 'rcats' });
   rowEl = h('div', { class: 'rrow' });
-  el.replaceChildren(h('div', { class: 'rtop' }, catsEl, h('span', { class: 'spacer' }), ...viewControls), rowEl);
+  el.replaceChildren(h('div', { class: 'rtop' }, catsEl, h('span', { class: 'spacer' }), h('span', { class: 'phoneonly' }, ...viewControls)), rowEl);
   renderRibbon();
+  let width = 0;
+  new ResizeObserver(() => { if (rowEl.clientWidth !== width) { width = rowEl.clientWidth; shrink(); } }).observe(rowEl);
+  document.addEventListener('pointerdown', (e) => { if (!(e.target as Element).closest?.('.rgroup.open')) closeGroups(); }, true);
 }
 
 function setCollapsed(on: boolean) {
@@ -136,32 +204,83 @@ export function renderRibbon() {
   }, collapsed ? '▾' : '▴'));
 
   defs ??= new Map(availableTools({ files: true, engine: true, ocr: true }).map((d) => [d.name, d]));
-  const buttons: Node[] = [];
-  let lastKind = '';
-  for (const it of CATS[current]) {
-    const kind = 'mode' in it ? 'mode' : 'act' in it ? 'act' : 'tool';
-    if (lastKind && kind !== lastKind && !(lastKind === 'mode' && kind === 'act')) buttons.push(h('span', { class: 'sep' }));
-    lastKind = kind;
-    if ('mode' in it) {
-      const label = (t as any)[`t_${it.mode}`] ?? it.mode;
-      buttons.push(h('button', { class: `rbtn${app.tool === it.mode ? ' active' : ''}`, title: label, onclick: () => app.setTool(it.mode) }, icon(it.mode), h('span', {}, label)));
-    } else if ('act' in it) {
-      buttons.push(h('button', { class: 'rbtn', title: it.label, onclick: () => void it.run() }, it.icon ? icon(it.icon) : null, h('span', {}, it.label)));
-    } else {
-      const def = defs.get(it.tool);
-      if (!def) continue;
-      const title = toolTitle(def.name, def.title);
-      const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
-      buttons.push(h('button', { class: 'rbtn cmd', 'aria-label': short, title: `${title}\n${toolDescription(def.name, def.description)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`)));
-    }
-  }
-  buttons.push(h('span', { class: 'sep' }), h('button', { class: 'rbtn cmd', title: t.allToolsTip, onclick: () => { showPanel('tools'); onShowTools(); } }, icon('alltools'), h('span', {}, t.allTools)));
+  shownItems = [];
+  const groups: HTMLElement[] = [...CATS[current], { title: '', items: [{ act: 'all', label: t.allTools, tip: t.allToolsTip, icon: 'alltools', big: true, run: () => { showPanel('tools'); onShowTools(); } }] } as Group]
+    .map((g) => {
+      const items = g.items.map(itemButton).filter((x) => !!x);
+      const body = h('div', { class: 'rgbody', onclick: (e: Event) => { if ((e.target as Element).closest('button')) closeGroups(); } }, ...items);
+      const first = items.find((x) => x.querySelector('svg'))?.querySelector('svg')?.outerHTML ?? '';
+      const el: HTMLElement = h('div', { class: 'rgroup', role: 'group', 'aria-label': g.title || t.allTools },
+        h('button', { class: 'rbtn big rgopen', title: g.title, 'aria-haspopup': 'true', onclick: () => openGroup(el) }, h('span', { html: first }), h('span', {}, `${g.title} ▾`)),
+        body, h('div', { class: 'rgtitle' }, g.title));
+      return el;
+    });
 
   const opts: Node[] = [];
   if (COLOR_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.color }, colorInput));
   if (WIDTH_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.width }, t.width, widthInput));
   if (SIZE_TOOLS.has(app.tool)) opts.push(h('label', { class: 'ropt', title: t.size }, t.size, sizeInput));
-  rowEl.replaceChildren(h('div', { class: 'rtools' }, ...buttons), opts.length ? h('div', { class: 'ropts' }, ...opts) : '');
+  rowEl.replaceChildren(h('div', { class: 'rtools' }, ...groups), opts.length ? h('div', { class: 'ropts' }, ...opts) : '');
+  syncRibbon();
+  shrink();
+}
+
+let shownItems: { el: HTMLButtonElement; it: { on?: () => boolean; off?: () => boolean } }[] = [];
+
+/** Pressed and disabled looks of the buttons, after the view changed. */
+export function syncRibbon() {
+  for (const { el, it } of shownItems) {
+    if (it.on) { const on = it.on(); el.classList.toggle('active', on); el.setAttribute('aria-pressed', String(on)); }
+    if (it.off) el.disabled = it.off();
+  }
+}
+
+function itemButton(it: Item): HTMLElement | undefined {
+  if ('node' in it) return h('div', { class: 'rnode' }, it.node());
+  const big = it.big ? ' big' : '';
+  if ('mode' in it) {
+    const label = (t as any)[`t_${it.mode}`] ?? it.mode;
+    return h('button', { class: `rbtn${big}${app.tool === it.mode ? ' active' : ''}`, title: label, 'aria-label': label, 'aria-pressed': String(app.tool === it.mode), onclick: () => app.setTool(it.mode) }, icon(it.mode), h('span', {}, label));
+  }
+  if ('act' in it) {
+    const el = h('button', { class: `rbtn${big}`, title: it.tip ? `${it.label}\n${it.tip}` : it.label, 'aria-label': it.label, onclick: () => void it.run() }, it.icon ? icon(it.icon) : null, h('span', {}, it.label));
+    if (it.on || it.off) shownItems.push({ el, it });
+    return el;
+  }
+  const def = defs!.get(it.tool);
+  if (!def) return undefined;
+  const title = toolTitle(def.name, def.title);
+  const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
+  return h('button', { class: `rbtn cmd${big}`, 'aria-label': short, title: `${title}\n${toolDescription(def.name, def.description)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`));
+}
+
+/* A narrow window: groups give up space one step at a time, from the right: big buttons become small, labels go,
+ * and at last the group is one button that opens it. */
+function shrink() {
+  const tools = rowEl.querySelector<HTMLElement>('.rtools');
+  if (!tools) return;
+  const groups = [...tools.querySelectorAll<HTMLElement>('.rgroup')];
+  groups.forEach((g) => g.classList.remove('s1', 's2', 's3', 'open'));
+  if (matchMedia('(max-width: 760px)').matches || !tools.clientWidth) return;
+  const fits = () => tools.scrollWidth <= tools.clientWidth;
+  for (const step of ['s1', 's2', 's3']) {
+    for (const g of [...groups].reverse()) {
+      if (fits()) return;
+      if (step !== 's3' || g.querySelectorAll('.rgbody > *').length > 1) g.classList.add(step);
+    }
+  }
+}
+
+const closeGroups = () => rowEl.querySelectorAll('.rgroup.open').forEach((g) => g.classList.remove('open'));
+
+function openGroup(g: HTMLElement) {
+  const was = g.classList.contains('open');
+  closeGroups();
+  if (was) return;
+  g.classList.add('open');
+  const b = g.getBoundingClientRect(), body = g.querySelector<HTMLElement>('.rgbody')!;
+  body.style.top = `${b.bottom + 2}px`;
+  body.style.left = `${Math.max(4, Math.min(b.left, innerWidth - body.offsetWidth - 8))}px`;
 }
 
 /** Icon of a toolbar command: its tool name, except where a drawing tool already uses that name. */
@@ -178,7 +297,8 @@ function openToolDialog(def: ToolDef) {
     onChanged: () => {
       (document.querySelector('.modal-bg') as HTMLElement | null)?.dispatchEvent(new MouseEvent('click'));
       if (def.name === 'add_attachment') {
-        showPanel('doc'); onShowTools(); toast(t.attachedHint, false, 6000);
+        if (matchMedia('(max-width: 760px)').matches) { showPanel('doc'); onShowTools(); } else showLeft('attachments');
+        toast(t.attachedHint, false, 6000);
         // the panel re-renders after the change: bring the attachment list into view, briefly marked
         let tries = 0;
         const reveal = () => {

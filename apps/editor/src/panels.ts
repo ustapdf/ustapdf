@@ -1,9 +1,9 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
-import { availableTools, document as docOps, forms, annotations, model3d as m3d, toolJsonSchema, ToolDef, ToolResult } from '@ustapdf/core';
+import { availableTools, document as docOps, forms, annotations, model3d as m3d, restrictionsOf, toolJsonSchema, type DocEntry, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
-import { fileBytes, h, run } from './ui';
+import { fileBytes, h, run, toast } from './ui';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
@@ -336,13 +336,7 @@ async function docPanel() {
   const d = activeDoc();
   if (!d) return body.replaceChildren(h('div', { class: 'desc' }, '—'));
   const key = shownKey;
-  const [info, outline, atts, ann, models] = await Promise.all([
-    docOps.getInfo(d.bytes),
-    docOps.getOutline(d.bytes).catch(() => []),
-    docOps.listAttachments(d.bytes).catch(() => []),
-    annotations.listAnnotations(d.bytes).catch(() => []),
-    m3d.list3dModels(d.bytes).catch(() => []),
-  ]);
+  const info = await docOps.getInfo(d.bytes);
   if (key !== shownKey) return;
   const wrap = h('div', { style: { display: 'grid', gap: '14px' } });
 
@@ -371,31 +365,47 @@ async function docPanel() {
   });
   wrap.append(h('section', {}, h('h4', {}, t.metadata), metaForm));
 
-  // outline
-  const tree = (items: docOps.OutlineItem[]): HTMLElement => h('ul', { class: 'tree' }, ...items.map((i) => h('li', {},
-    h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); if (i.page) app.goto(i.page); } }, i.title),
-    i.children?.length ? tree(i.children) : null)));
-  wrap.append(h('section', {}, h('h4', {}, `${t.outline} (${info.outlineCount})`), outline.length ? tree(outline) : h('div', { class: 'desc' }, '—')));
-
-  // annotations
-  const visible = ann.filter((a) => a.type !== 'Widget' && a.type !== 'Popup');
-  wrap.append(h('section', {}, h('h4', {}, `${t.annotations} (${visible.length})`),
-    visible.length ? h('ul', { class: 'tree' }, ...visible.slice(0, 200).map((a) => h('li', {},
-      h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); app.goto(a.page, [a.rect]); } }, `p${a.page} ${a.type}${a.contents ? `: ${a.contents.slice(0, 60)}` : ''}${a.url ? ` → ${a.url}` : ''}`),
-      ' ', h('button', { class: 'link', title: t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')))) : h('div', { class: 'desc' }, '—')));
-
-  // attachments
-  wrap.append(h('section', { id: 'doc-attachments' }, h('h4', {}, `${t.attachments} (${atts.length})`),
-    atts.length ? h('ul', { class: 'tree' }, ...atts.map((a) => h('li', {},
-      h('a', { href: '#', onclick: async (e: Event) => { e.preventDefault(); download(a.name, await docOps.getAttachment(d.bytes, a.name)); } }, `${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`)))) : h('div', { class: 'desc' }, '—')));
-
-  // 3D models
-  wrap.append(h('section', {}, h('h4', {}, `${t.models3d} (${models.length})`),
-    models.length ? h('ul', { class: 'tree' }, ...models.map((m) => h('li', {},
-      h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); app.goto(m.page, [m.rect]); } }, `p${m.page} ${m.name} (${m.format.toUpperCase()}, ${m.kind})`),
-      ' ', h('button', { class: 'link', title: t.export, onclick: async () => { const x = await m3d.get3dModel(d.bytes, m.page, m.index); download(m.name, x.bytes); } }, '⬇')))) : h('div', { class: 'desc' }, '—')));
-
+  // bookmarks, comments, attachments and 3D models are in the left panel; a phone has no room for its icon bar
+  if (matchMedia('(max-width: 760px)').matches) wrap.append(...await Promise.all((['outline', 'annotations', 'attachments', 'models'] as DocSection[]).map((k) => docSection(k, d))));
+  if (key !== shownKey) return;
   body.replaceChildren(wrap);
+}
+
+export type DocSection = 'outline' | 'annotations' | 'attachments' | 'models';
+
+/** One list of the document: bookmarks, comments, attachments or 3D models. */
+export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLElement> {
+  const section = (title: string, n: number, list: () => HTMLElement, id?: string) =>
+    h('section', id ? { id } : {}, h('h4', {}, `${title} (${n})`), n ? list() : h('div', { class: 'desc' }, '—'));
+  const link = (text: string, fn: () => unknown) => h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void fn(); } }, text);
+  if (kind === 'outline') {
+    const outline = await docOps.getOutline(d.bytes).catch(() => []);
+    const count = (items: docOps.OutlineItem[]): number => items.reduce((a, i) => a + 1 + count(i.children ?? []), 0);
+    const tree = (items: docOps.OutlineItem[]): HTMLElement => h('ul', { class: 'tree' }, ...items.map((i) => h('li', {},
+      link(i.title, () => { if (i.page) app.goto(i.page); }), i.children?.length ? tree(i.children) : null)));
+    return section(t.outline, count(outline), () => tree(outline));
+  }
+  if (kind === 'annotations') {
+    const list = (await annotations.listAnnotations(d.bytes).catch(() => [])).filter((a) => a.type !== 'Widget' && a.type !== 'Popup');
+    return section(t.annotations, list.length, () => h('ul', { class: 'tree' }, ...list.slice(0, 200).map((a) => h('li', {},
+      link(`p${a.page} ${a.type}${a.contents ? `: ${a.contents.slice(0, 60)}` : ''}${a.url ? ` → ${a.url}` : ''}`, () => app.goto(a.page, [a.rect])),
+      ' ', h('button', { class: 'link', title: t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')))));
+  }
+  if (kind === 'attachments') {
+    const atts = await docOps.listAttachments(d.bytes).catch(() => []);
+    return section(t.attachments, atts.length, () => h('ul', { class: 'tree' }, ...atts.map((a) => h('li', {},
+      link(`${a.name} (${Math.max(1, Math.round(a.size / 1024))} KB)`, async () => {
+        if (restrictionsOf(d.bytes)?.copying === false) return toast(`🔒 ${t.noCopy}`, true);
+        download(a.name, await docOps.getAttachment(d.bytes, a.name));
+      })))), 'doc-attachments');
+  }
+  const models = await m3d.list3dModels(d.bytes).catch(() => []);
+  return section(t.models3d, models.length, () => h('ul', { class: 'tree' }, ...models.map((m) => h('li', {},
+    link(`p${m.page} ${m.name} (${m.format.toUpperCase()}, ${m.kind})`, () => app.goto(m.page, [m.rect])),
+    ' ', h('button', { class: 'link', title: t.export, onclick: async () => {
+      if (restrictionsOf(d.bytes)?.copying === false) return toast(`🔒 ${t.noCopy}`, true);
+      const x = await m3d.get3dModel(d.bytes, m.page, m.index); download(m.name, x.bytes);
+    } }, '⬇')))));
 }
 
 /* ------------------------------------------------------------------ Form tab */

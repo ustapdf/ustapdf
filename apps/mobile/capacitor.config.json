@@ -1,0 +1,9 @@
+{
+  "appId": "org.ustapdf.editor",
+  "appName": "UstaPDF",
+  "webDir": "../editor/dist",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

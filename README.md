@@ -13,7 +13,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İnternete yalnızca şu durumlarda çıkılır:
 
-- **Yapay zekâ asistanı:** editördeki asistanı kullandığınızda, istediğiniz bilgiler Anthropic API'sine gönderilir.
+- **Yapay zekâ asistanı:** editördeki asistanı kullandığınızda, istediğiniz bilgiler seçtiğiniz sağlayıcıya (Anthropic, OpenAI, Google Gemini) gönderilir. Bu bilgisayarda çalışan bir model (Ollama, LM Studio) seçerseniz dışarı çıkmaz.
 - **Zaman damgası ve LTV:** belgenin yalnızca özeti (hash) zaman damgası sunucusuna gider. Sertifika iptal bilgisi (OCSP/CRL) sertifikada yazan adreslerden indirilir.
 - **veraPDF kurulumu:** ilk kullanımda bir kez indirilir (aşağıya bakın).
 
@@ -126,6 +126,7 @@ Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışı
 - **Windows:** Microsoft Store'dan (yayımlandığında) ya da [Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından `UstaPDF Setup <sürüm>.exe` (kurulum) veya `UstaPDF <sürüm>.exe` (taşınabilir).
 - **macOS:** `.dmg`. Uygulama henüz Apple tarafından imzalanmadığı için ilk açılışta Sistem Ayarları → Gizlilik ve Güvenlik → "Yine de Aç" gerekir.
 - **Linux:** `.AppImage` veya `.deb`.
+- **Android (deneme aşamasında):** `.apk`, Android 8 ve sonrası. Kaynaktan derlemek için Android SDK ve JDK 21 kurulu olmalıdır: `npm run android`.
 
 Windows sürümleri için [SignPath Foundation](https://signpath.org/) ücretsiz kod imzalama programına başvurulmuştur; onaylandığında imzalama kuralları [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) dosyasındaki gibi olacaktır. *Windows builds: application submitted to the SignPath Foundation free code signing program (free code signing provided by SignPath.io, certificate by SignPath Foundation, once approved).*
 
@@ -276,10 +277,12 @@ npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşı
 
 ### Yapay zekâ asistanı
 
-Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü olarak da inceleyebilir. Kendi Anthropic API anahtarınızla çalışır. Anahtar yalnızca bu tarayıcıda (localStorage) saklanır ve istekler doğrudan `api.anthropic.com` adresine gider.
+Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü olarak da inceleyebilir. Kendi API anahtarınızla çalışır. Anahtar yalnızca bu tarayıcıda (localStorage) saklanır ve istekler doğrudan seçtiğiniz sağlayıcıya gider.
 
-- **Modeller:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
-- **Yedek model (fallback) açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.
+- **Sağlayıcılar:** Anthropic (varsayılan), OpenAI, Google Gemini ve OpenAI uyumlu sunucular (Ollama, LM Studio, OpenRouter). Uyumlu sunucuda adres ve model adı yazılır. Güvenlik nedeniyle yalnızca bu bilgisayardaki sunuculara ve `openrouter.ai` adresine bağlanılır.
+- **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 108 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
+- **Claude modelleri:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
+- **Yedek model (fallback) Claude'da açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai-anthropic.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.
 
 ## 3B ve Acrobat
 
@@ -361,7 +364,7 @@ Uygulamayı dağıtırken bu kütüphanelerin lisans metinlerini de eklemeniz ge
 UstaPDF is a free, MIT-licensed PDF editor (web and desktop) with an MCP server. Claude, or any other MCP client, can use it to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag, compare and repair PDFs, and to embed 3D models, using 108 tools.
 
 - **Live bridge:** while the editor is open, the AI's edits appear in it immediately, and the editor reports what the user is looking at and what they have selected.
-- **Built-in assistant:** the editor includes its own Claude assistant. It uses the user's own API key, defaults to Claude Opus 5.5, and has server-side refusal fallback enabled.
+- **Built-in assistant:** the editor includes its own assistant. It runs on Claude (default: Opus 5.5, with server-side refusal fallback), OpenAI, Google Gemini, or an OpenAI-compatible server (Ollama, LM Studio, OpenRouter), with the user's own API key.
 - **Setup:** add `npx -y @ustapdf/mcp@latest` as an MCP server in Claude Desktop, Claude Code or any MCP client (Node.js 20+). Desktop installers are on the Releases page. From source: `npm install && npm run build`, then `node packages/mcp/dist/cli.js`.
 - **Beyond editing:**
   - Office ↔ PDF conversion: LibreOffice when installed, otherwise a built-in converter that draws charts, headers/footers with page fields, and footnotes.

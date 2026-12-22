@@ -1,14 +1,19 @@
+import { isAndroid } from './android'; // first: sets window.ustapdfDesktop before ./app reads it
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, restrictionsOf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
-import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
+import { ask, fileBytes, h, icon, modal, pickFiles, run, toast, unlock } from './ui';
+import { applyFit, clearMarks, fitWidth, flash, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
+import { percent, pageBox, setPercent } from './controls';
+import { mountLeft, refreshLeft, syncLeft } from './leftbar';
+import { mountRulers, redraw as redrawRulers } from './rulers';
+import { mountStatus, syncStatus } from './status';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
-import { mountRibbon, renderRibbon } from './ribbon';
+import { mountRibbon, renderRibbon, syncRibbon } from './ribbon';
 import { bridge, startBridge } from './bridge';
 import { editorValidator } from './validator';
 import { showHelp } from './help';
@@ -41,7 +46,6 @@ ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflo
 /* ------------------------------------------------------------------ layout */
 
 const root = document.getElementById('app')!;
-const pageInd = h('input', { class: 'pageind', title: t.page, style: { width: '74px', textAlign: 'center' } }) as HTMLInputElement;
 const zoomInd = h('button', { title: t.fitWidth, onclick: () => fitWidth(), style: { minWidth: '58px' } });
 const undoBtn = h('button', { title: `${t.undo} (Ctrl+Z)`, onclick: () => undo() }, '↶') as HTMLButtonElement;
 const redoBtn = h('button', { title: `${t.redo} (Ctrl+Y)`, onclick: () => redo() }, '↷') as HTMLButtonElement;
@@ -51,13 +55,29 @@ const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });
 const viewer = h('div', { class: 'viewer' });
+const viewwrap = h('div', { class: 'viewwrap' }, viewer);
+const leftbar = h('div', { class: 'leftbar' });
+const lpane = h('div', { class: 'lpane' });
+const status = h('div', { class: 'statusbar' });
 const right = h('div', { class: 'rightpanel' });
-const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, thumbs, viewer, right);
+const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, leftbar, thumbs, lpane, viewwrap, right);
+// on a phone the panels cover the page, so they start closed whatever was saved
+const narrow = matchMedia('(max-width: 760px)');
+if (narrow.matches) main.classList.add('noside', 'nothumbs');
 /** Show or hide a side panel; the button shows whether it is open. */
 function panelToggle(cls: string, key: string, tip: string, ic: string) {
   const b = h('button', { class: 'ptoggle', title: tip, 'aria-label': tip }, icon(ic)) as HTMLButtonElement;
   const sync = () => b.setAttribute('aria-pressed', String(!main.classList.contains(cls)));
-  b.onclick = () => { main.classList.toggle(cls); localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1'); sync(); };
+  b.onclick = () => {
+    main.classList.toggle(cls);
+    if (narrow.matches) { // one panel at a time on a phone
+      const other = cls === 'noside' ? 'nothumbs' : 'noside';
+      if (!main.classList.contains(cls)) main.classList.add(other);
+      thumbsBtn?.sync(); sideBtn?.sync();
+    } else localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1');
+    sync();
+    syncLeft();
+  };
   sync();
   return Object.assign(b, { sync });
 }
@@ -70,6 +90,10 @@ const topbar = h('div', { class: 'topbar' },
   h('button', { title: t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, `＋ ${t.newDoc}`),
   h('button', { title: `${t.save} (Ctrl+S)`, onclick: () => app.save() }, `💾 ${t.save}`),
   h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
+  ...(isAndroid ? [h('button', {
+    title: lang === 'tr' ? 'Paylaş' : 'Share',
+    onclick: () => { const d = activeDoc(); if (d) void (window as any).ustapdfDesktop.share(d.name, d.bytes).catch((e: Error) => toast(e.message, true)); },
+  }, lang === 'tr' ? '📤 Paylaş' : '📤 Share')] : []),
   h('span', { class: 'sep' }),
   undoBtn, redoBtn,
   h('span', { class: 'spacer' }),
@@ -80,21 +104,35 @@ const topbar = h('div', { class: 'topbar' },
     ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
   thumbsBtn, sideBtn);
 
-root.replaceChildren(topbar, ribbon, tabs, main);
+root.replaceChildren(topbar, ribbon, tabs, main, status);
 mountViewer(viewer);
+mountRulers(viewwrap, viewer);
+mountStatus(status, viewer);
+mountLeft(leftbar, lpane, main, (open) => {
+  main.classList.toggle('nothumbs', !open);
+  localStorage.setItem('ustapdf.thumbs', open ? '1' : '0');
+  thumbsBtn.sync();
+  syncLeft();
+});
 mountThumbs(thumbs);
 mountPanels(right);
 mountRibbon(ribbon, [
-  pageInd,
+  pageBox(),
   h('span', { class: 'sep' }),
   h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
   zoomInd,
   h('button', { title: t.zoomIn, onclick: () => setZoom(app.zoom * 1.2) }, '+'),
-], () => { main.classList.remove('noside'); localStorage.setItem('ustapdf.side', '1'); sideBtn.sync(); });
+], () => {
+  main.classList.remove('noside');
+  if (narrow.matches) { main.classList.add('nothumbs'); thumbsBtn.sync(); } else localStorage.setItem('ustapdf.side', '1');
+  sideBtn.sync();
+});
 
 /* ------------------------------------------------------------------ tools */
 
 app.setTool = (tl) => {
+  // the drawing tools work on the page as it is in the document
+  if (tl !== 'select' && tl !== 'hand' && app.viewRot) { void turnView(-app.viewRot); toast(t.turnedBack); }
   app.tool = tl;
   renderRibbon();
   updateOverlays();
@@ -114,6 +152,7 @@ function renderTabs() {
     onclick: () => { if (d.id !== ws.activeId) ws.activate(d.id, 'ui'); },
   },
   d.dirty ? h('span', { class: 'dirty', title: t.unsaved }, '●') : null,
+  restrictionsOf(d.bytes) ? h('button', { class: 'lock', title: t.unlockTip, onclick: (e: Event) => { e.stopPropagation(); if (d.id !== ws.activeId) ws.activate(d.id, 'ui'); void unlock(); } }, '🔒') : null,
   d.name,
   h('button', { class: 'x', title: t.close, onclick: (e: Event) => { e.stopPropagation(); closeDoc(d.id); } }, '✕'))));
   const d = activeDoc();
@@ -124,17 +163,12 @@ function renderTabs() {
 
 function updateStatus() {
   const d = activeDoc();
-  if (document.activeElement !== pageInd) pageInd.value = d ? `${app.page} / ${d.pageCount}` : '';
-  zoomInd.textContent = `${Math.round(app.zoom * 100)}%`;
+  zoomInd.textContent = d ? `${percent()}%` : '';
+  syncStatus();
+  syncRibbon();
+  redrawRulers();
   markCurrent();
 }
-
-pageInd.addEventListener('focus', () => { pageInd.value = String(app.page); pageInd.select(); });
-pageInd.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { app.goto(Number(pageInd.value) || 1); pageInd.blur(); }
-  e.stopPropagation();
-});
-pageInd.addEventListener('blur', updateStatus);
 
 const prevView = app.viewChanged;
 app.viewChanged = () => { prevView(); updateStatus(); };
@@ -147,6 +181,7 @@ function scheduleRefresh() {
     app.refreshViewer();
     void renderThumbs();
     app.refreshPanels();
+    void refreshLeft();
     updateStatus();
   });
 }
@@ -174,8 +209,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   }
   files.add(name, bytes);
   let r = await callTool('open_pdf', { base64: toBase64(bytes), name }, ctx);
-  while (r.isError && /password/i.test(r.text)) {
-    const pw = await ask(`${name}: ${t.password}`);
+  for (let title = t.password; r.isError && /password/i.test(r.text); title = t.wrongPassword) {
+    const pw = await ask(`${name}: ${title}`, '', '', false, true);
     if (pw === null) return;
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
@@ -185,6 +220,7 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
   if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  if ((r.data as { restricted?: unknown } | undefined)?.restricted) toast(`🔒 ${t.restrictedOpen}`, false, 7000);
   // text that copies as garbage (fonts without a character map): offer the OCR fix, it takes a while
   if ((r.data as { brokenText?: boolean } | undefined)?.brokenText) {
     void modal(t.brokenTextTitle, h('p', {}, t.brokenText), [
@@ -210,7 +246,7 @@ app.save = async (saveAs = false) => {
     const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
+    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -280,12 +316,17 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); searchInput.focus(); return; }
   if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); setZoom(app.zoom * 1.2); return; }
   if (mod && e.key === '-') { e.preventDefault(); setZoom(app.zoom / 1.2); return; }
+  if (mod && e.key === '0') { e.preventDefault(); applyFit('page'); return; }
+  if (mod && e.key === '1') { e.preventDefault(); setPercent(100); return; }
+  if (mod && e.key === '2') { e.preventDefault(); applyFit('width'); return; }
+  if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); void goView(e.key === 'ArrowLeft' ? -1 : 1); return; }
+  if (!mod && (e.key === 'Home' || e.key === 'End') && activeDoc()) { e.preventDefault(); app.goto(e.key === 'Home' ? 1 : activeDoc()!.pageCount); return; }
   if (e.key === 'Delete' && app.selPages.size) { void deleteSelected(); return; }
   if (e.key === 'Escape') { app.setTool('select'); return; }
   if (!mod && !e.altKey && e.key.toLowerCase() === 'h') { app.setTool(app.tool === 'hand' ? 'select' : 'hand'); return; }
   if (e.key === ' ' && !e.repeat) { e.preventDefault(); document.body.classList.add('space-pan'); return; }
-  if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { const d = activeDoc(); if (d && app.page < d.pageCount) app.goto(app.page + 1); return; }
-  if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { if (app.page > 1) app.goto(app.page - 1); return; }
+  if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { e.preventDefault(); stepPage(1); return; }
+  if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { e.preventDefault(); stepPage(-1); return; }
 });
 
 document.addEventListener('keyup', (e) => { if (e.key === ' ') document.body.classList.remove('space-pan'); });
@@ -327,7 +368,9 @@ initWatchedFolders();
 watchBridge();
 initUpdates();
 let versionWarned = false;
-startBridge((on, v) => {
+// the MCP bridge talks to a local UstaPDF MCP server; a phone has none
+if (isAndroid) bridgePill.remove();
+else startBridge((on, v) => {
   // after an update the AI app may still run the old MCP server (it starts it and keeps it until it restarts)
   const client = clientDisplayName(v?.client) ?? t.aiClient;
   const fill = (s: string) => s.replace(/\{client\}/g, client).replace('{server}', v?.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD));

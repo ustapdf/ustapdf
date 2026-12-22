@@ -1,6 +1,6 @@
 import { PDFArray, PDFDict, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFStream, PDFString, decodePDFRawStream } from '@cantoo/pdf-lib';
 import { pageFrame, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 import { readU3D, writeU3D } from './u3d.js';
 import { bounds, c2w, meshFromModel, renderPoster } from './meshio.js';
 
@@ -189,13 +189,13 @@ function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
 }
 
 export async function list3dModels(bytes: Uint8Array, pages?: string): Promise<Model3DInfo[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   return scan(doc, pages).map(({ bytes: _b, raw: _r, ...info }) => info);
 }
 
 /** The model file (the original one for UstaPDF models), or with `stream: true` the U3D/PRC stream Acrobat reads. */
 export async function get3dModel(bytes: Uint8Array, page: number, index?: number, o: { stream?: boolean } = {}): Promise<{ info: Model3DInfo; bytes: Uint8Array }> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   const all = scan(doc, String(page));
   const m = index === undefined ? all[0] : all.find((x) => x.index === index);
   if (!m) throw new PdfToolError(`No 3D model on page ${page}${index !== undefined ? ` with index ${index}` : ''}`);

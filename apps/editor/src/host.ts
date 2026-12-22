@@ -62,6 +62,9 @@ export class BrowserFiles implements FileHost {
 }
 
 export function download(name: string, bytes: Uint8Array, mime = 'application/octet-stream') {
+  // the Android WebView ignores <a download>: ask where to save instead (see android.ts)
+  const native = (window as any).ustapdfDesktop?.downloadFile as ((n: string, b: Uint8Array, m: string) => Promise<unknown>) | undefined;
+  if (native) return void native(name, bytes, name.endsWith('.pdf') ? 'application/pdf' : mime).catch((e: Error) => console.warn(e));
   const blob = new Blob([bytes as BlobPart], { type: name.endsWith('.pdf') ? 'application/pdf' : mime });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);

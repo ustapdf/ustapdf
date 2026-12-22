@@ -3,6 +3,7 @@ export * from './build.js';
 export * from './fonts.js';
 export * from './engine.js';
 export * from './workspace.js';
+export * from './restrict.js';
 export * from './tools.js';
 export * from './workflows.js';
 export * as pages from './ops/pages.js';

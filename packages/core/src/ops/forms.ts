@@ -4,7 +4,7 @@ import {
 import { FieldValueError, calculationOrder, describeScripts, displayValue, normalizeInput, readFieldScripts, runCalculations, type FieldScripts } from './formscript.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parseColor, parsePages, PdfToolError, round } from '../util.js';
-import { load, save } from './common.js';
+import { load, save, loadToRead } from './common.js';
 
 export interface FieldInfo {
   name: string;
@@ -59,7 +59,7 @@ function widgetsOf(doc: PDFDocument, f: PDFField) {
 }
 
 export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
-  const doc = await load(bytes);
+  const doc = await loadToRead(bytes);
   let fields: PDFField[] = [];
   try { fields = doc.getForm().getFields(); } catch { return []; }
   const scripts = readFieldScripts(doc);

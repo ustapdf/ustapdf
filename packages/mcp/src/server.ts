@@ -1,6 +1,6 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { availableTools, BUILD, callTool, document, engineOps, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
+import { availableTools, BUILD, callTool, document, engineOps, restrictionsOf, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
 import type { EditorBridge } from './bridge.js';
 
 export const SERVER_INSTRUCTIONS = `UstaPDF: a complete PDF editor for AI agents.
@@ -147,6 +147,7 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
     title: 'Page text', description: 'Plain text of one page ("all" for every page)', mimeType: 'text/plain',
   }, async (uri, { id, page }) => {
     const d = ctx.ws.get(String(id));
+    if (restrictionsOf(d.bytes)?.copying === false) throw new Error(`"${d.name}" is restricted: its author does not allow copying its content`);
     const res = await engineOps.extractText(ctx.engine, d.bytes, String(page));
     return { contents: [{ uri: uri.href, mimeType: 'text/plain', text: res.map((p) => (res.length > 1 ? `--- page ${p.page} ---\n` : '') + p.text).join('\n\n') }] };
   });

@@ -19,10 +19,11 @@
     "vendor": "node scripts/vendor-verapdf.mjs",
     "dist:store": "npm run build && node scripts/vendor-verapdf.mjs --platform win32 && node scripts/vendor-mcpb.mjs --platform win32 && node scripts/dist-store.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "test": "node test/watch.cjs"
+    "test": "node test/watch.cjs && tsx test/ai.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
+    "@capacitor/core": "^9.2.0",
     "@types/three": "^0.187.0",
     "@ustapdf/core": "0.2.0",
     "electron": "45.8.1",

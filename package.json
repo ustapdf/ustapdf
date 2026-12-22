@@ -8,7 +8,8 @@
   "workspaces": [
     "packages/core",
     "packages/mcp",
-    "apps/editor"
+    "apps/editor",
+    "apps/mobile"
   ],
   "scripts": {
     "build": "npm run build -w @ustapdf/core && npm run build -w @ustapdf/mcp && npm run build -w @ustapdf/editor",
@@ -17,7 +18,8 @@
     "test": "npm run test -w @ustapdf/mcp && npm run test -w @ustapdf/editor",
     "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor",
     "mcpb": "node packaging/mcpb/build.mjs",
-    "docs": "node scripts/tools-doc.mjs"
+    "docs": "node scripts/tools-doc.mjs",
+    "android": "npm run apk -w @ustapdf/mobile"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",

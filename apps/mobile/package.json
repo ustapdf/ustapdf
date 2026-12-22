@@ -1,0 +1,19 @@
+{
+  "name": "@ustapdf/mobile",
+  "version": "0.2.0",
+  "description": "UstaPDF for Android (Capacitor shell around the editor)",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "sync": "npm run build -w @ustapdf/editor && cap sync android",
+    "apk": "npm run sync && node scripts/gradle.mjs assembleDebug",
+    "apk:release": "npm run sync && node scripts/gradle.mjs assembleRelease",
+    "bundle": "npm run sync && node scripts/gradle.mjs bundleRelease",
+    "open": "cap open android"
+  },
+  "devDependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/cli": "9.2.0",
+    "@capacitor/core": "9.2.0"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">UstaPDF</string>
+    <string name="title_activity_main">UstaPDF</string>
+    <string name="package_name">org.ustapdf.editor</string>
+    <string name="custom_url_scheme">org.ustapdf.editor</string>
+</resources>

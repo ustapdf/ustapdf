@@ -162,6 +162,29 @@ async function main() {
   await call('open_pdf', { path: 'korumali.pdf', password: 'gizli123', name: 'acilan.pdf' });
   await call('decrypt_pdf', { path: 'korumali.pdf', password: 'gizli123' });
 
+  // restricted: opens without a password, stays protected, the owner password unlocks it
+  await call('select_document', { doc: 'acilan.pdf' });
+  const own = await call('encrypt_pdf', { ownerPassword: 'sahip', permissions: { copying: false } });
+  await call('save_pdf', { doc: (own.data as any)?.id, path: 'kisitli.pdf' });
+  const lim = await call('open_pdf', { path: 'kisitli.pdf', name: 'kisitli-acik.pdf' });
+  const limId = (lim.data as any)?.id;
+  check((lim.data as any)?.restricted?.copying === false && /Restricted/.test(lim.text), 'a restricted PDF opens without a password and says so');
+  await call('render_page', { doc: limId, page: 1, dpi: 40 });
+  await call('search_text', { doc: limId, query: 'a' });
+  await call('get_info', { doc: limId });
+  await call('list_annotations', { doc: limId });
+  for (const [n, a] of [['rotate_pages', { angle: 90 }], ['get_text', {}], ['compress_as_images', {}], ['optimize', {}], ['repair', {}], ['encrypt_pdf', { ownerPassword: 'x' }], ['run_pipeline', { steps: [{ tool: 'compress_as_images' }] }], ['merge_documents', { sources: [{ doc: limId }, { doc: 'acilan.pdf' }] }]] as [string, any][]) {
+    const r = await call(n, { ...(n === 'merge_documents' ? {} : { doc: limId }), ...a }, true);
+    check(/restricted/i.test(r.text), `${n} is refused on a restricted PDF`);
+  }
+  await call('compare_documents', { a: 'kisitli.pdf', b: 'acilan.pdf' }, true);
+  await call('save_pdf', { doc: limId, path: 'kisitli-kopya.pdf' });
+  check(Buffer.compare(await fs.readFile(path.join(out, 'kisitli.pdf')), await fs.readFile(path.join(out, 'kisitli-kopya.pdf'))) === 0, 'saving a restricted PDF keeps its protection');
+  await call('decrypt_pdf', { doc: limId, password: '' }, true);
+  await call('decrypt_pdf', { doc: limId, password: 'yanlis' }, true);
+  await call('decrypt_pdf', { doc: limId, password: 'sahip' });
+  await call('rotate_pages', { doc: limId, angle: 90 });
+
   // convert
   await call('select_document', { doc: 'rapor.pdf' });
   await call('compress_as_images', { pages: '1', dpi: 80 });

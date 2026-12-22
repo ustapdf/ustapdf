@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/mcp/package.json packages/mcp/
 COPY apps/editor/package.json apps/editor/
+COPY apps/mobile/package.json apps/mobile/
 RUN npm ci
 COPY . .
 RUN npm run build \

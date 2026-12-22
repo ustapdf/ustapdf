@@ -1914,6 +1914,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
   const snapshot = { bytes: d.bytes, history: [...d.history], future: [...d.future] };
   const log: string[] = [];
   const images: ToolImage[] = [];
+  const results: unknown[] = []; // each step's data, in order
   for (const [i, step] of steps.entries()) {
     const t = toolMap.get(step.tool);
     try {
@@ -1925,6 +1926,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
       if (r.isError) throw new PdfToolError(r.text);
       log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
       if (r.images) images.push(...r.images);
+      results.push(r.data);
     } catch (e: any) {
       await ctx.ws.restore(d, snapshot, ctx.origin);
       const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : e?.message ?? String(e);
@@ -1937,7 +1939,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
     const first = d.history[snapshot.history.length];
     d.history.splice(snapshot.history.length, added, { ...first, label: label ?? `pipeline (${steps.length} steps)` });
   }
-  return { text: `✓ ${label ? `${label} finished` : 'Pipeline finished'} (${steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined };
+  return { text: `✓ ${label ? `${label} finished` : 'Pipeline finished'} (${steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined, data: { results } };
 }
 
 const pipeline = tool({

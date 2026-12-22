@@ -8,6 +8,7 @@ import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
 import { open3dViewer } from './viewer3d';
 import { drawGuides, snapPoint } from './rulers';
+import { editWarning, taskCards } from './tasks';
 
 export interface PageView {
   n: number;
@@ -546,6 +547,7 @@ function welcome() {
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: () => document.dispatchEvent(new CustomEvent('ustapdf:open')) }, t.chooseFile),
         h('button', { onclick: () => run('create_pdf', { pages: 1 }) }, t.createBlank))),
+    taskCards(),
     h('small', { class: 'welcome-privacy' }, t.privacy));
 }
 
@@ -1123,8 +1125,9 @@ function editLines(v: PageView, lines: TextLine[]) {
       return [{ tool: 'replace_text', args: { find, replace, pages: String(v.n), limit: 1, area: { x: l.rect.x - pad, y: l.rect.y - pad, width: l.rect.width + pad * 2, height: l.rect.height + pad * 2 } } }];
     });
     if (!steps.length) return;
-    if (steps.length === 1) await run(steps[0].tool, steps[0].args, { quiet: true });
-    else await run('run_pipeline', { steps }, { quiet: true });
+    const r = steps.length === 1 ? await run(steps[0].tool, steps[0].args, { quiet: true }) : await run('run_pipeline', { steps }, { quiet: true });
+    // say so when the result is not simply the old line with new words
+    if (!r.isError) editWarning(r);
   };
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void commit(); }

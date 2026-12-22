@@ -22,6 +22,7 @@ import { initWatchedFolders } from './workflows';
 import { watchBridge } from './activity';
 import { connectDialog } from './connect';
 import { initUpdates } from './update';
+import { initTasks, offerOcr } from './tasks';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -204,20 +205,21 @@ function closeDoc(id: string) {
 
 /* ------------------------------------------------------------------ open / save */
 
-async function openBytes(bytes: Uint8Array, name: string, path?: string) {
+/** Opens a PDF as the active document; resolves to open_pdf's data. offers=false: the caller decides what to suggest. */
+async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean } = {}): Promise<Record<string, any> | undefined> {
   if (!isPdf(bytes)) {
     files.add(name, bytes);
     toast(`📎 ${name}`);
-    return;
+    return undefined;
   }
   files.add(name, bytes);
   let r = await callTool('open_pdf', { base64: toBase64(bytes), name }, ctx);
   for (let title = t.password; r.isError && /password/i.test(r.text); title = t.wrongPassword) {
     const pw = await ask(`${name}: ${title}`, '', '', false, true);
-    if (pw === null) return;
+    if (pw === null) return undefined;
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
-  if (r.isError) return toast(r.text, true);
+  if (r.isError) { toast(r.text, true); return undefined; }
   const sigs = (r.data as { signatures?: number } | undefined)?.signatures;
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   // opening a file is not a change: only edits make a document "unsaved"
@@ -231,7 +233,15 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string) {
       { label: t.fixText, primary: true, onClick: () => { void run('fix_text_encoding', {}); } },
     ]);
   }
+  const data = (r.data ?? {}) as Record<string, any>;
+  // a scan: offer to read its text (not for restricted or signed documents, which OCR would change)
+  if (data.scanned && o.offers !== false && !data.restricted && !sigs) offerOcr();
+  return data;
 }
+initTasks({
+  open: openBytes,
+  showSide: () => { main.classList.remove('noside'); if (narrow.matches) main.classList.add('nothumbs'); thumbsBtn.sync(); sideBtn.sync(); },
+});
 
 async function openDialog() {
   if (desktop) {

@@ -8,6 +8,7 @@ import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
 import { recorder } from './recorder';
+import { conversionReport, effectsBox, qualityBox } from './tasks';
 import { activityPanel } from './activity';
 
 type Tab = 'ai' | 'tools' | 'flows' | 'log' | 'doc' | 'form';
@@ -253,9 +254,15 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   refresh();
   const out = h('div', {});
   const btn = h('button', { class: 'primary', type: 'submit' }, t.run);
-  form.append(btn, out);
+  // tools that can show what they would do: a Preview button instead of a check box
+  let previewing = false;
+  const previewBtn = 'preview' in getters && h('button', { type: 'button', onclick: () => { previewing = true; form.requestSubmit(); } }, t.previewBtn);
+  if (previewBtn) (form.querySelector('label[data-key="preview"]') as HTMLElement).style.display = 'none';
+  form.append(previewBtn ? h('div', { class: 'row' }, previewBtn, btn) : btn, out);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const preview = previewing;
+    previewing = false;
     await Promise.all([...reading]);
     const args: Record<string, unknown> = {};
     for (const [k, g] of Object.entries(getters)) {
@@ -263,6 +270,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       const v = g();
       if (v !== undefined) args[k] = v;
     }
+    if (previewBtn) { if (preview) args.preview = true; else delete args.preview; }
     // check here, with the form's own labels, instead of sending the tool an incomplete call
     for (const el of form.querySelectorAll('label.bad')) el.classList.remove('bad');
     const problems = formProblems(tl, args, Object.keys(getters));
@@ -280,7 +288,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       const r = await run(tl.name, args, { quiet: true });
       const after = activeDoc();
       const changed = !r.isError && (after ? `${after.id}:${after.version}` : '') !== v0;
-      if (changed && opts.onChanged) opts.onChanged(r);
+      if (changed && opts.onChanged) { opts.onChanged(r); conversionReport(r); }
       else showResult(out, r);
     } finally {
       btn.disabled = false;
@@ -323,12 +331,16 @@ function typeName(t: string, tr: boolean): string {
 }
 
 export function showResult(out: HTMLElement, r: ToolResult) {
-  const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, r.text);
+  // a preview is shown in the user's language; the tool's own words are for the AI and the log
+  const fx = effectsBox(r);
+  const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : r.text);
   for (const img of r.images ?? []) {
     const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
     box.append(h('img', { src: url }));
   }
-  out.replaceChildren(box);
+  const quality = qualityBox(r);
+  out.replaceChildren(...[quality, fx, box].filter((x): x is HTMLElement => !!x));
+  out.scrollIntoView({ block: 'start' });
 }
 
 /* ------------------------------------------------------------------ Document tab */

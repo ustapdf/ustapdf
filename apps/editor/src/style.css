@@ -467,3 +467,42 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
   .welcome .drop { padding: 24px 16px; }
   .pages { padding: 10px 6px; }
 }
+
+/* Guided work: task cards, conversion report */
+.welcome { overflow-y: auto; justify-content: safe center; }
+.tasks { width: min(760px, 100%); display: grid; gap: 10px; margin-top: 6px; }
+.tasks-title { font-weight: 650; color: var(--ink); font-size: 15px; }
+.tasks-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.task {
+  display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 14px; min-height: 64px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--ink);
+}
+.task:hover { border-color: var(--accent); background: var(--accent-soft); }
+.task > span:first-child { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
+.task svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.task-text { display: grid; gap: 2px; min-width: 0; }
+.task-text strong { font-size: 13.5px; font-weight: 650; }
+.task-text small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.quality { display: grid; gap: 6px; min-width: min(420px, 80vw); font-size: 13px; margin-bottom: 8px; }
+.qrow { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.qmark { font-weight: 700; text-align: center; }
+.q-kept .qmark, .q-kept strong { color: #16794a; }
+.q-partly .qmark, .q-partly strong { color: #a15c00; }
+.q-notkept .qmark, .q-notkept strong { color: var(--danger); }
+.qlost ul, .quality details ul { margin: 4px 0 0; padding-left: 20px; color: var(--muted); }
+.quality details summary { cursor: pointer; color: var(--muted); }
+.qengine { color: var(--muted); font-size: 12px; }
+.compare-out { width: min(820px, 86vw); }
+.compare-out .result { max-height: 70vh; }
+@media (prefers-color-scheme: dark) {
+  .q-kept .qmark, .q-kept strong { color: #5fd39a; }
+  .q-partly .qmark, .q-partly strong { color: #f0b455; }
+}
+.effects { display: grid; gap: 5px; font-size: 13px; margin: 8px 0; }
+.fx { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); }
+.fx.warn { border-color: #e0b25c; background: color-mix(in srgb, #f0b455 14%, transparent); }
+.fx.bad { border-color: var(--danger); color: var(--danger); font-weight: 600; }
+/* a short window: the task cards matter more than the picture */
+@media (max-height: 760px) { .welcome-art { display: none; } .welcome .drop { padding: 20px 24px; } .welcome h1 { font-size: 22px; } }
+@media (max-width: 900px) { .tasks-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .tasks-grid { grid-template-columns: minmax(0, 1fr); } .task { min-height: 52px; padding: 9px 12px; } }

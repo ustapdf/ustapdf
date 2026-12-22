@@ -869,6 +869,46 @@ async function main() {
   check(/No empty boxes/.test((await call('detect_form_fields', { dryRun: true, ocr: false })).text), 'boxes that already have a field are skipped');
   await call('close_document', {});
 
+  // a scan (pages that are only a picture) is noticed when it opens; an empty page is not a scan
+  await call('images_to_pdf', { paths: ['page1.png'], size: 'A4', name: 'tarama.pdf' });
+  await call('save_pdf', { path: 'tarama.pdf' });
+  await call('close_document', {});
+  const so = await call('open_pdf', { path: 'tarama.pdf' });
+  check((so.data as any).scanned?.textless === 1 && /Looks scanned/.test(so.text) && /ocr/.test(so.text), 'open_pdf notices a scanned document and names ocr');
+  await call('close_document', {});
+  await call('create_pdf', { pages: 2, name: 'bos-sayfa.pdf' });
+  await call('save_pdf', { path: 'bos-sayfa.pdf' });
+  await call('close_document', {});
+  const bo = await call('open_pdf', { path: 'bos-sayfa.pdf' });
+  check(!(bo.data as any).scanned, 'empty pages are not taken for a scan');
+  await call('close_document', {});
+  await call('text_to_pdf', { name: 'metin.pdf', text: 'Teslim tarihi 12.03.2026 olarak belirlendi.\n\nToplam tutar 1.250 TL.' });
+  await call('save_pdf', { path: 'metin.pdf' });
+  await call('close_document', {});
+  const ro = await call('open_pdf', { path: 'metin.pdf' });
+  check(!(ro.data as any).scanned, 'a document with text is not taken for a scan');
+
+  // replace_text preview: says how the text would change and changes nothing
+  const v0 = (await call('get_text', {})).text;
+  const pv = await call('replace_text', { find: '12.03.2026', replace: '15.04.2026', preview: true });
+  const pe = (pv.data as any).effects;
+  check((pv.data as any).preview === true && /nothing changed/.test(pv.text) && /How: 1 match is changed in the text itself/.test(pv.text) && /Font size: unchanged/.test(pv.text) && (pv.images?.length ?? 0) === 1, 'replace_text preview reports the method, the font size and a picture of the line');
+  check(pe.direct === 1 && pe.overflows === 0 && (await call('get_text', {})).text === v0, 'the preview leaves the document as it was');
+  const pl = await call('replace_text', { find: '1.250 TL', replace: '1.250 TL (bin iki yüz elli Türk lirası, KDV dahil, peşin ödenecektir, ayrıca nakliye ve sigorta bedeli alıcıya aittir)', preview: true });
+  check(((pl.data as any).effects.overflows > 0 && /do(es)? not fit/.test(pl.text)) || (pl.data as any).effects.squeezed > 0, 'a replacement too long for its line is flagged before it is applied');
+  const pr = await call('replace_text', { find: '12.03.2026', replace: '15.04.2026' });
+  check((pr.data as any).effects.direct === 1 && /15\.04\.2026/.test((await call('get_text', {})).text), 'the applied replacement carries the same report');
+
+  // conversions say what they keep
+  const qd = await call('export_document', { format: 'docx', path: 'metin.docx' });
+  check((qd.data as any).quality.looks === 'not kept' && (qd.data as any).quality.text === 'kept' && /Not carried over: pictures/.test(qd.text), 'Word export says the layout and pictures are not carried over');
+  const qp = await call('export_document', { format: 'pptx', path: 'metin.pptx' });
+  check((qp.data as any).quality.looks === 'kept' && (qp.data as any).quality.editing === 'partly', 'PowerPoint export says it looks the same and is partly editable');
+  await call('close_document', {});
+  const qc = await call('convert_to_pdf', { path: 'metin.docx', engine: 'builtin' });
+  check((qc.data as any).quality.engine === 'built-in converter' && (qc.data as any).quality.looks === 'partly' && /Result: looks partly/.test(qc.text), 'Office to PDF names the converter and what it keeps');
+  await call('close_document', {});
+
   // text stored in IBM EBCDIC codes (mainframe statements): copies as garbage until fixed
   await fs.writeFile(path.join(out, 'ebcdic.pdf'), await ebcdicDoc());
   const eo = await call('open_pdf', { path: 'ebcdic.pdf' });

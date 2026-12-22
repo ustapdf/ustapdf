@@ -32,10 +32,10 @@ export async function findRestrictions(bytes: Uint8Array): Promise<Restrictions 
   let r: Restrictions | null = null;
   if (mentionsEncrypt(bytes)) {
     try {
-      const raw = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+      const raw = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
       const enc = raw.context.lookup(raw.context.trailerInfo.Encrypt);
       if (enc instanceof PDFDict) {
-        await PDFDocument.load(bytes, { password: '', updateMetadata: false } as any); // throws when a password is needed
+        await PDFDocument.load(bytes, { password: '', updateMetadata: false, parseSpeed: 5000 } as any); // throws when a password is needed
         const num = (n: string) => { const v = enc.lookup(PDFName.of(n)); return v instanceof PDFNumber ? v.asNumber() : 0; };
         const p = num('P') | 0, old = num('R') === 2; // revision 2 has only the first four permissions
         const bit = (n: number) => (p & (1 << (n - 1))) !== 0;

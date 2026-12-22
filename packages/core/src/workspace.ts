@@ -36,7 +36,7 @@ async function countPages(bytes: Uint8Array): Promise<number> {
   const known = knownPageCount(bytes);
   if (known !== undefined) return known;
   try {
-    const d = await PDFDocument.load(bytes, { ...(await findRestrictions(bytes) ? { password: '' } : { ignoreEncryption: true }), updateMetadata: false });
+    const d = await PDFDocument.load(bytes, { ...(await findRestrictions(bytes) ? { password: '' } : { ignoreEncryption: true }), updateMetadata: false, parseSpeed: 5000 });
     return d.getPageCount();
   } catch {
     return 0;

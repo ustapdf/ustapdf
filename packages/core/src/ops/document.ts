@@ -49,7 +49,7 @@ export async function getInfo(bytes: Uint8Array): Promise<DocInfo> {
 export async function inspect(bytes: Uint8Array): Promise<{ encrypted: true } | { encrypted: false; info: DocInfo }> {
   let doc: PDFDocument;
   try {
-    doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
   } catch {
     return { encrypted: false, info: await getInfo(bytes) }; // load() turns the failure into a clear error
   }
@@ -299,7 +299,7 @@ export async function encrypt(bytes: Uint8Array, o: { userPassword?: string; own
     ownerPassword: owner,
     permissions: { printing: 'highResolution', modifying: false, copying: true, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: false, ...o.permissions },
   });
-  return doc.save({ useObjectStreams: false });
+  return doc.save({ useObjectStreams: false , objectsPerTick: 5000});
 }
 
 /** Remove encryption using the password. */
@@ -312,7 +312,7 @@ export async function decrypt(bytes: Uint8Array, password: string): Promise<Uint
 
 export async function isEncrypted(bytes: Uint8Array): Promise<boolean> {
   try {
-    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
     return doc.isEncrypted;
   } catch {
     return false;
@@ -382,7 +382,7 @@ export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javas
   }
   // removed attachments, XMP streams, scripts… must not survive as unreferenced objects
   collectGarbage(doc);
-  const out = await doc.save({ useObjectStreams: true });
+  const out = await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
   return { bytes: out, removed: [...new Set(removed)] };
 }
 
@@ -393,5 +393,5 @@ export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javas
 export async function optimize(bytes: Uint8Array): Promise<Uint8Array> {
   const doc = await load(bytes);
   collectGarbage(doc);
-  return doc.save({ useObjectStreams: true });
+  return doc.save({ useObjectStreams: true , objectsPerTick: 5000});
 }

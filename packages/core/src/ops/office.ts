@@ -149,7 +149,7 @@ export async function docxToPdf(bytes: Uint8Array, fonts: FontProvider, title?: 
     layout.configure({ header: pick(hRefs), footer: pick(fRefs), headerTop: tw(attr(pgMar, 'header'), 36), footerBottom: tw(attr(pgMar, 'footer'), 36) });
   }
   await layout.render(blocks);
-  return { pdf: await layout.doc.save(), warnings: [...ctx.warnings, ...layout.warnings] };
+  return { pdf: await layout.doc.save({ objectsPerTick: 5000 }), warnings: [...ctx.warnings, ...layout.warnings] };
 }
 
 function styleChain(ctx: DocxCtx, id: string | undefined) {
@@ -501,7 +501,7 @@ export async function sheetsToPdf(sheets: Sheet[], fonts: FontProvider, title?: 
     });
   }
   await layout.render([]);
-  return { pdf: await layout.doc.save(), warnings: layout.warnings };
+  return { pdf: await layout.doc.save({ objectsPerTick: 5000 }), warnings: layout.warnings };
 }
 
 /* ================================================================== PPTX */
@@ -638,7 +638,7 @@ export async function pptxToPdf(bytes: Uint8Array, fonts: FontProvider, title?: 
     if (findAll(slide, 'graphicData').some((g) => /diagram/.test(attr(g, 'uri') ?? ''))) warnings.push('SmartArt diagrams are not drawn by the built-in converter (LibreOffice draws them)');
   }
   if (!layout.page) layout.newPage();
-  return { pdf: await layout.doc.save(), warnings: [...new Set([...warnings, ...layout.warnings])] };
+  return { pdf: await layout.doc.save({ objectsPerTick: 5000 }), warnings: [...new Set([...warnings, ...layout.warnings])] };
 }
 
 function pptxParagraphs(body: XNode | undefined, defSize: number, bullets: boolean): Block[] {
@@ -833,7 +833,7 @@ export async function htmlToPdf(src: string, fonts: FontProvider, o: { title?: s
   const layout = new Layout({ fonts, title: o.title ?? titleMatch?.[1]?.trim() });
   await layout.init();
   await layout.render(blocks);
-  return { pdf: await layout.doc.save(), warnings: layout.warnings };
+  return { pdf: await layout.doc.save({ objectsPerTick: 5000 }), warnings: layout.warnings };
 }
 
 function textOfH(n: HNode): string {

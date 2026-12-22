@@ -195,6 +195,6 @@ ${level === 'x4' ? '<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>' : 
   catalog.set(N('Metadata'), doc.context.register(meta));
   warnings.push('there is no free PDF/X validator: preflight the file (Acrobat Preflight, callas pdfToolbox) or ask the print shop to check it');
   // PDF/X-1a is based on PDF 1.4: no object streams
-  const out = await doc.save({ useObjectStreams: level === 'x4' });
+  const out = await doc.save({ useObjectStreams: level === 'x4' , objectsPerTick: 5000});
   return { bytes: out, level: version, fixes, warnings };
 }

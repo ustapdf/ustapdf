@@ -127,7 +127,7 @@ async function oddShare(engine: Engine, bytes: Uint8Array, pages = 3): Promise<n
  */
 export async function hasBrokenText(engine: Engine, bytes: Uint8Array): Promise<boolean> {
   try {
-    const fonts = suspectFonts(await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }));
+    const fonts = suspectFonts(await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 }));
     if (!fonts.length) return false;
     return looksEbcdic(fonts) || (await oddShare(engine, bytes)) > 0.03;
   } catch { return false; }
@@ -255,7 +255,7 @@ async function learn(engine: Engine, doc: PDFDocument, fonts: FontInfo[], lang: 
     for (const c of f.codes) map.set(c, String.fromCharCode(PUA + fi * 256 + c));
     f.dict.set(PDFName.of('ToUnicode'), doc.context.register(doc.context.flateStream(toUnicodeCMap(map))));
   });
-  const marked = await doc.save({ useObjectStreams: false });
+  const marked = await doc.save({ useObjectStreams: false , objectsPerTick: 5000});
   const isMark = (ch: string) => { const c = ch.charCodeAt(0); return c >= PUA && c < PUA + fonts.length * 256; };
 
   // every marked glyph on every page, placed in proportion to the font's own glyph widths (cheap: no OCR)
@@ -360,7 +360,7 @@ export interface TextEncodingFix {
  * read real text. Returns undefined when nothing looks broken (or nothing could be learned).
  */
 export async function fixTextEncoding(engine: Engine, bytes: Uint8Array, o: { lang?: string; maxPages?: number; force?: boolean; ocr?: boolean } = {}): Promise<TextEncodingFix | undefined> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
   const fonts = suspectFonts(doc);
   if (!fonts.length) return undefined;
   const ebcdic = looksEbcdic(fonts);
@@ -382,6 +382,6 @@ export async function fixTextEncoding(engine: Engine, bytes: Uint8Array, o: { la
     else f.dict.delete(PDFName.of('ToUnicode'));
   });
   if (!touched) return undefined;
-  const out = await doc.save({ useObjectStreams: true });
+  const out = await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
   return { bytes: out, fonts: touched, learned, guessed, unknown, layout: ebcdic ? 'EBCDIC' : undefined, pagesRead: pages };
 }

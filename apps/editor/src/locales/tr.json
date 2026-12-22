@@ -64,7 +64,7 @@
     "running": "Çalışıyor…",
     "done": "Tamam",
     "error": "Hata",
-    "apiKey": "Anthropic API anahtarı",
+    "apiKey": "{provider} API anahtarı",
     "model": "Model",
     "aiPlaceholder": "Belgeyle ilgili bir şey isteyin: \"3. sayfayı sil\", \"kişisel verileri karart\", \"özetle\"…",
     "aiHint": "Asistan bu editördeki {n} PDF aracını kullanabilir ve sayfaları görebilir. Anahtarınız yalnızca bu tarayıcıda saklanır.",

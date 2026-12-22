@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/mobile",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "UstaPDF for Android (Capacitor shell around the editor)",
   "license": "MIT",
   "private": true,

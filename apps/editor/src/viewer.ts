@@ -118,9 +118,13 @@ export function setZoom(z: number) {
 
 const narrowScreen = () => matchMedia('(max-width: 760px)').matches;
 
+/** the next build brings the current page into view sideways (a wider page elsewhere makes the column wider) */
+let centrePage = false;
+
 export function fitWidth() {
   const v = views[app.page - 1] ?? views[0];
   if (!v) return;
+  centrePage = true;
   setZoom((viewerEl.clientWidth - (narrowScreen() ? 16 : 48)) / v.w);
 }
 
@@ -200,6 +204,9 @@ async function build(force = false) {
     // on a phone a newly shown document starts at the screen width
     if (narrowScreen() && views[0] && Math.abs(views[0].w * app.zoom - (viewerEl.clientWidth - 16)) > 8) return fitWidth();
   }
+  const cur = views[app.page - 1]?.el;
+  if (cur && (centrePage || (!sameDoc && narrowScreen()))) viewerEl.scrollLeft = cur.offsetLeft - (viewerEl.clientWidth - cur.offsetWidth) / 2;
+  centrePage = false;
   void show3dBadges(d, seq);
   app.viewChanged();
 }

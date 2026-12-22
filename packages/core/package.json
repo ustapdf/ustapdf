@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Isomorphic PDF editing engine and shared AI tool registry for UstaPDF",
   "license": "MIT",
   "author": "UstaPDF contributors",

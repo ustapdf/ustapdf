@@ -1,7 +1,7 @@
 /* Page thumbnails: navigation, multi-select, drag to reorder, page operations. */
 import { app, activeDoc, getPdf } from './app';
 import { t } from './i18n';
-import { fileBytes, h, pickFiles, run } from './ui';
+import { fileBytes, h, icon, pickFiles, run } from './ui';
 
 let root: HTMLElement;
 let list: HTMLElement;
@@ -13,12 +13,12 @@ export function mountThumbs(el: HTMLElement) {
   root = el;
   const sel = () => pagesArg();
   const bar = h('div', { class: 'thumbbar' },
-    h('button', { title: t.rotateL, onclick: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) }, '⟲'),
-    h('button', { title: t.rotateR, onclick: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) }, '⟳'),
-    h('button', { title: t.duplicate, onclick: () => run('duplicate_pages', { pages: sel() }, { quiet: true }) }, '⧉'),
-    h('button', { title: t.del, onclick: () => deleteSelected() }, '🗑'),
-    h('button', { title: t.extract, onclick: () => run('extract_pages', { pages: sel() }) }, '⇱'),
-    h('button', { title: t.insertBlank, onclick: () => run('insert_blank_pages', { after: app.page }, { quiet: true }) }, '＋'),
+    h('button', { title: t.rotateL, onclick: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) }, icon('rotl'), t.rotateL),
+    h('button', { title: t.rotateR, onclick: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) }, icon('rotr'), t.rotateR),
+    h('button', { title: t.duplicate, onclick: () => run('duplicate_pages', { pages: sel() }, { quiet: true }) }, icon('copy'), t.duplicate),
+    h('button', { title: t.del, onclick: () => deleteSelected() }, icon('trash'), t.del),
+    h('button', { title: t.extract, onclick: () => run('extract_pages', { pages: sel() }) }, icon('extract'), t.extract),
+    h('button', { title: t.insertBlank, onclick: () => run('insert_blank_pages', { after: app.page }, { quiet: true }) }, icon('plus'), t.insertBlank),
     h('button', {
       title: t.insertPdf, onclick: async () => {
         const [f] = await pickFiles('application/pdf,.pdf');
@@ -27,9 +27,11 @@ export function mountThumbs(el: HTMLElement) {
         files.add(f.name, await fileBytes(f));
         await run('insert_pdf', { source: f.name, after: app.page });
       },
-    }, '⤓'));
+    }, icon('insert'), t.insertPdf));
   list = h('div', {});
-  root.replaceChildren(bar, list);
+  const menu = h('details', { class: 'thumb-actions' }, h('summary', {}, t.pageActions), bar);
+  bar.addEventListener('click', (e) => { if ((e.target as Element).closest('button')) menu.open = false; });
+  root.replaceChildren(h('div', { class: 'thumb-heading' }, t.pages), menu, list);
 }
 
 /** Selected pages as a page-range string, or the current page. */
@@ -70,10 +72,16 @@ export async function renderThumbs(force = false) {
   }, { root, rootMargin: '400px 0px' });
   const items: HTMLElement[] = [];
   for (let i = 1; i <= pdf.numPages; i++) {
-    const item = h('div', { class: 'thumb', 'data-page': i, draggable: true },
+    const item = h('div', { class: 'thumb', 'data-page': i, draggable: true, tabindex: 0, role: 'button', 'aria-label': `${t.pages} ${i}` },
       h('div', { class: 'img' }),
       h('div', { class: 'num' }, String(i)));
     item.addEventListener('click', (e) => onClick(e, i));
+    item.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClick(new MouseEvent('click', { shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), i);
+    });
     item.addEventListener('dragstart', (e) => {
       if (!app.selPages.has(i)) { app.selPages.clear(); app.selPages.add(i); markCurrent(); }
       e.dataTransfer!.setData('application/x-ustapdf-pages', pagesArg());
@@ -143,6 +151,7 @@ export function markCurrent() {
   list?.querySelectorAll<HTMLElement>('.thumb').forEach((el) => {
     const n = Number(el.dataset.page);
     el.classList.toggle('cur', n === app.page);
+    if (n === app.page) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
     el.classList.toggle('sel', app.selPages.has(n));
   });
   const cur = list?.querySelector<HTMLElement>('.thumb.cur');

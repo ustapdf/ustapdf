@@ -34,6 +34,7 @@ function renderTabs() {
   const tabs: [Tab, string][] = [['ai', t.ai], ['tools', t.tools], ['flows', workflowsTabTitle()], ['log', t.activity], ['doc', t.props], ['form', t.forms]];
   tabsEl.replaceChildren(...tabs.map(([k, label]) => h('button', {
     class: k === current ? 'active' : '',
+    'aria-pressed': String(k === current),
     onclick: () => { current = k; localStorage.setItem('ustapdf.panel', k); renderTabs(); refresh(true); },
   }, label)));
 }
@@ -78,7 +79,7 @@ const HIDDEN = new Set(['doc', 'base64']);
 
 function toolForms(): HTMLElement {
   const list = availableTools({ files: true, engine: true, ocr: true });
-  const filter = h('input', { class: 'filter', placeholder: lang === 'tr' ? 'Araç ara…' : 'Find a tool…', type: 'search' }) as HTMLInputElement;
+  const filter = h('input', { class: 'filter', placeholder: lang === 'tr' ? 'Araç ara…' : 'Find a tool…', 'aria-label': lang === 'tr' ? 'Araç ara' : 'Find a tool', type: 'search' }) as HTMLInputElement;
   const groups = new Map<string, ToolDef[]>();
   for (const tl of list) groups.set(tl.category, [...(groups.get(tl.category) ?? []), tl]);
   const wrap = h('div', {}, filter, h('div', { class: 'desc', style: { fontSize: '12px', color: 'var(--muted)', marginBottom: '8px' } }, t.filesHint));

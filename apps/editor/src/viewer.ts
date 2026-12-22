@@ -532,16 +532,21 @@ function scrollToDest(page: number, dest?: any[]) {
 }
 
 function welcome() {
+  const art = h('div', { class: 'welcome-art', 'aria-hidden': 'true', html: `<svg viewBox="0 0 96 96" fill="none">
+    <rect x="19" y="17" width="48" height="65" rx="6" transform="rotate(-9 19 17)" fill="currentColor" opacity=".13"/>
+    <path d="M34 12h27l16 16v49a6 6 0 0 1-6 6H34a6 6 0 0 1-6-6V18a6 6 0 0 1 6-6Z" fill="white" stroke="currentColor" stroke-width="2.5"/>
+    <path d="M60 12v16h17M38 42h28M38 51h28M38 60h19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="73" cy="72" r="12" fill="currentColor"/><path d="M68 72h10m-5-5v10" stroke="white" stroke-width="2" stroke-linecap="round"/>
+  </svg>` });
   return h('div', { class: 'welcome' },
-    h('h1', {}, 'UstaPDF'),
-    h('div', {}, t.welcome),
     h('div', { class: 'drop' },
-      h('strong', {}, t.dropHere),
-      h('div', {}, t.or),
+      art,
+      h('h1', {}, t.welcomeTitle),
+      h('p', { class: 'welcome-hint' }, t.welcomeHint),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: () => document.dispatchEvent(new CustomEvent('ustapdf:open')) }, t.chooseFile),
         h('button', { onclick: () => run('create_pdf', { pages: 1 }) }, t.createBlank))),
-    h('small', {}, t.privacy));
+    h('small', { class: 'welcome-privacy' }, t.privacy));
 }
 
 /* ------------------------------------------------------------------ navigation */

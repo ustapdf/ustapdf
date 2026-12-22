@@ -49,8 +49,8 @@ const root = document.getElementById('app')!;
 const zoomInd = h('button', { title: t.fitWidth, onclick: () => fitWidth(), style: { minWidth: '58px' } });
 const undoBtn = h('button', { title: `${t.undo} (Ctrl+Z)`, onclick: () => undo() }, '↶') as HTMLButtonElement;
 const redoBtn = h('button', { title: `${t.redo} (Ctrl+Y)`, onclick: () => redo() }, '↷') as HTMLButtonElement;
-const searchInput = h('input', { class: 'search', type: 'search', placeholder: t.search }) as HTMLInputElement;
-const bridgePill = h('span', { class: 'pill', title: t.bridgeTip, style: { cursor: 'pointer' }, onclick: () => void connectDialog() }, h('span', { class: 'dot' }), t.bridgeOff);
+const searchInput = h('input', { class: 'search', type: 'search', placeholder: t.search, 'aria-label': t.search }) as HTMLInputElement;
+const bridgePill = h('button', { class: 'pill', title: t.bridgeTip, onclick: () => void connectDialog() }, h('span', { class: 'dot' }), t.bridgeOff);
 const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });
@@ -60,7 +60,7 @@ const leftbar = h('div', { class: 'leftbar' });
 const lpane = h('div', { class: 'lpane' });
 const status = h('div', { class: 'statusbar' });
 const right = h('div', { class: 'rightpanel' });
-const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, leftbar, thumbs, lpane, viewwrap, right);
+const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') !== '1' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, leftbar, thumbs, lpane, viewwrap, right);
 // on a phone the panels cover the page, so they start closed whatever was saved
 const narrow = matchMedia('(max-width: 760px)');
 if (narrow.matches) main.classList.add('noside', 'nothumbs');
@@ -84,11 +84,12 @@ function panelToggle(cls: string, key: string, tip: string, ic: string) {
 const thumbsBtn = panelToggle('nothumbs', 'ustapdf.thumbs', t.toggleThumbs, 'panelLeft');
 const sideBtn = panelToggle('noside', 'ustapdf.side', t.toggleSide, 'panelRight');
 
+const tr = lang === 'tr';
 const topbar = h('div', { class: 'topbar' },
   h('div', { class: 'brand', html: `<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>UstaPDF` }),
-  h('button', { title: `${t.open} (Ctrl+O)`, onclick: () => openDialog() }, `📂 ${t.open}`),
-  h('button', { title: t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, `＋ ${t.newDoc}`),
-  h('button', { title: `${t.save} (Ctrl+S)`, onclick: () => app.save() }, `💾 ${t.save}`),
+  h('button', { class: 'top-action open-action', title: `${t.open} (Ctrl+O)`, 'aria-label': t.open, onclick: () => openDialog() }, icon('folder'), h('span', {}, t.open)),
+  h('button', { class: 'top-action new-action', title: t.newDoc, 'aria-label': t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, icon('plus'), h('span', {}, t.newDoc)),
+  h('button', { class: 'top-action save-action', title: `${t.save} (Ctrl+S)`, 'aria-label': t.save, onclick: () => app.save() }, icon('save'), h('span', {}, t.save)),
   h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
   ...(isAndroid ? [h('button', {
     title: lang === 'tr' ? 'Paylaş' : 'Share',
@@ -100,7 +101,7 @@ const topbar = h('div', { class: 'topbar' },
   searchInput,
   bridgePill,
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
-  h('select', { class: 'langsel', title: lang === 'tr' ? 'Dil' : 'Language', 'aria-label': 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
+  h('select', { class: 'langsel', title: tr ? 'Dil' : 'Language', 'aria-label': tr ? 'Dil' : 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
     ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
   thumbsBtn, sideBtn);
 
@@ -147,6 +148,8 @@ app.setTool = (tl) => {
 
 function renderTabs() {
   const list = ws.list();
+  main.classList.toggle('is-empty', !list.length);
+  tabs.classList.toggle('is-empty', !list.length);
   tabs.replaceChildren(...list.map((d) => h('div', {
     class: `tab${d.id === ws.activeId ? ' active' : ''}`, title: d.path ?? d.name,
     onclick: () => { if (d.id !== ws.activeId) ws.activate(d.id, 'ui'); },
@@ -367,7 +370,6 @@ window.addEventListener('beforeunload', (e) => {
 initWatchedFolders();
 watchBridge();
 initUpdates();
-let versionWarned = false;
 // the MCP bridge talks to a local UstaPDF MCP server; a phone has none
 if (isAndroid) bridgePill.remove();
 else startBridge((on, v) => {
@@ -379,7 +381,7 @@ else startBridge((on, v) => {
   bridgePill.classList.toggle('warn', !!warn);
   bridgePill.lastChild!.textContent = warn ? fill(t.bridgeOnOld) : on ? fill(t.bridgeOn) : t.bridgeOff;
   bridgePill.title = warn || t.bridgeTip;
-  if (warn && !versionWarned) { versionWarned = true; toast(`⚠ ${warn}`, true, 15000); }
+  bridgePill.setAttribute('aria-label', warn || (on ? fill(t.bridgeOn) : t.bridgeTip));
 });
 // ?open=<url> opens a PDF from the same origin (used by the MCP server's open_editor link)
 const openParam = new URLSearchParams(location.search).get('open');

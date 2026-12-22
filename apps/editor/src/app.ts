@@ -8,7 +8,16 @@ export type ToolName =
 
 export interface Selection { page: number; text: string; rects: Rect[] }
 
+/** How the pages are laid out: one or two side by side, all in one scroll or a row at a time. */
+export type Layout = 'continuous' | 'single' | 'two' | 'twoContinuous';
+const oneOf = <T extends string>(v: string | null, ...all: T[]) => all.find((x) => x === v);
+
 export const app = {
+  layout: (oneOf(localStorage.getItem('ustapdf.layout'), 'continuous', 'single', 'two', 'twoContinuous') ?? 'continuous') as Layout,
+  /** the zoom follows the window: kept while the user does not pick a zoom */
+  fit: oneOf(localStorage.getItem('ustapdf.fit'), 'width', 'page') as 'width' | 'page' | undefined,
+  /** the view turned clockwise, without changing the document (0, 90, 180, 270) */
+  viewRot: 0,
   zoom: Number(localStorage.getItem('ustapdf.zoom')) || 1.25,
   tool: 'select' as ToolName,
   color: '#e53935',

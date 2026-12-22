@@ -6,10 +6,14 @@ import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, modal, pickFiles, run, toast, unlock } from './ui';
-import { clearMarks, fitWidth, flash, mountViewer, setZoom, updateOverlays } from './viewer';
+import { applyFit, clearMarks, fitWidth, flash, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
+import { percent, pageBox, setPercent } from './controls';
+import { mountLeft, refreshLeft, syncLeft } from './leftbar';
+import { mountRulers, redraw as redrawRulers } from './rulers';
+import { mountStatus, syncStatus } from './status';
 import { deleteSelected, markCurrent, mountThumbs, renderThumbs } from './thumbs';
 import { mountPanels } from './panels';
-import { mountRibbon, renderRibbon } from './ribbon';
+import { mountRibbon, renderRibbon, syncRibbon } from './ribbon';
 import { bridge, startBridge } from './bridge';
 import { editorValidator } from './validator';
 import { showHelp } from './help';
@@ -42,7 +46,6 @@ ctx.workflows = textWorkflowStore(desktop?.readWorkflows && desktop.writeWorkflo
 /* ------------------------------------------------------------------ layout */
 
 const root = document.getElementById('app')!;
-const pageInd = h('input', { class: 'pageind', title: t.page, style: { width: '74px', textAlign: 'center' } }) as HTMLInputElement;
 const zoomInd = h('button', { title: t.fitWidth, onclick: () => fitWidth(), style: { minWidth: '58px' } });
 const undoBtn = h('button', { title: `${t.undo} (Ctrl+Z)`, onclick: () => undo() }, '↶') as HTMLButtonElement;
 const redoBtn = h('button', { title: `${t.redo} (Ctrl+Y)`, onclick: () => redo() }, '↷') as HTMLButtonElement;
@@ -52,8 +55,12 @@ const tabs = h('div', { class: 'tabs' });
 const thumbs = h('div', { class: 'thumbs' });
 const ribbon = h('div', { class: 'ribbon' });
 const viewer = h('div', { class: 'viewer' });
+const viewwrap = h('div', { class: 'viewwrap' }, viewer);
+const leftbar = h('div', { class: 'leftbar' });
+const lpane = h('div', { class: 'lpane' });
+const status = h('div', { class: 'statusbar' });
 const right = h('div', { class: 'rightpanel' });
-const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, thumbs, viewer, right);
+const main = h('div', { class: `main${localStorage.getItem('ustapdf.side') === '0' ? ' noside' : ''}${localStorage.getItem('ustapdf.thumbs') === '0' ? ' nothumbs' : ''}` }, leftbar, thumbs, lpane, viewwrap, right);
 // on a phone the panels cover the page, so they start closed whatever was saved
 const narrow = matchMedia('(max-width: 760px)');
 if (narrow.matches) main.classList.add('noside', 'nothumbs');
@@ -69,6 +76,7 @@ function panelToggle(cls: string, key: string, tip: string, ic: string) {
       thumbsBtn?.sync(); sideBtn?.sync();
     } else localStorage.setItem(key, main.classList.contains(cls) ? '0' : '1');
     sync();
+    syncLeft();
   };
   sync();
   return Object.assign(b, { sync });
@@ -96,12 +104,20 @@ const topbar = h('div', { class: 'topbar' },
     ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
   thumbsBtn, sideBtn);
 
-root.replaceChildren(topbar, ribbon, tabs, main);
+root.replaceChildren(topbar, ribbon, tabs, main, status);
 mountViewer(viewer);
+mountRulers(viewwrap, viewer);
+mountStatus(status, viewer);
+mountLeft(leftbar, lpane, main, (open) => {
+  main.classList.toggle('nothumbs', !open);
+  localStorage.setItem('ustapdf.thumbs', open ? '1' : '0');
+  thumbsBtn.sync();
+  syncLeft();
+});
 mountThumbs(thumbs);
 mountPanels(right);
 mountRibbon(ribbon, [
-  pageInd,
+  pageBox(),
   h('span', { class: 'sep' }),
   h('button', { title: t.zoomOut, onclick: () => setZoom(app.zoom / 1.2) }, '−'),
   zoomInd,
@@ -115,6 +131,8 @@ mountRibbon(ribbon, [
 /* ------------------------------------------------------------------ tools */
 
 app.setTool = (tl) => {
+  // the drawing tools work on the page as it is in the document
+  if (tl !== 'select' && tl !== 'hand' && app.viewRot) { void turnView(-app.viewRot); toast(t.turnedBack); }
   app.tool = tl;
   renderRibbon();
   updateOverlays();
@@ -145,17 +163,12 @@ function renderTabs() {
 
 function updateStatus() {
   const d = activeDoc();
-  if (document.activeElement !== pageInd) pageInd.value = d ? `${app.page} / ${d.pageCount}` : '';
-  zoomInd.textContent = `${Math.round(app.zoom * 100)}%`;
+  zoomInd.textContent = d ? `${percent()}%` : '';
+  syncStatus();
+  syncRibbon();
+  redrawRulers();
   markCurrent();
 }
-
-pageInd.addEventListener('focus', () => { pageInd.value = String(app.page); pageInd.select(); });
-pageInd.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { app.goto(Number(pageInd.value) || 1); pageInd.blur(); }
-  e.stopPropagation();
-});
-pageInd.addEventListener('blur', updateStatus);
 
 const prevView = app.viewChanged;
 app.viewChanged = () => { prevView(); updateStatus(); };
@@ -168,6 +181,7 @@ function scheduleRefresh() {
     app.refreshViewer();
     void renderThumbs();
     app.refreshPanels();
+    void refreshLeft();
     updateStatus();
   });
 }
@@ -302,12 +316,17 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); searchInput.focus(); return; }
   if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); setZoom(app.zoom * 1.2); return; }
   if (mod && e.key === '-') { e.preventDefault(); setZoom(app.zoom / 1.2); return; }
+  if (mod && e.key === '0') { e.preventDefault(); applyFit('page'); return; }
+  if (mod && e.key === '1') { e.preventDefault(); setPercent(100); return; }
+  if (mod && e.key === '2') { e.preventDefault(); applyFit('width'); return; }
+  if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); void goView(e.key === 'ArrowLeft' ? -1 : 1); return; }
+  if (!mod && (e.key === 'Home' || e.key === 'End') && activeDoc()) { e.preventDefault(); app.goto(e.key === 'Home' ? 1 : activeDoc()!.pageCount); return; }
   if (e.key === 'Delete' && app.selPages.size) { void deleteSelected(); return; }
   if (e.key === 'Escape') { app.setTool('select'); return; }
   if (!mod && !e.altKey && e.key.toLowerCase() === 'h') { app.setTool(app.tool === 'hand' ? 'select' : 'hand'); return; }
   if (e.key === ' ' && !e.repeat) { e.preventDefault(); document.body.classList.add('space-pan'); return; }
-  if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { const d = activeDoc(); if (d && app.page < d.pageCount) app.goto(app.page + 1); return; }
-  if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { if (app.page > 1) app.goto(app.page - 1); return; }
+  if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { e.preventDefault(); stepPage(1); return; }
+  if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { e.preventDefault(); stepPage(-1); return; }
 });
 
 document.addEventListener('keyup', (e) => { if (e.key === ' ') document.body.classList.remove('space-pan'); });

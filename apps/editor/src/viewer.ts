@@ -3,17 +3,21 @@ import type { DocEntry, Rect } from '@ustapdf/core';
 import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { engine, pdfjs, ws } from './host';
-import { app, activeDoc, getPdf } from './app';
+import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
 import { open3dViewer } from './viewer3d';
+import { drawGuides, snapPoint } from './rulers';
 
-interface PageView {
+export interface PageView {
   n: number;
   el: HTMLDivElement;
-  /** visual size in points */
+  /** size in points as shown (with the view turned) */
   w: number;
   h: number;
+  /** size in points before the view is turned: what the tools' coordinates refer to */
+  bw: number;
+  bh: number;
   proxy: any;
   key?: string;
   textLayer?: any;
@@ -22,7 +26,8 @@ interface PageView {
 let viewerEl: HTMLElement;
 let pagesEl: HTMLElement;
 let views: PageView[] = [];
-let shown: { id: string; version: number; zoom: number } | undefined;
+let rows: HTMLElement[] = [];
+let shown: { id: string; version: number; zoom: number; look: string } | undefined;
 let io: IntersectionObserver | undefined;
 let buildSeq = 0;
 let pendingFocus: { page: number; id: string; value?: string; start?: number; end?: number } | undefined;
@@ -47,7 +52,7 @@ export function mountViewer(el: HTMLElement) {
   viewerEl = el;
   viewerEl.addEventListener('scroll', onScroll, { passive: true });
   viewerEl.addEventListener('wheel', (e) => {
-    if (!e.ctrlKey) return;
+    if (!e.ctrlKey) return wheelPage(e);
     e.preventDefault();
     setZoom(app.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
   }, { passive: false });
@@ -59,7 +64,7 @@ export function mountViewer(el: HTMLElement) {
   // hand tool (or Space held, or the middle button): drag to scroll
   viewerEl.addEventListener('pointerdown', (e) => {
     const pan = e.button === 1 || (e.button === 0 && (app.tool === 'hand' || document.body.classList.contains('space-pan')));
-    if (!pan || (e.target as HTMLElement).closest('textarea,input,.edit-text')) return;
+    if (!pan || (e.target as HTMLElement).closest('textarea,input,.edit-text,.guide')) return;
     e.preventDefault();
     e.stopPropagation();
     const sx = e.clientX, sy = e.clientY, l0 = viewerEl.scrollLeft, t0 = viewerEl.scrollTop;
@@ -76,6 +81,16 @@ export function mountViewer(el: HTMLElement) {
     viewerEl.addEventListener('pointerup', up);
     viewerEl.addEventListener('pointercancel', up);
   }, { capture: true });
+  // a fitted page follows the size of the window (scroll bars coming and going do not count)
+  let size = '', timer: any;
+  new ResizeObserver(() => {
+    const s = `${viewerEl.offsetWidth}x${viewerEl.offsetHeight}`;
+    if (s === size) return;
+    const was = size;
+    size = s;
+    clearTimeout(timer);
+    if (was) timer = setTimeout(() => { if (app.fit && views.length && !narrowScreen()) applyFit(app.fit); }, 120);
+  }).observe(viewerEl);
   app.goto = goto;
   app.refreshViewer = (force) => void build(force);
 }
@@ -95,7 +110,7 @@ function pinchZoom(el: HTMLElement) {
     if (!pts.has(e.pointerId)) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size !== 2 || !d0) return;
-    ratio = Math.min(5 / app.zoom, Math.max(0.25 / app.zoom, dist() / d0));
+    ratio = Math.min(MAX_ZOOM / app.zoom, Math.max(MIN_ZOOM / app.zoom, dist() / d0));
     const p = pagesEl();
     if (p) { p.style.transformOrigin = 'top center'; p.style.transform = `scale(${ratio})`; }
   });
@@ -110,10 +125,164 @@ function pinchZoom(el: HTMLElement) {
   el.addEventListener('pointercancel', end);
 }
 
-export function setZoom(z: number) {
-  app.zoom = Math.min(5, Math.max(0.25, Math.round(z * 100) / 100));
+const MIN_ZOOM = 0.2, MAX_ZOOM = 16 / 3; // 15% … 400%
+
+function storeZoom(z: number) {
+  app.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.floor(z * 1e4) / 1e4));
   localStorage.setItem('ustapdf.zoom', String(app.zoom));
+}
+
+function storeFit(fit: 'width' | 'page' | undefined) {
+  app.fit = fit;
+  localStorage.setItem('ustapdf.fit', fit ?? '');
+}
+
+export function setZoom(z: number) {
+  storeFit(undefined);
+  storeZoom(z);
   void build(true);
+}
+
+/* ------------------------------------------------------------------ layout, fit, turned view */
+
+const paged = () => app.layout === 'single' || app.layout === 'two';
+const perRow = () => (app.layout === 'two' || app.layout === 'twoContinuous' ? 2 : 1);
+const rowOf = (page: number) => Math.floor((page - 1) / perRow());
+const look = () => `${app.zoom}:${app.viewRot}:${app.layout}`;
+const viewportOf = (proxy: any, scale: number) => proxy.getViewport({ scale, rotation: (proxy.rotate + app.viewRot) % 360 });
+const GAP = 14;
+
+/** When one row is shown at a time: show the one with this page. */
+function showRow(page: number) {
+  if (paged()) rows.forEach((r, i) => { r.hidden = i !== rowOf(page); });
+}
+
+function fitZoom(fit: 'width' | 'page'): number | undefined {
+  const row = views.filter((v) => rowOf(v.n) === rowOf(app.page));
+  if (!row.length) return undefined;
+  const w = (viewerEl.clientWidth - (narrowScreen() ? 16 : 48) - GAP * (row.length - 1)) / row.reduce((a, v) => a + v.w, 0);
+  return fit === 'width' ? w : Math.min(w, (viewerEl.clientHeight - 38) / Math.max(...row.map((v) => v.h)));
+}
+
+/** Fit the page (or its width) and keep it fitted when the window changes. */
+export function applyFit(fit: 'width' | 'page') {
+  const z = fitZoom(fit);
+  storeFit(fit);
+  if (!z) return app.viewChanged();
+  centrePage = true;
+  storeZoom(z);
+  void build(true);
+}
+
+export function setLayout(l: Layout) {
+  app.layout = l;
+  localStorage.setItem('ustapdf.layout', l);
+  if (app.fit) applyFit(app.fit); else void build(true);
+}
+
+/** Turn the view, not the document. Drawing tools work on the unturned page, so they go back to Select. */
+export async function turnView(by: number) {
+  if (!views.length) return;
+  if (app.tool !== 'select' && app.tool !== 'hand') app.setTool('select');
+  app.viewRot = (app.viewRot + by + 360) % 360;
+  await build(true);
+  if (app.fit) applyFit(app.fit);
+}
+
+/** A rectangle on the page → where it is in the (turned) view, both in points from the top left. */
+export function toView(v: PageView, r: Rect): Rect {
+  switch (app.viewRot) {
+    case 90: return { x: v.bh - r.y - r.height, y: r.x, width: r.height, height: r.width };
+    case 180: return { x: v.bw - r.x - r.width, y: v.bh - r.y - r.height, width: r.width, height: r.height };
+    case 270: return { x: r.y, y: v.bw - r.x - r.width, width: r.height, height: r.width };
+    default: return r;
+  }
+}
+
+export function fromView(v: PageView, r: Rect): Rect {
+  switch (app.viewRot) {
+    case 90: return { x: r.y, y: v.bh - r.x - r.width, width: r.height, height: r.width };
+    case 180: return { x: v.bw - r.x - r.width, y: v.bh - r.y - r.height, width: r.width, height: r.height };
+    case 270: return { x: v.bw - r.y - r.height, y: r.x, width: r.height, height: r.width };
+    default: return r;
+  }
+}
+
+export const currentView = (): PageView | undefined => views[app.page - 1];
+export const eachView = (fn: (v: PageView) => void) => views.forEach(fn);
+export const viewSize = () => { const v = currentView(); return v && { w: v.w, h: v.h }; };
+
+/** The page under a point of the window, and the place on it (points, as shown). */
+export function pageAtPoint(cx: number, cy: number): { view: PageView; x: number; y: number } | undefined {
+  for (const v of views) {
+    const b = v.el.getBoundingClientRect();
+    if (b.width && cx >= b.left && cx <= b.right && cy >= b.top && cy <= b.bottom) return { view: v, x: (cx - b.left) / app.zoom, y: (cy - b.top) / app.zoom };
+  }
+  return undefined;
+}
+
+/** Next / previous page (or pair of pages). */
+export function stepPage(by: 1 | -1, atEnd = false) {
+  const p = (rowOf(app.page) + by) * perRow() + 1;
+  if (p < 1 || p > views.length) return;
+  jump(p);
+  if (atEnd) viewerEl.scrollTop = viewerEl.scrollHeight;
+}
+
+/** One row at a time: the wheel turns the page at its top and bottom edge. */
+let turnedAt = 0;
+function wheelPage(e: WheelEvent) {
+  if (!paged() || !views.length || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+  const down = e.deltaY > 0;
+  if (down ? viewerEl.scrollTop + viewerEl.clientHeight < viewerEl.scrollHeight - 2 : viewerEl.scrollTop > 1) { turnedAt = e.timeStamp; return; }
+  e.preventDefault();
+  if (e.timeStamp - turnedAt < 250) return;
+  turnedAt = e.timeStamp;
+  stepPage(down ? 1 : -1, !down);
+}
+
+/* ------------------------------------------------------------------ previous / next view */
+
+interface Spot { page: number; zoom: number; rot: number; x: number; y: number }
+const trail = new Map<string, { back: Spot[]; fwd: Spot[] }>();
+const trailOf = (id: string) => { let r = trail.get(id); if (!r) trail.set(id, r = { back: [], fwd: [] }); return r; };
+
+function here(): Spot | undefined {
+  const el = currentView()?.el;
+  return el && { page: app.page, zoom: app.zoom, rot: app.viewRot, x: (viewerEl.scrollLeft - el.offsetLeft) / app.zoom, y: (viewerEl.scrollTop - el.offsetTop) / app.zoom };
+}
+
+/** Before a jump: keep the place to come back to. */
+function remember() {
+  const s = here();
+  if (!s || !shown) return;
+  const r = trailOf(shown.id);
+  r.back.push(s);
+  if (r.back.length > 50) r.back.shift();
+  r.fwd = [];
+}
+
+export function canGo(dir: 1 | -1) {
+  const r = shown && trail.get(shown.id);
+  return !!r && (dir < 0 ? r.back : r.fwd).length > 0;
+}
+
+export async function goView(dir: 1 | -1) {
+  if (!shown || !canGo(dir)) return;
+  const r = trailOf(shown.id), now = here();
+  const s = (dir < 0 ? r.back : r.fwd).pop()!;
+  if (now) (dir < 0 ? r.fwd : r.back).push(now);
+  app.page = Math.min(s.page, views.length);
+  if (s.zoom !== app.zoom || s.rot !== app.viewRot) {
+    if (s.zoom !== app.zoom) storeFit(undefined);
+    storeZoom(s.zoom);
+    app.viewRot = s.rot;
+    await build(true);
+  }
+  showRow(app.page);
+  const el = currentView()?.el;
+  if (el) viewerEl.scrollTo({ left: el.offsetLeft + s.x * app.zoom, top: el.offsetTop + s.y * app.zoom });
+  app.viewChanged();
 }
 
 const narrowScreen = () => matchMedia('(max-width: 760px)').matches;
@@ -121,12 +290,7 @@ const narrowScreen = () => matchMedia('(max-width: 760px)').matches;
 /** the next build brings the current page into view sideways (a wider page elsewhere makes the column wider) */
 let centrePage = false;
 
-export function fitWidth() {
-  const v = views[app.page - 1] ?? views[0];
-  if (!v) return;
-  centrePage = true;
-  setZoom((viewerEl.clientWidth - (narrowScreen() ? 16 : 48)) / v.w);
-}
+export const fitWidth = () => applyFit('width');
 
 /* ------------------------------------------------------------------ build */
 
@@ -136,15 +300,20 @@ async function build(force = false) {
   if (!d) {
     shown = undefined;
     views = [];
+    rows = [];
     io?.disconnect();
     viewerEl.replaceChildren(welcome());
+    app.viewChanged();
     return;
   }
-  if (!force && shown && shown.id === d.id && shown.version === d.version && shown.zoom === app.zoom) return;
+  if (!force && shown && shown.id === d.id && shown.version === d.version && shown.look === look()) return;
   const sameDoc = shown?.id === d.id;
+  if (!sameDoc) app.viewRot = 0;
   const anchorPage = sameDoc ? app.page : 1;
   const anchorOffset = sameDoc && views[anchorPage - 1] ? viewerEl.scrollTop - views[anchorPage - 1].el.offsetTop : 0;
-  const zoomChanged = sameDoc && shown!.zoom !== app.zoom;
+  const lookChanged = sameDoc && shown!.look !== look();
+  const onlyZoom = lookChanged && shown!.look.replace(/^[^:]*/, '') === look().replace(/^[^:]*/, '');
+  const ratio = sameDoc ? app.zoom / shown!.zoom : 1;
   // a form field being typed in keeps its focus (and what is typed) across the rebuild that an edit causes
   const fe = document.activeElement as HTMLInputElement | null;
   const fid = fe && viewerEl.contains(fe) ? fe.closest('.annotationLayer [data-element-id]')?.getAttribute('data-element-id') : null;
@@ -167,10 +336,11 @@ async function build(force = false) {
   linkService.setDocument(pdf);
   const next: PageView[] = [];
   const container = h('div', { class: 'pages' });
+  const nextRows: HTMLElement[] = [];
   for (let i = 1; i <= pdf.numPages; i++) {
     const proxy = await pdf.getPage(i);
     if (seq !== buildSeq) return;
-    const vp = proxy.getViewport({ scale: 1 });
+    const vp = viewportOf(proxy, 1);
     const el = h('div', { class: 'page', 'data-page': i, style: { width: `${vp.width * app.zoom}px`, height: `${vp.height * app.zoom}px` } }) as HTMLDivElement;
     el.style.setProperty('--scale-factor', String(app.zoom));
     el.style.setProperty('--total-scale-factor', String(app.zoom));
@@ -178,45 +348,52 @@ async function build(force = false) {
     el.style.setProperty('--scale-round-x', '1px');
     el.style.setProperty('--scale-round-y', '1px');
     // keep the old page image visible until the new one is painted (no flicker on edits)
-    const old = sameDoc && !zoomChanged ? views[i - 1]?.el.querySelector('canvas.pdf') : undefined;
+    const old = sameDoc && !lookChanged ? views[i - 1]?.el.querySelector('canvas.pdf') : undefined;
     if (old) el.append(old);
     // and its form fields (shown, not usable) until the new layer is ready
     const oldLayer = old ? views[i - 1]?.el.querySelector<HTMLElement>('.annotationLayer') : undefined;
     if (oldLayer) { oldLayer.inert = true; el.append(oldLayer); }
-    const v: PageView = { n: i, el, w: vp.width, h: vp.height, proxy };
+    const turned = app.viewRot % 180 !== 0;
+    const v: PageView = { n: i, el, w: vp.width, h: vp.height, bw: turned ? vp.height : vp.width, bh: turned ? vp.width : vp.height, proxy };
     attachOverlay(v);
     next.push(v);
-    container.append(el);
+    if (!nextRows[rowOf(i)]) container.append(nextRows[rowOf(i)] = h('div', { class: 'prow' }));
+    nextRows[rowOf(i)].append(el);
   }
   io?.disconnect();
   io = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) void paint(next[Number((e.target as HTMLElement).dataset.page) - 1], d);
   }, { root: viewerEl, rootMargin: '600px 0px' });
   views = next;
+  rows = nextRows;
+  if (app.page > views.length) app.page = Math.max(1, views.length);
+  showRow(sameDoc ? app.page : 1);
   viewerEl.replaceChildren(container);
   for (const v of views) io.observe(v.el);
-  shown = { id: d.id, version: d.version, zoom: app.zoom };
-  if (app.page > views.length) app.page = Math.max(1, views.length);
-  if (sameDoc && views[anchorPage - 1]) viewerEl.scrollTop = views[anchorPage - 1].el.offsetTop + (zoomChanged ? 0 : anchorOffset);
+  shown = { id: d.id, version: d.version, zoom: app.zoom, look: look() };
+  if (sameDoc && views[anchorPage - 1]) viewerEl.scrollTop = views[anchorPage - 1].el.offsetTop + (!lookChanged ? anchorOffset : onlyZoom && !centrePage ? anchorOffset * ratio : -GAP);
   else {
     app.page = 1;
     viewerEl.scrollTop = 0;
-    // on a phone a newly shown document starts at the screen width
-    if (narrowScreen() && views[0] && Math.abs(views[0].w * app.zoom - (viewerEl.clientWidth - 16)) > 8) return fitWidth();
+    // a newly shown document starts fitted when fitting is on, and on a phone always at the screen width
+    const fit = narrowScreen() ? 'width' : app.fit;
+    const z = fit && fitZoom(fit);
+    if (z && z >= MIN_ZOOM && z <= MAX_ZOOM && Math.abs(z / app.zoom - 1) > 0.02) return applyFit(fit);
   }
   const cur = views[app.page - 1]?.el;
   if (cur && (centrePage || (!sameDoc && narrowScreen()))) viewerEl.scrollLeft = cur.offsetLeft - (viewerEl.clientWidth - cur.offsetWidth) / 2;
   centrePage = false;
+  drawGuides();
   void show3dBadges(d, seq);
   app.viewChanged();
 }
 
 async function paint(v: PageView | undefined, d: DocEntry) {
   if (!v) return;
-  const key = `${d.id}:${d.version}:${app.zoom}`;
+  const key = `${d.id}:${d.version}:${look()}`;
   if (v.key === key) return;
   v.key = key;
-  const vp = v.proxy.getViewport({ scale: app.zoom });
+  const vp = viewportOf(v.proxy, app.zoom);
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const canvas = h('canvas', { class: 'pdf' }) as HTMLCanvasElement;
   canvas.width = Math.floor(vp.width * dpr);
@@ -346,8 +523,10 @@ function scrollToDest(page: number, dest?: any[]) {
   const num = (x: unknown) => (typeof x === 'number' ? x : undefined);
   const left = kind === 'XYZ' ? num(dest![2]) : kind === 'FitV' || kind === 'FitBV' || kind === 'FitR' ? num(dest![2]) : undefined;
   const top = kind === 'XYZ' ? num(dest![3]) : kind === 'FitH' || kind === 'FitBH' ? num(dest![2]) : kind === 'FitR' ? num(dest![5]) : undefined;
-  const [x, y] = v.proxy.getViewport({ scale: app.zoom }).convertToViewportPoint(left ?? 0, top ?? v.proxy.view[3]);
+  const [x, y] = viewportOf(v.proxy, app.zoom).convertToViewportPoint(left ?? 0, top ?? v.proxy.view[3]);
+  remember();
   app.page = page;
+  showRow(page);
   viewerEl.scrollTo({ top: v.el.offsetTop + (top === undefined ? 0 : Math.max(0, y)) - 10, left: left === undefined ? viewerEl.scrollLeft : v.el.offsetLeft + Math.max(0, x) - 10 });
   app.viewChanged();
 }
@@ -368,21 +547,28 @@ function welcome() {
 /* ------------------------------------------------------------------ navigation */
 
 function onScroll() {
-  if (!views.length) return;
+  if (!views.length || paged()) return;
   const mid = viewerEl.scrollTop + viewerEl.clientHeight * 0.35;
   let p = 1;
   for (const v of views) if (v.el.offsetTop <= mid) p = v.n;
-  if (p !== app.page) {
+  p = rowOf(p) * perRow() + 1;
+  if (rowOf(p) !== rowOf(app.page)) {
     app.page = p;
     app.viewChanged();
   }
 }
 
 function goto(page: number, rects?: Rect[], message?: string) {
+  if (!views[page - 1]) return;
+  if (page !== app.page || rects?.length) remember();
+  jump(page, rects, message);
+}
+
+function jump(page: number, rects?: Rect[], message?: string) {
   const v = views[page - 1];
-  if (!v) return;
   app.page = page;
-  const top = rects?.length ? Math.min(...rects.map((r) => r.y)) * app.zoom - 80 : -10;
+  showRow(page);
+  const top = rects?.length ? Math.min(...rects.map((r) => toView(v, r).y)) * app.zoom - 80 : -10;
   viewerEl.scrollTo({ top: v.el.offsetTop + top, behavior: rects?.length || message ? 'smooth' : 'auto' });
   if (rects?.length) flash(page, rects);
   if (message) {
@@ -396,7 +582,8 @@ function goto(page: number, rects?: Rect[], message?: string) {
 export function flash(page: number, rects: Rect[], keep = false) {
   const v = views[page - 1];
   if (!v) return;
-  for (const r of rects) {
+  for (const b of rects) {
+    const r = toView(v, b);
     const box = h('div', { class: `hl${keep ? ' search' : ' flash'}`, style: { left: `${r.x * app.zoom}px`, top: `${r.y * app.zoom}px`, width: `${r.width * app.zoom}px`, height: `${r.height * app.zoom}px` } });
     v.el.append(box);
     if (!keep) setTimeout(() => box.remove(), 3400);
@@ -457,7 +644,8 @@ function selectionRects(range: Range, pageEl: HTMLElement): Rect[] {
     const x2 = Math.max(l.x + l.width, r.x + r.width), y2 = Math.max(l.y + l.height, r.y + r.height);
     Object.assign(l, { x: x1, y: y1, width: x2 - x1, height: y2 - y1 });
   }
-  return lines.map((r) => ({ x: round(r.x), y: round(r.y), width: round(r.width), height: round(r.height) }));
+  const v = views[Number(pageEl.dataset.page) - 1];
+  return lines.map((r) => (v ? fromView(v, r) : r)).map((r) => ({ x: round(r.x), y: round(r.y), width: round(r.width), height: round(r.height) }));
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -486,6 +674,7 @@ export function updateOverlays() {
   // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
   if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
+  document.body.classList.toggle('drawing', !passive);
   viewerEl?.querySelectorAll('.overlay').forEach((o) => {
     o.classList.toggle('passive', passive);
     (o as HTMLElement).style.cursor = app.tool === 'text' ? 'text' : app.tool === 'eraser' ? 'not-allowed' : passive ? '' : 'crosshair';
@@ -503,7 +692,8 @@ function attachOverlay(v: PageView) {
 
 function pt(e: PointerEvent | MouseEvent, v: PageView): [number, number] {
   const b = v.el.getBoundingClientRect();
-  return [round(Math.max(0, Math.min(v.w, (e.clientX - b.left) / app.zoom))), round(Math.max(0, Math.min(v.h, (e.clientY - b.top) / app.zoom)))];
+  const p: [number, number] = [round(Math.max(0, Math.min(v.w, (e.clientX - b.left) / app.zoom))), round(Math.max(0, Math.min(v.h, (e.clientY - b.top) / app.zoom)))];
+  return DRAG_TOOLS.has(app.tool) && app.tool !== 'pen' ? snapPoint(v.n, ...p) : p;
 }
 
 function onPointerDown(e: PointerEvent, v: PageView, ov: HTMLDivElement) {
@@ -1065,7 +1255,8 @@ async function show3dBadges(d: DocEntry, seq: number) {
   for (const m of list) {
     const v = views[m.page - 1];
     if (!v) continue;
-    const badge = h('div', { class: 'model3d-badge', style: { left: `${m.rect.x * app.zoom + 6}px`, top: `${m.rect.y * app.zoom + 6}px` } },
+    const at = toView(v, m.rect);
+    const badge = h('div', { class: 'model3d-badge', style: { left: `${at.x * app.zoom + 6}px`, top: `${at.y * app.zoom + 6}px` } },
       h('button', { title: `${m.name} (${m.format.toUpperCase()})`, onclick: () => void openModel(v, m) }, `⟳ ${t.view3d}`));
     v.el.append(badge);
   }
@@ -1082,7 +1273,8 @@ async function openModel(v: PageView, m: m3d.Model3DInfo) {
   let got: { bytes: Uint8Array };
   try { got = await m3d.get3dModel(d.bytes, m.page, m.index); } finally { busy(false); }
   v.el.querySelector('.model3d')?.remove();
-  const box = h('div', { class: 'model3d', style: { left: `${m.rect.x * app.zoom}px`, top: `${m.rect.y * app.zoom}px`, width: `${m.rect.width * app.zoom}px`, height: `${m.rect.height * app.zoom}px` } }) as HTMLDivElement;
+  const at = toView(v, m.rect);
+  const box = h('div', { class: 'model3d', style: { left: `${at.x * app.zoom}px`, top: `${at.y * app.zoom}px`, width: `${at.width * app.zoom}px`, height: `${at.height * app.zoom}px` } }) as HTMLDivElement;
   v.el.append(box);
   open3dViewer(box, got.bytes, m.name, {
     camera: m.camera,

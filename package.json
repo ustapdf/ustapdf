@@ -19,7 +19,8 @@
     "typecheck": "tsc -p packages/core && tsc -p packages/mcp && tsc -p apps/editor",
     "mcpb": "node packaging/mcpb/build.mjs",
     "docs": "node scripts/tools-doc.mjs",
-    "android": "npm run apk -w @ustapdf/mobile"
+    "android": "npm run apk -w @ustapdf/mobile",
+    "bench": "npm run bench -w @ustapdf/mcp --"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",

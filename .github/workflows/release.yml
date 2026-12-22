@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag such as v0.2.0 to publish. The versions in packages/*/package.json,
-# apps/editor/package.json and server.json must already match the tag.
+# apps/editor/package.json, apps/mobile/package.json and server.json must already match the tag.
 # A test tag such as v0.1.0-beta.3 (versions still 0.1.0) builds every installer and .mcpb for
 # Windows, macOS and Linux into a draft pre-release, but publishes nothing to npm, the MCP
 # registry or the Store.
@@ -24,9 +24,9 @@ jobs:
             const fs = require("fs");
             const read = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
             const core = read("packages/core/package.json"), mcp = read("packages/mcp/package.json");
-            const editor = read("apps/editor/package.json"), server = read("server.json");
+            const editor = read("apps/editor/package.json"), mobile = read("apps/mobile/package.json"), server = read("server.json");
             const found = { core: core.version, mcp: mcp.version, "mcp -> core": mcp.dependencies["@ustapdf/core"],
-              editor: editor.version, "server.json": server.version, "server.json npm": server.packages[0].version };
+              editor: editor.version, mobile: mobile.version, "server.json": server.version, "server.json npm": server.packages[0].version };
             const bad = Object.entries(found).filter(([, x]) => x !== v);
             if (bad.length) { console.error("Version mismatch with tag " + v + ":", bad); process.exit(1); }
           '
@@ -262,6 +262,59 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
           for f in apps/editor/release/*.appx; do cp "$f" "UstaPDF-${GITHUB_REF_NAME#v}-store-x64.appx"; done
           gh release upload "$GITHUB_REF_NAME" UstaPDF-*-store-x64.appx --clobber
+
+  # Android app (.apk), signed with the project's own key. Android installs an update only when it is
+  # signed with the same key as before, so nothing is built until the key is set (repository secrets):
+  # ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SIGN: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: No signing key
+        if: env.SIGN != 'true'
+        run: echo "::notice::ANDROID_KEYSTORE_BASE64 is not set, the Android app is not built"
+      - uses: actions/checkout@v5
+        if: env.SIGN == 'true'
+        with:
+          fetch-depth: 0 # the build number counts commits
+      - uses: actions/setup-node@v5
+        if: env.SIGN == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        if: env.SIGN == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build the signed APK
+        if: env.SIGN == 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          USTAPDF_KEYSTORE: ${{ runner.temp }}/release.jks
+          USTAPDF_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          USTAPDF_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          USTAPDF_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          npm ci
+          npm run build -w @ustapdf/core
+          printf %s "$KEYSTORE_BASE64" | base64 -d > "$USTAPDF_KEYSTORE"
+          npm run apk:release -w @ustapdf/mobile
+          rm -f "$USTAPDF_KEYSTORE"
+      - name: Upload to draft release
+        if: env.SIGN == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes --title "UstaPDF $GITHUB_REF_NAME" $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) || true
+          v="$(node -p 'require("./apps/mobile/package.json").version')"
+          cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "UstaPDF-$v-android.apk"
+          gh release upload "$GITHUB_REF_NAME" "UstaPDF-$v-android.apk" --clobber
 
   # Claude Desktop extensions (.mcpb), one per platform.
   mcpb:

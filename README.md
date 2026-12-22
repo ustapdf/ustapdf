@@ -126,6 +126,7 @@ Sunucu açıldığında editör de `http://127.0.0.1:7801/` adresinde çalışı
 - **Windows:** Microsoft Store'dan (yayımlandığında) ya da [Releases](https://github.com/ustapdf/ustapdf/releases) sayfasından `UstaPDF Setup <sürüm>.exe` (kurulum) veya `UstaPDF <sürüm>.exe` (taşınabilir).
 - **macOS:** `.dmg`. Uygulama henüz Apple tarafından imzalanmadığı için ilk açılışta Sistem Ayarları → Gizlilik ve Güvenlik → "Yine de Aç" gerekir.
 - **Linux:** `.AppImage` veya `.deb`.
+- **Android (deneme aşamasında):** `.apk`, Android 8 ve sonrası. Kaynaktan derlemek için Android SDK ve JDK 21 kurulu olmalıdır: `npm run android`.
 
 Windows sürümleri için [SignPath Foundation](https://signpath.org/) ücretsiz kod imzalama programına başvurulmuştur; onaylandığında imzalama kuralları [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) dosyasındaki gibi olacaktır. *Windows builds: application submitted to the SignPath Foundation free code signing program (free code signing provided by SignPath.io, certificate by SignPath Foundation, once approved).*
 

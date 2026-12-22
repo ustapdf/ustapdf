@@ -91,7 +91,12 @@ export interface DesktopApi {
   certStoreChain?(id: string): Promise<string[]>;
   certStoreSign?(id: string, digestB64: string): Promise<string>;
   /** newest release after this build, from GitHub */
-  updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string } | null }>;
+  updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string; /** what updating does on this installation; absent: the release has no file for it */ install?: { kind: 'win-setup' | 'win-portable' | 'appimage' | 'deb' | 'mac'; name: string; size: number; restarts: boolean } } | null }>;
+  /** download the update found by updateCheck and compare its checksum; then install it (the app quits when the result says restart) */
+  updateDownload?(): Promise<{ file: string }>;
+  updateCancel?(): Promise<void>;
+  updateInstall?(): Promise<{ restart: boolean; file?: string }>;
+  onUpdateProgress?(fn: (p: { received: number; total: number }) => void): void;
   /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */
   claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string }>;
   tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;

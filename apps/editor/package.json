@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/editor",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "UstaPDF - AI-native PDF editor",
   "homepage": "https://github.com/ustapdf/ustapdf",
   "license": "MIT",
@@ -19,13 +19,13 @@
     "vendor": "node scripts/vendor-verapdf.mjs",
     "dist:store": "npm run build && node scripts/vendor-verapdf.mjs --platform win32 && node scripts/vendor-mcpb.mjs --platform win32 && node scripts/dist-store.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "test": "node test/watch.cjs && tsx test/ai.ts"
+    "test": "node test/watch.cjs && node test/update.cjs && tsx test/ai.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
     "@capacitor/core": "^9.2.0",
     "@types/three": "^0.187.0",
-    "@ustapdf/core": "0.4.1",
+    "@ustapdf/core": "0.5.0",
     "electron": "45.8.1",
     "electron-builder": "^26.18.0",
     "pdfjs-dist": "^6.5.0",
@@ -100,7 +100,11 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false
+      "perMachine": false,
+      "artifactName": "UstaPDF-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "UstaPDF-${version}-portable.${ext}"
     }
   },
   "author": "UstaPDF contributors"

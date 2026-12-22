@@ -64,29 +64,57 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
   const size = median(lines.map((l) => l.fontSize)) || 10;
   const minW = size * 1.2;
   let best: { from: number; to: number; g: [number, number]; both: number } | undefined;
+  const seen = new Set<string>(); // the same run and gutter is reached from every line of it
   for (let k = 0; k < lines.length; k++) {
     for (let n = 0; n + 1 < segs[k].length; n++) {
       let g: [number, number] = [segs[k][n].x1, segs[k][n + 1].x0];
       if (g[1] - g[0] < minW) continue;
-      let both = 1, j = k + 1;
-      const lefts: number[] = [segs[k][n].x1];
-      const sides: [number[], number[]] = [[segs[k].slice(0, n + 1).map((x) => x.text).join(' ').length], [segs[k].slice(n + 1).map((x) => x.text).join(' ').length]];
-      for (; j < lines.length; j++) {
-        const sj = segs[j];
-        let hit: [number, number] | undefined, at = -1;
-        for (let m = 0; m + 1 < sj.length; m++) {
-          const a = Math.max(g[0], sj[m].x1), b = Math.min(g[1], sj[m + 1].x0);
-          if (b - a >= minW) { hit = [a, b]; at = m; break; }
+      // the white space a line leaves inside the gutter: between two of its pieces, or beside all of them
+      // (a line of one column only, whose paragraph ends or begins at another height than the neighbour's)
+      const fits = (sj: Segment[]): boolean => {
+        let hit: [number, number] | undefined;
+        for (let m = -1; m < sj.length; m++) {
+          const a = Math.max(g[0], m < 0 ? -Infinity : sj[m].x1), b = Math.min(g[1], m + 1 < sj.length ? sj[m + 1].x0 : Infinity);
+          if (b - a >= minW && (!hit || b - a > hit[1] - hit[0])) hit = [a, b];
         }
-        if (hit) { g = hit; both++; lefts.push(sj[at].x1); sides[0].push(sj.slice(0, at + 1).map((x) => x.text).join(' ').length); sides[1].push(sj.slice(at + 1).map((x) => x.text).join(' ').length); continue; }
-        if (lines[j].x1 <= g[0] + 1 || lines[j].x0 >= g[1] - 1) continue; // a line of one column only
-        break;
+        if (!hit) return false; // a line across the gutter: the columns end here
+        g = hit;
+        return true;
+      };
+      // downwards, then upwards: a column may begin above the first line that has text on both sides
+      let j = k + 1, i = k;
+      while (j < lines.length && fits(segs[j])) j++;
+      while (i > 0 && fits(segs[i - 1])) i--;
+      if (seen.has(`${i} ${j} ${Math.round(g[0])} ${Math.round(g[1])}`)) continue;
+      seen.add(`${i} ${j} ${Math.round(g[0])} ${Math.round(g[1])}`);
+      // What stands next to the gutter: in set text a line of its column, in a table one cell. The column on
+      // each side reaches to the next white space that all these lines share (a gap inside one line, as
+      // justified text has after a full stop, is not shared by the others and ends nothing).
+      const run = segs.slice(i, j);
+      const spans = run.flat().map((x) => [x.x0, x.x1] as [number, number]).sort((p, q) => p[0] - q[0]);
+      let from = -Infinity, to = Infinity, reach = -Infinity;
+      for (const [x0, x1] of spans) {
+        if (reach > -Infinity && x0 - reach >= minW) { if (x0 <= g[0] + 1) from = x0; else if (reach >= g[1] - 1 && to === Infinity) to = reach; }
+        reach = Math.max(reach, x1);
       }
-      // columns of running text: several lines, and on both sides lines long enough to be sentences, not cells
-      // …and the left column is filled: its lines end near the same place, as set text does (table cells end anywhere)
-      const x0 = Math.min(...lines.slice(k, j).map((l) => l.x0)), widths = lefts.map((x) => x - x0);
-      const filled = median(widths) >= Math.max(...widths) * 0.8;
-      if (both >= 4 && filled && median(sides[0]) >= 20 && median(sides[1]) >= 20 && (!best || both > best.both)) best = { from: k, to: j, g, both };
+      const widths: number[] = [];
+      const sides: [number[], number[]] = [[], []];
+      let shared = 0; // lines with writing on both sides of the gutter, on one baseline
+      for (const sj of run) {
+        const left = sj.filter((x) => x.x1 <= g[0] + 1 && x.x0 >= from - 1), right = sj.filter((x) => x.x0 >= g[1] - 1 && x.x1 <= to + 1);
+        if (left.length) { sides[0].push(left.map((x) => x.text).join(' ').length); widths.push(left[left.length - 1].x1 - left[0].x0); }
+        if (right.length) sides[1].push(right.map((x) => x.text).join(' ').length);
+        if (left.length && right.length) shared++;
+      }
+      // Several lines on each side. The rows of a table are its lines: what stands left and right shares a
+      // baseline. Two columns set with different line spacing (a side note, a quotation in larger type beside
+      // the text) seldom do, and then they cannot be a table. Where the baselines are shared, the columns are
+      // running text when their lines are long enough to be sentences, not cells, and the left column is
+      // filled: its lines end near the same place, as set text does (table cells end anywhere).
+      const filled = widths.length > 0 && median(widths) >= Math.max(...widths) * 0.8;
+      const apart = shared < Math.min(sides[0].length, sides[1].length) / 2;
+      const count = sides[0].length + sides[1].length;
+      if (sides[0].length >= 4 && sides[1].length >= 4 && (apart || (filled && median(sides[0]) >= 20 && median(sides[1]) >= 20)) && (!best || count > best.both)) best = { from: i, to: j, g, both: count };
     }
   }
   if (!best) return [lines];
@@ -242,6 +270,15 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
     rowOfLine.push(rows.length);
     rows.push(row);
   }
+  // Two neighbouring columns that no row fills together are one column whose cells are set at different
+  // ends: a heading at the left over numbers at the right. White space alone cannot tell them apart from
+  // two columns; that no row ever uses both can. (Debit and credit columns stay two: their headings share a row.)
+  for (let c = 0; c + 1 < cols.length;) {
+    if (rows.some((r) => r[c] && r[c + 1])) { c++; continue; }
+    for (const r of rows) r.splice(c, 2, r[c] || r[c + 1]);
+    cols.splice(c, 2, [cols[c][0], cols[c + 1][1]]);
+  }
+  if (cols.length < 2) return undefined;
   const filled = rows.map((r) => r.filter(Boolean).length);
   const avgFilled = filled.reduce((a, b) => a + b, 0) / rows.length;
   if (avgFilled < 1.6) return undefined;
@@ -343,7 +380,14 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
     if (newPara) { flush(); para = [k]; } else para!.push(k);
   });
   flush();
-  return out;
+  // A heading names what follows; it does not run on for sentences. Larger type over several lines that ends
+  // as a sentence does (a full stop from two lines on, any sentence end from three; five lines however they
+  // end) is text set large: an opening paragraph, a quotation pulled out beside the text. It stays a paragraph.
+  return out.map((b) => {
+    if (b.type !== 'heading' || b.lines.length < 2) return b;
+    const end = lines[b.lines[b.lines.length - 1]].text, n = b.lines.length;
+    return n >= 5 || (n >= 3 ? /[.!?…]["”’')]?$/ : /\p{L}{2,}\.["”’')]?$/u).test(end) ? { type: 'paragraph' as const, lines: b.lines, list: false } : b;
+  });
 }
 
 /** The words of the document as they are written inside lines (not at a line end), lower case. */

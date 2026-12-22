@@ -20,3 +20,6 @@ packaging/mcpb/out/
 apps/editor/electron/release.json
 *.jks
 *.keystore
+packages/mcp/lab/out/
+packages/mcp/lab/data/
+packages/mcp/lab/real/

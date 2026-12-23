@@ -6,6 +6,7 @@ import { engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
+import { recentList } from './recent';
 import { open3dViewer } from './viewer3d';
 import { drawGuides, snapPoint } from './rulers';
 import { editWarning, taskCards } from './tasks';
@@ -548,6 +549,7 @@ function welcome() {
         h('button', { class: 'primary', onclick: () => document.dispatchEvent(new CustomEvent('ustapdf:open')) }, t.chooseFile),
         h('button', { onclick: () => run('create_pdf', { pages: 1 }) }, t.createBlank))),
     taskCards(),
+    recentList(),
     h('small', { class: 'welcome-privacy' }, t.privacy));
 }
 

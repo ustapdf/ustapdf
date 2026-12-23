@@ -138,6 +138,8 @@ require('./certstore.cjs').register(ipcMain);
 require('./defaultapp.cjs').register(ipcMain, app, shell);
 require('./print.cjs').register(ipcMain);
 
+ipcMain.handle('ustapdf:recent-add', async (_e, p) => { if (typeof p === 'string' && path.isAbsolute(p)) app.addRecentDocument(p); });
+ipcMain.handle('ustapdf:recent-clear', async () => { app.clearRecentDocuments(); });
 ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
 
 // Folders the user picked (or watches): the page may write output files only inside these.

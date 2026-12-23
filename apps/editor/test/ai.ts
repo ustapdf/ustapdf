@@ -251,6 +251,23 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(c.printer === '' && c.copies === 999 && c.paper === 'A4' && c.perSheet === 1 && c.margin === 0 && c.quality === 200 && c.gray === false && c.duplex === 'long' && c.scale === 'actual' && eq(cleanSettings(null), DEFAULT_SETTINGS), 'print: saved settings that make no sense fall back to the defaults');
 }
 
+/* ---- recent files, and what is offered after a crash */
+{
+  const { recentAdd, recentRemove, recentClean, folderOf, recoverable } = await import('../src/recent-list');
+  const r = (name: string, path: string, at = 1) => ({ name, path, at });
+  let list = recentAdd(recentAdd(recentAdd([], r('a.pdf', 'C:\\x\\a.pdf')), r('b.pdf', 'C:\\x\\b.pdf')), r('a.pdf', 'c:/x/A.pdf', 5));
+  check(list.length === 2 && list[0].at === 5 && list[1].name === 'b.pdf', 'recent: a file opened again moves to the top and is listed once');
+  list = Array.from({ length: 20 }, (_, i) => r(`f${i}.pdf`, `C:\\f${i}.pdf`)).reduce((l, e) => recentAdd(l, e), [] as ReturnType<typeof recentAdd>);
+  check(list.length === 12 && list[0].name === 'f19.pdf' && recentRemove(list, 'c:/F19.pdf').length === 11, 'recent: the list keeps its newest twelve, and a file can be taken off');
+  check(recentClean([r('a', 'p'), null, { name: 'x' }, 'y', r('b', '')]).length === 1 && recentClean('x').length === 0, 'recent: a saved list that is damaged is read as far as it makes sense');
+  check(folderOf('C:\\Users\\me\\a.pdf') === 'C:\\Users\\me' && folderOf(`C:\\${'long\\'.repeat(20)}a.pdf`).length <= 47 && folderOf(`C:\\${'long\\'.repeat(20)}a.pdf`).includes('…'), 'recent: a long folder is shortened in the middle');
+  const u = (id: string, session: string, at: number) => ({ id, session, name: id, at, bytes: new Uint8Array(1) });
+  const all = [u('1', 'old', 10), u('2', 'old', 30), u('3', 'other', 20), u('4', 'me', 40)];
+  const got = recoverable(all, { clean: false, alive: { other: 99000 }, now: 100000, session: 'me' });
+  check(got.length === 2 && got[0].id === '2' && got[1].id === '1', 'recovery: work of a window that is gone is offered, newest first; a running window keeps its own');
+  check(recoverable(all, { clean: true, alive: {}, now: 100000, session: 'me' }).length === 0 && recoverable(all, { clean: false, alive: { other: 1000 }, now: 100000, session: 'me' }).length === 3, 'recovery: nothing after a proper exit; a window silent for long counts as gone');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

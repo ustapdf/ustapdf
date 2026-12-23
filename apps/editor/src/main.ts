@@ -25,6 +25,9 @@ import { initUpdates } from './update';
 import { initTasks, offerScan } from './tasks';
 import { canPrint, printDocument } from './print';
 import { initDefaultApp } from './default-app';
+import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
+import { initRecovery } from './recovery';
+import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -91,6 +94,7 @@ const tr = lang === 'tr';
 const topbar = h('div', { class: 'topbar' },
   h('div', { class: 'brand', html: `${logoSvg()}UstaPDF` }),
   h('button', { class: 'top-action open-action', title: `${t.open} (Ctrl+O)`, 'aria-label': t.open, onclick: () => openDialog() }, icon('folder'), h('span', {}, t.open)),
+  ...(canRecent ? [h('button', { class: 'tbicon recent-action', title: t.recentTitle, 'aria-label': t.recentTitle, 'aria-haspopup': 'menu', onclick: (e: Event) => recentMenu(e.currentTarget as HTMLElement) }, '▾')] : []),
   h('button', { class: 'top-action new-action', title: t.newDoc, 'aria-label': t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, icon('plus'), h('span', {}, t.newDoc)),
   h('button', { class: 'top-action save-action', title: `${t.save} (Ctrl+S)`, 'aria-label': t.save, onclick: () => app.save() }, icon('save'), h('span', {}, t.save)),
   h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
@@ -209,7 +213,7 @@ function closeDoc(id: string) {
 /* ------------------------------------------------------------------ open / save */
 
 /** Opens a PDF as the active document; resolves to open_pdf's data. offers=false: the caller decides what to suggest. */
-async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean } = {}): Promise<Record<string, any> | undefined> {
+async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean; unsaved?: boolean } = {}): Promise<Record<string, any> | undefined> {
   if (!isPdf(bytes)) {
     files.add(name, bytes);
     toast(`📎 ${name}`);
@@ -227,7 +231,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
-  if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  if (d) { if (path) d.path = path; d.dirty = !!o.unsaved; renderTabs(); }
+  noteRecent(name, path);
   const lim = (r.data as { restricted?: Record<string, boolean> } | undefined)?.restricted;
   if (lim) {
     // what the author allows works without the owner password, and the document stays protected
@@ -259,6 +264,14 @@ async function openDialog() {
   for (const f of await pickFiles('application/pdf,.pdf', true)) await openBytes(await fileBytes(f), f.name);
 }
 document.addEventListener('ustapdf:open', () => void openDialog());
+/** Open a file by its place on disk (recent files, the last session); a file already open is shown instead. */
+async function openPath(path: string, name = path.replace(/^.*[\\/]/, '')) {
+  const have = ws.list().find((d) => d.path === path);
+  if (have) return void ws.activate(have.id, 'ui');
+  const bytes = await readRecent({ name, path, at: 0 });
+  if (bytes) await openBytes(bytes, name, path);
+}
+document.addEventListener('ustapdf:open-recent', (e) => { const r = (e as CustomEvent<Recent>).detail; void openPath(r.path, r.name); });
 
 app.save = async (saveAs = false) => {
   const d = activeDoc();
@@ -267,7 +280,7 @@ app.save = async (saveAs = false) => {
     const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
+    if (p) { ws.markSaved(d, p, 'ui'); noteRecent(d.name, p); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -390,6 +403,7 @@ initWatchedFolders();
 watchBridge();
 initUpdates();
 initDefaultApp();
+initRecovery({ open: openBytes, openPath });
 // the MCP bridge talks to a local UstaPDF MCP server; a phone has none
 if (isAndroid) bridgePill.remove();
 else startBridge((on, v) => {

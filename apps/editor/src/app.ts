@@ -93,6 +93,9 @@ export interface DesktopApi {
   certStoreList?(): Promise<{ id: string; subject: string; issuer: string; notAfter: string; der: string }[]>;
   certStoreChain?(id: string): Promise<string[]>;
   certStoreSign?(id: string, digestB64: string): Promise<string>;
+  /** the system's own list of recent documents (Windows jump list, macOS Dock) */
+  recentAdd?(path: string): Promise<void>;
+  recentClear?(): Promise<void>;
   /** installed printers, and printing the page as it is laid out for print straight to one of them (no system window) */
   printers?(): Promise<{ name: string; label: string; isDefault: boolean }[]>;
   print?(o: { printer: string; copies: number; collate: boolean; duplex: 'simplex' | 'long' | 'short'; gray: boolean; paper: string | { width: number; height: number } }): Promise<{ ok: boolean; reason?: string }>;

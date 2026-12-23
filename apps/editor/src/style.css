@@ -539,3 +539,17 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .printdlg .pnav { display: flex; gap: 10px; align-items: center; justify-content: center; font-size: 13px; }
 .printdlg .pnav button { min-width: 34px; }
 @media (max-width: 760px) { .printdlg .pcols { grid-template-columns: 1fr; } .printdlg .pstage { height: 36vh; } }
+
+/* pop-up menus (right-click, recent files) */
+.popmenu { position: fixed; z-index: 95; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; display: grid; min-width: 180px; max-width: min(520px, 92vw); max-height: 80vh; overflow-y: auto; }
+.popmenu button { display: flex; gap: 16px; justify-content: space-between; align-items: baseline; border: 0; background: none; text-align: start; padding: 6px 10px; border-radius: 6px; font-size: 13px; white-space: nowrap; }
+.popmenu button:hover:not(:disabled), .popmenu button:focus-visible { background: var(--hover, rgba(128, 128, 128, .16)); outline: none; }
+.popmenu button:disabled { opacity: .5; }
+.popmenu button small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.popmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+.topbar .recent-action { padding-inline: 6px; margin-inline-start: -6px; }
+.recent { display: grid; gap: 4px; width: min(560px, 90%); margin: 4px auto 0; text-align: start; }
+.recent h4 { margin: 8px 0 2px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.recent-item { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; text-align: start; padding: 7px 10px; }
+.recent-item strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-item small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2; }

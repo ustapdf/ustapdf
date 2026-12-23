@@ -225,6 +225,8 @@
     "makeEditable": "Make editable",
     "ocrWorking": "Reading the text… Long documents can take a few minutes.",
     "ocrNothing": "No readable text was found on the pages.",
+    "ocrHasText": "These pages already have real text: nothing needed to be read. Click the text you want to change.",
+    "ocrSomeHadText": "{n} page(s) already had text and were left as they are.",
     "ocrDoneSearchable": "✓ {words} words read on {pages} page(s). You can now search and copy the text.",
     "ocrDoneEditable": "✓ {words} words on {pages} page(s) are now text. Click the text you want to change; check for reading mistakes.",
     "tasksTitle": "What would you like to do?",

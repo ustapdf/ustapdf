@@ -193,6 +193,17 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(looksTurkish('Bu belge şirketin yıllık raporudur ve çok önemlidir.') && !looksTurkish('This is the annual report of the company and it is very important.'), 'speak: Turkish is told from English');
 }
 
+/* ---- the offer to read a scanned document */
+{
+  const { scanOffer, ocrOutcome } = await import('../src/scan-offer');
+  check(scanOffer(undefined).kind === 'none' && scanOffer({ pages: [], checked: 2, total: 2 }).kind === 'none', 'scan: a document without scanned pages gets no offer to read it');
+  check(scanOffer({ pages: [1, 2], checked: 2, total: 2 }).kind === 'ask' && scanOffer({ pages: [3], checked: 9, total: 9 }).kind === 'note' && scanOffer({ pages: [1], checked: 2, total: 2 }).kind === 'ask', 'scan: scanned pages are offered; one picture page in a long document is a note');
+  const had = ocrOutcome([{ words: 0, skipped: 'page already has text (use force)' }, { words: 0, skipped: 'page already has text (use force)' }]);
+  check(had.words === 0 && had.read === 0 && had.hadText === 2, 'scan: pages left because they have text are not "nothing found"');
+  const mix = ocrOutcome([{ words: 120 }, { words: 0, skipped: 'page already has text (use force)' }, { words: 0 }]);
+  check(mix.words === 120 && mix.read === 2 && mix.hadText === 1 && ocrOutcome(undefined).words === 0, 'scan: pages read and pages left are counted apart');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

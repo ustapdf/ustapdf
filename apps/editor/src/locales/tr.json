@@ -225,6 +225,8 @@
     "makeEditable": "Düzenlenebilir yap",
     "ocrWorking": "Metin tanınıyor… Uzun belgelerde birkaç dakika sürebilir.",
     "ocrNothing": "Sayfalarda tanınabilen yazı bulunamadı.",
+    "ocrHasText": "Bu sayfalarda zaten gerçek metin var: tanınacak bir şey yok. Değiştirmek istediğiniz yazıya tıklayın.",
+    "ocrSomeHadText": "{n} sayfada zaten metin vardı; olduğu gibi bırakıldı.",
     "ocrDoneSearchable": "✓ {pages} sayfada {words} kelime tanındı. Artık arayabilir ve metni kopyalayabilirsiniz.",
     "ocrDoneEditable": "✓ {pages} sayfada {words} kelime metne çevrildi. Değiştirmek istediğiniz yazıya tıklayın; tanıma hatalarını kontrol edin.",
     "tasksTitle": "Ne yapmak istiyorsunuz?",

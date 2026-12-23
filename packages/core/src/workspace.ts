@@ -148,8 +148,11 @@ export class Workspace {
     return this.commit(d, next, label, origin);
   }
 
-  async commit(d: DocEntry, next: Uint8Array, label: string, origin?: string): Promise<DocEntry> {
-    await findRestrictions(next);
+  async commit(d: DocEntry, next: Uint8Array, label: string, origin?: string, o: { /** the owner password was given: the protection is taken off */ unlock?: boolean } = {}): Promise<DocEntry> {
+    const now = await findRestrictions(next), was = restrictionsOf(d.bytes);
+    // A restricted document stays as restricted as it was, whatever changed it: a version without its
+    // protection, or with another one, is never taken (only unlocking with the owner password takes it off).
+    if (was && !o.unlock && JSON.stringify(now) !== JSON.stringify(was)) throw new PdfToolError(`"${d.name}" is restricted and this change would have taken its protection off; nothing was changed`, { code: 'restricted', next: 'unlock it with its owner password first (decrypt_pdf)' });
     d.history.push({ label, at: Date.now(), bytes: d.bytes, pageCount: d.pageCount });
     if (d.history.length > this.maxHistory) d.history.shift();
     d.trimmedForSize = this.trimHistory(d);

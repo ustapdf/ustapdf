@@ -1,5 +1,6 @@
 import { allowsEverything, findRestrictions, restrictionsOf, type Restrictions } from './restrict.js';
 import { restrictedError } from './ops/common.js';
+import { withPermission } from './ops/seal.js';
 import { z } from 'zod';
 import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
@@ -312,7 +313,7 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- document lifecycle */
   tool({
     name: 'open_pdf', title: 'Open PDF', category: 'document',
-    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected; decrypt_pdf unlocks them.',
+    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected: what their author allows (filling in the form, comments, turning pages, changing content) works and keeps the protection; decrypt_pdf with the owner password unlocks the rest.',
     input: z.object({ ...fileOrData('PDF'), name: z.string().optional().describe('Display name'), password: z.string().optional() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
@@ -341,7 +342,10 @@ export const tools: ToolDef[] = [
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
-      if (restricted) r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${restricted.copying ? ', and its text may be copied' : ', but its text may not be copied'}. Changing it needs the owner password (decrypt_pdf).`;
+      if (restricted) {
+        const may = allowedInWords(restricted).filter((w) => !/printed/.test(w));
+        r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${may.length ? `; ${may.join(', ')}, and it stays protected` : ''}${restricted.copying ? '' : '; its text may not be copied'}. Anything else needs the owner password (decrypt_pdf).`;
+      }
       if (brokenText) {
         r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
         r.data = { ...(r.data as object), brokenText: true };
@@ -1215,7 +1219,7 @@ export const tools: ToolDef[] = [
       if (!a.path && !a.base64) {
         const d = ctx.ws.get(a.doc);
         if (!await document.isEncrypted(d.bytes)) throw new PdfToolError(`"${d.name}" is not protected: nothing to unlock`);
-        await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin);
+        await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin, { unlock: true });
         return { text: `Unlocked ${describeDoc(ctx, d)}. Saving it writes a file without protection; save_pdf with ownerPassword protects it again.`, data: ctx.ws.summary(d) };
       }
       const bytes = await document.decrypt(await readInput(ctx, a, 'PDF'), a.password);
@@ -1988,7 +1992,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
       const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
       const locked = restrictedRefusal(t.name, args, ctx);
       if (locked) throw locked;
-      const r = await t.run(args, ctx);
+      const r = await runTool(t, args, ctx);
       if (r.isError) throw new PdfToolError(r.text);
       log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
       if (r.images) images.push(...r.images);
@@ -2319,9 +2323,46 @@ const COPY_TOOLS = new Set(['get_text', 'get_text_layout', 'find_sensitive_data'
 /** Tools that would write an unprotected copy without going through ops/common load(), which refuses restricted files. */
 const REWRITE_TOOLS = new Set(['adjust_colors', 'split_scanned_photos', 'fix_text_encoding', 'repair', 'compress_as_images', 'ocr', 'redact', 'remove_blank_pages', 'auto_rotate', 'sign_pdf', 'timestamp_pdf', 'add_ltv', 'convert_to_pdfa', 'convert_to_pdfx']);
 
+/*
+ * What the author of a restricted PDF allows (ISO 32000-1, table 22), and the tools that do just that to the
+ * open document. Such a tool runs, and the document is written with the protection it has (ops/seal.ts). Tools
+ * that are in none of these lists stay closed until the owner password unlocks the document.
+ */
+const FILL_TOOLS = new Set(['fill_form']); // bit 9, or 6
+const COMMENT_TOOLS = new Set(['add_note', 'highlight_text', 'add_text_box_annotation']); // bit 6
+const ASSEMBLE_TOOLS = new Set(['rotate_pages', 'delete_pages', 'move_pages', 'reorder_pages', 'reverse_pages', 'insert_blank_pages', 'duplicate_pages', 'set_outline']); // bit 11, or 4
+const FIELD_TOOLS = new Set(['create_form_field', 'detect_form_fields']); // bits 4 and 6
+const MODIFY_TOOLS = new Set(['add_text', 'add_image', 'add_shapes', 'add_stamp', 'add_watermark', 'add_header_footer', 'add_page_numbers', 'add_qr_code', 'add_link', 'link_toc', 'remove_annotations', 'crop_pages', 'resize_pages', 'set_metadata', 'add_attachment', 'remove_attachments']); // bit 4
+const allowedBy = (name: string, r: Restrictions): { ok: boolean; what: string } | undefined =>
+  FILL_TOOLS.has(name) ? { ok: r.fillingForms, what: 'filling in its form' }
+    : COMMENT_TOOLS.has(name) ? { ok: r.annotating, what: 'adding comments' }
+      : ASSEMBLE_TOOLS.has(name) ? { ok: r.documentAssembly, what: 'changing its pages or bookmarks' }
+        : FIELD_TOOLS.has(name) ? { ok: r.modifying && r.annotating, what: 'adding form fields' }
+          : MODIFY_TOOLS.has(name) ? { ok: r.modifying, what: 'changing its content' } : undefined;
+
+/** What may be done to a restricted document without its owner password, in words. */
+export function allowedInWords(r: Restrictions): string[] {
+  return [r.fillingForms && 'its form may be filled in', r.annotating && 'comments may be added', r.documentAssembly && 'its pages may be turned, moved and deleted', r.modifying && 'its content may be changed', r.copying && 'its text may be copied', r.printing && 'it may be printed'].filter(Boolean) as string[];
+}
+
+/** Run a tool; on a restricted document whose author allows what this tool does, with the document open to it. */
+async function runTool(t: ToolDef, args: any, ctx: ToolContext): Promise<ToolResult> {
+  if (!allowedBy(t.name, {} as Restrictions)) return t.run(args, ctx);
+  let d: DocEntry | undefined;
+  try { d = ctx.ws.get(args.doc); } catch { /* the tool says what is wrong */ }
+  const r = d && restrictionsOf(d.bytes);
+  return r && allowedBy(t.name, r)!.ok ? withPermission(d!.bytes, () => t.run(args, ctx)) : t.run(args, ctx);
+}
+
 /** Why a restricted document (restrict.ts) refuses this call, if it does. */
 function restrictedRefusal(name: string, args: any, ctx: ToolContext): PdfToolError | undefined {
   const copies = COPY_TOOLS.has(name);
+  if (allowedBy(name, {} as Restrictions)) {
+    let d: DocEntry | undefined;
+    try { d = ctx.ws.get(args.doc); } catch { return undefined; }
+    const r = restrictionsOf(d.bytes), a = r && allowedBy(name, r)!;
+    return a && !a.ok ? restrictedError(`"${d.name}" is restricted: its author does not allow ${a.what}`) : undefined;
+  }
   if (!copies && !REWRITE_TOOLS.has(name)) return undefined;
   if (args.path && name === 'repair') return undefined; // repairs a file on disk, not the open document
   for (const ref of name === 'compare_documents' ? [args.a, args.b] : [args.doc]) {
@@ -2392,7 +2433,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   // remember which documents were signed, to warn when an edit invalidates their signatures (#2)
   const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
-    const r = await t.run(parsed.data, ctx);
+    const r = await runTool(t, parsed.data, ctx);
     if (ctx.readScope?.images === false && r.images?.length && CONTENT_TOOLS[name]) delete r.images;
     if (!r.isError) {
       for (const d of ctx.ws.list()) {

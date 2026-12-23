@@ -22,6 +22,7 @@ export * as structure from './ops/structure.js';
 export * as office from './ops/office.js';
 export * as measure from './ops/measure.js';
 export * as scan from './ops/scan.js';
+export * as seal from './ops/seal.js';
 export * as layout from './ops/layout.js';
 export * as textedit from './ops/textedit.js';
 export * as glyphs from './ops/glyphs.js';

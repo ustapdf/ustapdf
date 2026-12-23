@@ -225,7 +225,12 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
   if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
-  if ((r.data as { restricted?: unknown } | undefined)?.restricted) toast(`🔒 ${t.restrictedOpen}`, false, 7000);
+  const lim = (r.data as { restricted?: Record<string, boolean> } | undefined)?.restricted;
+  if (lim) {
+    // what the author allows works without the owner password, and the document stays protected
+    const may = [lim.fillingForms && t.mayFill, lim.annotating && t.mayComment, lim.documentAssembly && t.mayAssemble, lim.modifying && t.mayModify].filter(Boolean);
+    toast(`🔒 ${t.restrictedOpen}${may.length ? ` ${t.restrictedAllows.replace('{list}', may.join(', '))}` : ''}`, false, may.length ? 10000 : 7000);
+  }
   // text that copies as garbage (fonts without a character map): offer the OCR fix, it takes a while
   if ((r.data as { brokenText?: boolean } | undefined)?.brokenText) {
     void modal(t.brokenTextTitle, h('p', {}, t.brokenText), [

@@ -16,7 +16,7 @@ const known = new WeakMap<Uint8Array, Restrictions | null>();
 const ENCRYPT = [...'/Encrypt'].map((c) => c.charCodeAt(0));
 
 /** Quick look for an /Encrypt entry (a trailer is never encrypted or compressed). */
-function mentionsEncrypt(b: Uint8Array): boolean {
+export function mentionsEncrypt(b: Uint8Array): boolean {
   for (let i = b.indexOf(ENCRYPT[0]); i >= 0; i = b.indexOf(ENCRYPT[0], i + 1)) {
     let k = 1;
     while (k < ENCRYPT.length && b[i + k] === ENCRYPT[k]) k++;

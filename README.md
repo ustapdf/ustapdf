@@ -17,6 +17,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
 - **Zaman damgası ve LTV:** belgenin yalnızca özeti (hash) zaman damgası sunucusuna gider. Sertifika iptal bilgisi (OCSP/CRL) sertifikada yazan adreslerden indirilir.
 - **veraPDF kurulumu:** ilk kullanımda bir kez indirilir (aşağıya bakın).
 
+Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
+
 ## Özellikler
 
 - **Sayfalar:** birleştirme, bölme, ayıklama, silme, döndürme, sıralama (sürükle-bırak), çoğaltma, boş sayfa ekleme, başka PDF ekleme, kırpma, sayfa boyutu değiştirme, N-up, kitapçık dizimi (tel dikiş baskı için), başka bir PDF'i sayfaların üstüne ya da altına bindirme (antet, form arka planı), boş sayfaları bulup silme, taranmış sayfaları OCR ile otomatik düz çevirme

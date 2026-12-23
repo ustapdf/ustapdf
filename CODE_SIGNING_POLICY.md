@@ -23,10 +23,13 @@ Every signing request is approved manually by an approver. All team members use 
 
 UstaPDF processes documents on your computer. It does not send your files anywhere unless you use a feature that needs the network:
 
-- **AI assistant** in the editor: the request and the document content you include are sent to the Anthropic API with your own API key.
+- **AI assistant** in the editor: the request and the document content you include are sent, with your own API key, to the provider you chose (Anthropic, OpenAI, Google Gemini or OpenRouter). Nothing is sent if you choose a model running on your own computer.
+- **Update check**: if you agreed to it, the public list of releases is requested from GitHub at most once a day; nothing about you is sent.
 - **Time-stamps** (RFC 3161): only a hash of the document is sent to the time-stamp server you choose (DigiCert by default).
 - **Long-term validation**: certificate revocation data (OCSP/CRL) is downloaded from the addresses written in the certificates.
 - **veraPDF / Java**: downloaded once on first PDF/A or PDF/UA validation unless they are bundled or offline mode is on.
 - **OCR in the editor**: the OCR engine and language data are downloaded from a public CDN on first use.
+
+The full statement is in [PRIVACY.md](PRIVACY.md).
 
 This program will not transfer any other information to other networked systems unless specifically requested by the user or the person installing or operating it.

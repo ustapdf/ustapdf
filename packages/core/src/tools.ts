@@ -1762,7 +1762,7 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       let external: sign.ExternalSigner | undefined;
       if (a.storeCertificate) {
-        if (!ctx.certStore) throw new PdfToolError('This host has no access to a system certificate store', { why: 'smart-card / store signing is available in the desktop app and the MCP server on Windows', next: 'export the certificate as .p12/.pfx (when the card allows it) or sign on Windows' });
+        if (!ctx.certStore) throw new PdfToolError('This host has no access to a system certificate store', { why: 'smart-card / store signing is available in the desktop app and the MCP server on Windows, and in the MCP server on any system through the card\'s PKCS#11 library', next: 'set USTAPDF_PKCS11_MODULE to the card\'s PKCS#11 library (needs OpenSC\'s pkcs11-tool), sign on Windows, or export the certificate as .p12/.pfx when the card allows it' });
         const store = ctx.certStore;
         const list = await store.list();
         const want = a.storeCertificate.toLowerCase();
@@ -1801,7 +1801,7 @@ export const tools: ToolDef[] = [
     input: z.object({}),
     annotations: { readOnly: true },
     async run(_a, ctx) {
-      if (!ctx.certStore) return { text: 'No system certificate store here: store and smart-card signing works in the desktop app and the MCP server on Windows. Elsewhere sign with a .p12/.pfx file.', data: { certificates: [] } };
+      if (!ctx.certStore) return { text: 'No system certificate store here: store and smart-card signing works in the desktop app and the MCP server on Windows; on Linux and macOS the MCP server reaches a card through its PKCS#11 library (set USTAPDF_PKCS11_MODULE; needs OpenSC\'s pkcs11-tool). Otherwise sign with a .p12/.pfx file.', data: { certificates: [] } };
       const list = await ctx.certStore.list();
       const now = Date.now();
       return {

@@ -36,7 +36,13 @@ jobs:
       - name: Tool reference is up to date
         if: matrix.os == 'ubuntu-latest'
         run: node scripts/tools-doc.mjs --check
+      # a software token stands in for a smart card: PKCS#11 signing is tested for real on Linux
+      - name: SoftHSM and OpenSC (PKCS#11 test)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2 opensc
       - run: npm test
+        env:
+          USTAPDF_REQUIRE_PKCS11_TEST: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
       # documents with a written answer: a change that makes one of them come out worse fails here (docs/LAB.md)
       - name: Document lab
         run: npm run lab -- --quick

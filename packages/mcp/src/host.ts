@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { veraPdfValidator } from './verapdf.js';
 import { windowsCertStore } from './certstore.js';
+import { pkcs11CertStore } from './pkcs11.js';
 import {
   createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore,
 } from '@ustapdf/core';
@@ -276,7 +277,10 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     validator: veraPdfValidator(),
     backups: !/^(0|false|no)$/i.test(process.env.USTAPDF_BACKUP ?? ''),
     // smart cards / Windows certificate store for sign_pdf (#9)
-    certStore: process.platform === 'win32' && !/^(0|false|no)$/i.test(process.env.USTAPDF_CERTSTORE ?? '') ? windowsCertStore() : undefined,
+    // a card through its maker's PKCS#11 library when one is named (every system); otherwise the Windows certificate store
+    certStore: /^(0|false|no)$/i.test(process.env.USTAPDF_CERTSTORE ?? '') ? undefined
+      : process.env.USTAPDF_PKCS11_MODULE ? pkcs11CertStore({ module: process.env.USTAPDF_PKCS11_MODULE, tool: process.env.USTAPDF_PKCS11_TOOL, slot: process.env.USTAPDF_PKCS11_SLOT })
+        : process.platform === 'win32' ? windowsCertStore() : undefined,
     // trusted roots for verify_signatures (#10): every .pem/.crt/.cer in the trust folder, and the
     // operating system's web roots with USTAPDF_TRUST_SYSTEM=1
     trustRoots: async () => {

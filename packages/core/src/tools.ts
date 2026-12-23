@@ -1377,13 +1377,13 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'ocr', title: 'OCR (text recognition)', category: 'convert', needsEngine: true,
-    description: 'Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: a standard font replaces the scanned letters, and recognition mistakes become visible — check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
+    description: 'Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: the bundled font nearest to the scanned letters replaces them — sans-serif, serif or monospaced, bold and italic where the page is — and recognition mistakes become visible; check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
     input: z.object({ doc, pages: pagesSel(), mode: z.enum(['searchable', 'editable']).optional().describe('searchable (default): invisible text layer, page unchanged · editable: words become real visible text'), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
     annotations: { openWorld: true },
     async run(a, ctx) {
-      let report: { page: number; words: number; skipped?: string; asImage?: number }[] = [];
+      let report: { page: number; words: number; skipped?: string; asImage?: number; face?: { family: string; bold: number; italic: number; lines: number } }[] = [];
       const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
-      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}`}`).join('\n');
+      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}${p.face ? `, drawn in ${p.face.family === 'mono' ? 'a monospaced' : p.face.family === 'serif' ? 'a serif' : 'a sans-serif'} face${p.face.bold || p.face.italic ? ` (${[p.face.bold && `${p.face.bold} bold`, p.face.italic && `${p.face.italic} italic`].filter(Boolean).join(', ')} of ${p.face.lines} lines)` : ''}` : ''}`}`).join('\n');
       r.data = { ...(r.data as object), pages: report };
       return r;
     },

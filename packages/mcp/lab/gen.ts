@@ -16,7 +16,7 @@ import { PDFDocument, PDFFont, PDFPage, StandardFonts, degrees, rgb } from '@can
 import fontkit from '@cantoo/fontkit';
 import type { ToolContext } from '@ustapdf/core';
 
-export type Kind = 'scan' | 'order' | 'table' | 'text' | 'edit' | 'rotated' | 'form' | 'ocr';
+export type Kind = 'scan' | 'order' | 'table' | 'text' | 'edit' | 'rotated' | 'form' | 'ocr' | 'face';
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Block { type: 'h1' | 'h2' | 'p'; text: string; page: number }
 export interface EditOp { tool: string; args: Record<string, unknown>; /** page (1-based) and the area the edit may change, in points from the top-left */ page: number; area: Rect; /** every page may change in this area (page numbers) */ everyPage?: boolean; /** text that must be gone afterwards */ gone?: string }
@@ -25,6 +25,8 @@ export interface Truth {
   scanned?: number[];
   /** order: the blocks in reading order */
   blocks?: Block[];
+  /** face: the type a scanned page is set in */
+  face?: { family: 'sans' | 'serif' | 'mono'; bold: boolean; italic: boolean };
   /** table: the rows of each table */
   tables?: { page: number; rows: string[][] }[];
   /** text, rotated, ocr: the words of each page; a phrase and how often it occurs */
@@ -391,6 +393,29 @@ async function ocrDoc(ctx: ToolContext, r: Rng, id: string, set: FontSet): Promi
   return { id, kind: 'ocr', note: `scanned at 150 dpi, ${set}`, bytes: await doc.save(), truth: { words: [pic.words] }, slow: true, known };
 }
 
+/** A scanned page set in one face: editable OCR is to draw its words in the bundled face that is nearest. */
+async function faceDoc(ctx: ToolContext, r: Rng, id: string, o: { face: 'helvetica' | 'times' | 'courier' | 'noto-sans' | 'noto-serif' | 'noto-mono'; variant: 'regular' | 'bold' | 'italic'; size: number }): Promise<LabDoc> {
+  const STD = {
+    helvetica: [StandardFonts.Helvetica, StandardFonts.HelveticaBold, StandardFonts.HelveticaOblique], times: [StandardFonts.TimesRoman, StandardFonts.TimesRomanBold, StandardFonts.TimesRomanItalic], courier: [StandardFonts.Courier, StandardFonts.CourierBold, StandardFonts.CourierOblique],
+  } as const;
+  const vi = ['regular', 'bold', 'italic'].indexOf(o.variant);
+  const src = await PDFDocument.create();
+  src.registerFontkit(fontkit as any);
+  const font = o.face in STD ? await src.embedFont(STD[o.face as keyof typeof STD][vi]) : await src.embedFont(await ctx.fonts.unicode(o.variant, o.face === 'noto-serif' ? 'serif' : o.face === 'noto-mono' ? 'mono' : 'sans'), { subset: true });
+  const page = src.addPage([W, H]);
+  const words: string[] = [];
+  for (let top = M; top < H - M - 200; top += o.size * 1.5) {
+    const text = wrap(sentence(r, EN, r.int(9, 14)), font, o.size, W - 2 * M)[0];
+    draw(page, text, M, top, o.size, font);
+    words.push(...text.split(' '));
+  }
+  const png = (await ctx.engine!.renderPage(await src.save(), 1, { dpi: 150 })).data;
+  const doc = await PDFDocument.create();
+  doc.addPage([W, H]).drawImage(await doc.embedPng(png), { x: 0, y: 0, width: W, height: H });
+  const family = /times|serif/.test(o.face) ? 'serif' : /courier|mono/.test(o.face) ? 'mono' : 'sans';
+  return { id, kind: 'face', note: `scanned at 150 dpi, ${o.face} ${o.variant}, ${o.size} pt`, bytes: await doc.save(), truth: { words: [words], face: { family, bold: o.variant === 'bold', italic: o.variant === 'italic' } }, slow: true };
+}
+
 /* ------------------------------------------------------------------ the library */
 
 /** What to make: every entry is one document. The id says what it is and is its seed. */
@@ -468,6 +493,11 @@ export function plan(): { id: string; kind: Kind; slow?: boolean; make: (ctx: To
 
   // ocr: slow, so only in the full run
   for (const set of ['helvetica', 'times', 'noto-sans', 'noto-serif'] as const) for (const n of [1, 2]) add('ocr', `${set}-${n}`, (c, r, id) => ocrDoc(c, r, id, set), true);
+  // face: the family, weight and slant of scanned type (the monospaced Noto has no italic of its own)
+  for (const face of ['helvetica', 'times', 'courier', 'noto-sans', 'noto-serif', 'noto-mono'] as const) for (const variant of ['regular', 'bold', 'italic'] as const) {
+    if (face === 'noto-mono' && variant === 'italic') continue;
+    add('face', `${face}-${variant}`, (c, r, id) => faceDoc(c, r, id, { face, variant, size: 9 + (seedOf(id) % 3) * 1.5 }), true);
+  }
   return out;
 }
 

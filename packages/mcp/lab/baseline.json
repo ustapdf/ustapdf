@@ -257,6 +257,159 @@
    "elsewhere": 1
   }
  },
+ "face-courier-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-courier-italic": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-courier-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-helvetica-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-helvetica-italic": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-helvetica-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-mono-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-mono-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-sans-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-sans-italic": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-sans-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-serif-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-serif-italic": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-noto-serif-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-times-bold": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-times-italic": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
+ "face-times-regular": {
+  "score": 1,
+  "parts": {
+   "family": 1,
+   "weight": 1,
+   "slant": 1,
+   "words": 1
+  }
+ },
  "form-dark-helvetica-4-0": {
   "score": 1,
   "parts": {

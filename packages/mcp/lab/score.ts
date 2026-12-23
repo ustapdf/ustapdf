@@ -179,6 +179,21 @@ async function ocr(ctx: ToolContext, doc: LabDoc): Promise<Score> {
   return finish({ words }, words < 1 ? `${Math.round(words * 100)}% of the words recognised` : '');
 }
 
+/** Editable OCR: the words are drawn in the family the page is set in, bold where it is bold and italic where it leans. */
+async function face(ctx: ToolContext, doc: LabDoc): Promise<Score> {
+  const r = await must(ctx, 'ocr', { mode: 'editable', ...(process.env.LAB_OCR_LANG ? { lang: process.env.LAB_OCR_LANG } : {}) });
+  const f = (r.data as any)?.pages?.[0]?.face as { family: string; bold: number; italic: number; lines: number } | undefined;
+  const want = doc.truth.face!;
+  if (!f) return finish({ family: 0, weight: 0, slant: 0 }, 'no face reported');
+  const share = (n: number, yes: boolean) => (f.lines ? (yes ? n : f.lines - n) / f.lines : 0);
+  const parts = { family: f.family === want.family ? 1 : 0, weight: share(f.bold, want.bold), slant: share(f.italic, want.italic) };
+  const notes = [parts.family ? '' : `drawn in ${f.family}, set in ${want.family}`, parts.weight === 1 ? '' : `${f.bold} of ${f.lines} lines bold`, parts.slant === 1 ? '' : `${f.italic} of ${f.lines} lines italic`].filter(Boolean);
+  // and it is still the same text
+  const pages = await pageTexts(ctx);
+  const words = recall(want ? doc.truth.words![0].flatMap(tokens) : [], tokens(pages[0] ?? ''));
+  return finish({ ...parts, words: words >= 0.97 ? 1 : words }, [...notes, words >= 0.97 ? '' : `${Math.round(words * 100)}% of the words`].filter(Boolean).join('; '));
+}
+
 /** Run one document through UstaPDF and compare. An error in a tool is a score of 0, with the error as the detail. */
 export async function scoreDoc(ctx: ToolContext, doc: LabDoc, dir: string): Promise<Score> {
   await fs.writeFile(path.join(dir, `${doc.id}.pdf`), doc.bytes);
@@ -195,6 +210,7 @@ export async function scoreDoc(ctx: ToolContext, doc: LabDoc, dir: string): Prom
       case 'rotated': return await rotated(ctx, doc);
       case 'form': return await form(ctx, doc);
       case 'ocr': return await ocr(ctx, doc);
+      case 'face': return await face(ctx, doc);
     }
   } catch (e: any) {
     return { score: 0, parts: { error: 0 }, detail: `error: ${e?.message ?? e}` };

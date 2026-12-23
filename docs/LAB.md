@@ -5,7 +5,7 @@ documents whose right answer is known, runs UstaPDF on them, and compares. A cha
 document come out worse than before fails the build.
 
 ```
-npm run lab                       every document (219; about a minute)
+npm run lab                       every document (220; about a minute)
 npm run lab -- --quick            what runs on every change (108 documents, 20 seconds)
 npm run lab -- --only table,order
 npm run lab -- --id scan-pale     documents whose id contains this
@@ -24,7 +24,7 @@ of its parts, so one wrong aspect cannot hide behind the others.
 
 | Question | What is varied | Counted |
 |---|---|---|
-| Scanned pages found | 6 to 1,000 pages; scans at the start, middle, end, twenty spread out; pale scans; one line of writing; empty pages; scans with a page number added as text | pages named right |
+| Scanned pages found | 6 to 1,000 pages; scans at the start, middle, end, twenty spread out; pale scans; one line of writing; empty pages; scans with a page number added as text; picture pages with a title, which are not scans | pages named right |
 | Reading order and headings | 1, 2 and 3 columns; a side note in larger type beside the text; four fonts; with and without headings | words kept; parts in another place; paragraphs in one piece; headings, in Markdown, Word and HTML |
 | Tables | ruled and without rules; a header cell over several columns; two-word cells; numbers set at the right | rows that come out cell for cell |
 | Text read and searched | six fonts (three with Turkish letters) at 7 to 14 pt | words read; a phrase found as often as it was written |
@@ -38,10 +38,9 @@ A document that does not come out right is written to `packages/mcp/lab/out/fail
 
 **Known limits.** Some documents ask for something UstaPDF cannot do yet. They are marked in the
 generator with the limit in words, they score what they score, and they stay in the table: a limit
-that is written down and measured is a task, not a surprise. Today:
-
-- a scanned page with text added later (a page number) counts as a text page;
-- redact turns the whole page into a picture, so the writing elsewhere on it is drawn again and is no longer text.
+that is written down and measured is a task, not a surprise. The first two were solved in 0.5.1
+(scans with a page number written on them; redaction that turned the whole page into a picture);
+none is open today.
 
 **The baseline.** `packages/mcp/lab/baseline.json` holds every document's score. A run fails when a
 document scores lower than its baseline. When a change makes documents better, `--update-baseline`

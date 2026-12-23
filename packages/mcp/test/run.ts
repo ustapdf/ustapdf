@@ -906,6 +906,65 @@ async function main() {
     check((rd.data as any).redacted === 4 && (rd.data as any).wholeRuns === 0, 'redact reports how many areas it removed');
     await call('close_document', {});
 
+    // Redaction takes the text out of the page and leaves the rest of the page as it is. Where anything else
+    // lies in the area the page becomes a picture. Either way nothing of the secret is left in the saved file.
+    {
+      const { PDFDocument, StandardFonts, rgb, degrees, PDFRawStream, decodePDFRawStream, pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode } = await import('@cantoo/pdf-lib');
+      const { glyphs } = await import('@ustapdf/core');
+      const SECRET = 'GIZLI-48213';
+      const base = (p: any, f: any) => {
+        p.drawText('Sayin yetkili, basvurunuz alinmistir.', { x: 60, y: 760, size: 12, font: f });
+        p.drawText(`Dosya numarasi ${SECRET} olarak kaydedildi.`, { x: 60, y: 700, size: 12, font: f });
+        p.drawText('Bilgilerinize sunariz.', { x: 60, y: 640, size: 12, font: f });
+      };
+      type Draw = (d: any, p: any, f: any) => Promise<void> | void;
+      const cases: [string, boolean, Draw, number?][] = [
+        ['text only', true, (_d, p, f) => base(p, f)],
+        ['a page background', true, (_d, p, f) => { p.drawRectangle({ x: 0, y: 0, width: 595, height: 842, color: rgb(1, 1, 0.9) }); base(p, f); }],
+        ['a line elsewhere on the page', true, (_d, p, f) => { base(p, f); p.drawLine({ start: { x: 60, y: 600 }, end: { x: 400, y: 600 }, thickness: 0.5 }); }],
+        ['invisible text in the area', true, (_d, p, f) => { base(p, f); p.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible)); p.drawText(`${SECRET} ${SECRET}`, { x: 150, y: 700, size: 12, font: f }); p.pushOperators(popGraphicsState()); }],
+        ['text covered in white and written again', true, (_d, p, f) => { base(p, f); p.drawRectangle({ x: 50, y: 690, width: 400, height: 30, color: rgb(1, 1, 1) }); p.drawText(`Dosya numarasi ${SECRET} olarak`, { x: 60, y: 700, size: 12, font: f }); }],
+        ['a turned page', true, (_d, p, f) => base(p, f), 90],
+        ['a picture under the text', false, async (d, p, f) => { p.drawImage(await d.embedPng(png), { x: 50, y: 690, width: 400, height: 30 }); base(p, f); }],
+        ['an underline', false, (_d, p, f) => { base(p, f); p.drawLine({ start: { x: 60, y: 697 }, end: { x: 400, y: 697 }, thickness: 0.5 }); }],
+        ['text inside a placed page', false, async (d, p, f) => { const o = await PDFDocument.create(); const of = await o.embedFont(StandardFonts.Helvetica); o.addPage([300, 40]).drawText(`Ek: ${SECRET}`, { x: 5, y: 15, size: 12, font: of }); const [e] = await d.embedPdf(await o.save()); p.drawText('Sayin yetkili', { x: 60, y: 760, size: 12, font: f }); p.drawPage(e, { x: 60, y: 690 }); }],
+      ];
+      const wrong: string[] = [];
+      for (const [name, stays, draw, rot] of cases) {
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const page = doc.addPage([595, 842]);
+        if (rot) page.setRotation(degrees(rot));
+        await draw(doc, page, font);
+        const nd = await ctx.ws.add(await doc.save(), 'redact-case.pdf', { origin: 'test' });
+        const where = (await callTool('search_text', { doc: nd.id, query: SECRET }, ctx)).data as any;
+        const r = await callTool('redact', { doc: nd.id, query: SECRET }, ctx);
+        const bytes = ctx.ws.get(nd.id).bytes;
+        const saved = await PDFDocument.load(bytes);
+        // the secret anywhere in the file: as text, as hex, or as the letters a page draws
+        let left = Buffer.from(bytes).includes(SECRET) ? ' file' : '';
+        for (const [, o] of saved.context.enumerateIndirectObjects()) if (o instanceof PDFRawStream) {
+          let t = ''; try { t = Buffer.from(decodePDFRawStream(o).decode()).toString('latin1'); } catch { continue; }
+          if (t.includes(SECRET) || t.toLowerCase().includes(Buffer.from(SECRET, 'latin1').toString('hex'))) left += ' stream';
+        }
+        if (/GIZLI|48213/.test(glyphs.pageGlyphs(saved, saved.getPage(0)).glyphs.map((g) => String.fromCharCode(g.code)).join(''))) left += ' letters';
+        const text = (await callTool('get_text', { doc: nd.id }, ctx)).text;
+        if (text.includes('48213')) left += ' text';
+        const pictures = ((r.data as any)?.pictures ?? []) as { page: number }[];
+        // the area is black in the picture of the page
+        const rc = where?.matches?.[0]?.rects?.[0] ?? where?.hits?.[0]?.rects?.[0];
+        let black = !!rc;
+        if (rc) {
+          const px = await ctx.engine!.renderPixels!(bytes, 1, { dpi: 72 });
+          const i = (Math.round((rc.y + rc.height / 2) * px.scale) * px.width + Math.round((rc.x + rc.width / 2) * px.scale)) * 4;
+          black = px.data[i] + px.data[i + 1] + px.data[i + 2] < 60;
+        }
+        if (r.isError || left || !black || (pictures.length === 0) !== stays || (stays && !/Bilgilerinize sunariz/.test(text))) wrong.push(`${name}:${r.isError ? ' error' : ''}${left}${black ? '' : ' not black'}${(pictures.length === 0) !== stays ? (stays ? ' became a picture' : ' stayed text') : ''}`);
+        await callTool('close_document', { doc: nd.id }, ctx);
+      }
+      check(wrong.length === 0, `redaction removes the secret from the file, keeps the rest of the page as text where only text lies in the area (6 cases) and makes the page a picture where something else does (3 cases)${wrong.length ? `: ${wrong.join('; ')}` : ''}`);
+    }
+
     // more matches than a search shows: redaction takes them all, search says it stopped
     await call('text_to_pdf', { name: 'cok.pdf', text: Array.from({ length: 60 }, () => Array.from({ length: 10 }, () => 'GIZLI').join(' ')).join('\n') });
     const many = await call('search_text', { query: 'GIZLI' });

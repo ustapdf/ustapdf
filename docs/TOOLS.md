@@ -648,7 +648,7 @@ Detect personal/sensitive data (validated): e-mail, phone, T.C. Kimlik No (check
 
 **Redact (permanently remove)** · _destructive, needs the rendering engine_
 
-TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alternate text are removed from the file). Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text. IRREVERSIBLE once saved: the removed text and images are destroyed, not hidden. Until save_pdf, undo restores the document; ask the user before saving over the original.
+TRUE redaction: blacks out content AND removes it from the file. Where only text and notes lie in the areas, their letters are taken out of the page and the rest of the page stays as it was (text stays text); the result is checked in the page picture. Where a picture or drawing lies in an area, or the check does not hold, that page becomes an image of itself (the result names those pages and says why; picture=true does this for every page). Form fields in the areas and tagged-PDF alternate text of the pages are removed. Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text. IRREVERSIBLE once saved: the removed text and images are destroyed, not hidden. Until save_pdf, undo restores the document; ask the user before saving over the original.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -661,6 +661,7 @@ TRUE redaction: blacks out content AND destroys the underlying text/images (affe
 | `pages` | string |  | Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: all |
 | `dpi` | number |  |  |
 | `metadata` | boolean |  | Clear title, author, subject, keywords and XMP metadata too (default true) |
+| `picture` | boolean |  | Turn every redacted page into an image of itself, also where only text is removed (default false) |
 | `preview` | boolean |  | Only show what would be removed (matches marked on page images); the document is not changed. Use it to let the user confirm first. |
 
 ### encrypt_pdf

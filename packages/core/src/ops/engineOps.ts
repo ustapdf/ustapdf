@@ -1,4 +1,4 @@
-import { PDFArray, PDFDict, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
@@ -6,6 +6,7 @@ import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './com
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
 import { layoutWords, type LaidWord } from './ocrlayout.js';
+import { chooseFamily, slantOf, strokeOf, type Family, type Unit } from './ocrfont.js';
 import { writtenOnScan } from './scan.js';
 
 function needEngine(engine?: Engine): Engine {
@@ -667,20 +668,67 @@ function wordColours(px: PagePixels, r: Rect): { bg: [number, number, number]; i
 }
 
 /**
+ * From which thickness of stroke, as a share of the type size, a line is bold. Measured on 150 dpi scans of
+ * 9 to 12 point type: Helvetica, Times, Noto Sans and Noto Serif are 0.089 to 0.108 regular and 0.136 to 0.159
+ * bold. Monospaced type is thinner and its two weights lie nearer: 0.059 to 0.095 regular (Courier is thin) and
+ * 0.105 to 0.152 bold (Courier Bold is the lightest).
+ */
+const BOLD_FROM: Record<Family, number> = { sans: 0.122, serif: 0.122, mono: 0.1 };
+
+/** The type editable OCR found on a page: the family its words were drawn in, and how many of its lines are bold and italic. */
+export interface OcrFace { family: Family; bold: number; italic: number; lines: number }
+
+/**
+ * Where the ink of a word begins and how wide it is when drawn in a font, at size 1. A word is set from the origin
+ * of its first letter to the end of the advance of its last; its ink begins and ends elsewhere (a little inside
+ * in upright type, well outside for a leaning f or j). The font's own outlines tell; where they cannot be read
+ * (a standard font), the set width stands in.
+ */
+function inkOfText(font: PDFFont, text: string): { start: number; width: number } {
+  const set = font.widthOfTextAtSize(text, 1) || 1;
+  try {
+    const fk = (font as any).embedder?.font;
+    const glyphs = fk?.layout?.(text)?.glyphs as { bbox: { minX: number; maxX: number }; advanceWidth: number }[] | undefined;
+    if (!glyphs?.length) return { start: 0, width: set };
+    const upm = fk.unitsPerEm || 1000, last = glyphs[glyphs.length - 1];
+    const start = glyphs[0].bbox.minX / upm, end = set - (last.advanceWidth - last.bbox.maxX) / upm;
+    return Number.isFinite(start) && Number.isFinite(end) && end - start > set * 0.5 ? { start, width: end - start } : { start: 0, width: set };
+  } catch { return { start: 0, width: set }; }
+}
+
+/** The widths of the bundled faces, for measuring only (in a document of their own: none of them is embedded for it). */
+const unitCache = new WeakMap<FontProvider, Promise<Record<Family, Unit>>>();
+function faceUnits(fonts: FontProvider): Promise<Record<Family, Unit>> {
+  let u = unitCache.get(fonts);
+  if (!u) {
+    u = (async () => {
+      const scratch = await PDFDocument.create();
+      const out = {} as Record<Family, Unit>;
+      for (const [family, name] of [['sans', 'Noto Sans'], ['serif', 'Noto Serif'], ['mono', 'Noto Sans Mono']] as const) {
+        const faces = await Promise.all([[false, false], [true, false], [false, true], [true, true]].map(([bold, italic]) => resolveFont(scratch, fonts, { family: name, bold, italic, embed: true }, 'ğ')));
+        out[family] = (text, bold, italic) => inkOfText(faces[(bold ? 1 : 0) + (italic ? 2 : 0)], text).width;
+      }
+      return out;
+    })();
+    unitCache.set(fonts, u);
+  }
+  return u;
+}
+
+/**
  * Recognises text on scanned/image pages (tesseract.js).
  * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
  * mode "editable" covers each recognised word in the image and draws it as real, visible text.
  */
-export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number }[] }> {
+export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace }[] }> {
   const e = needEngine(engine);
   if (!e.ocr) throw new PdfToolError('OCR is not available in this environment', { next: 'use the UstaPDF MCP server or the desktop editor (OCR may be turned off there with USTAPDF_OFFLINE)' });
   const count = await e.pageCount(bytes);
   const doc = await load(bytes);
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
   const editable = o.mode === 'editable';
-  const boldFont = editable ? await resolveFont(doc, fonts, { family: 'Noto Sans', bold: true }, 'ğ') : font;
   if (editable && !e.renderPixels) throw new PdfToolError('Editable OCR needs pixel rendering, which this environment does not have');
-  const report: { page: number; words: number; skipped?: string; asImage?: number }[] = [];
+  const report: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace }[] = [];
   for (const i of uniqueSorted(parsePages(o.pages, count))) {
     if (!o.force) {
       const pt = await e.pageText(bytes, i + 1);
@@ -696,48 +744,80 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
     const words = layoutWords(read, r.scale, px);
     const lines = new Map<number, LaidWord[]>();
     for (const w of words) lines.set(w.line, [...(lines.get(w.line) ?? []), w]);
+    // the word that follows each word on its line. A word is to end a space before the next one begins: where its
+    // letters would reach nearer (a line drawn at one size, a leaning r over the tail of an f), nothing in the file
+    // would tell a reader that these are two words.
+    const nextOf = new Map<LaidWord, LaidWord>();
+    for (const line of lines.values()) { const inOrder = [...line].sort((a, b) => a.x0 - b.x0); inOrder.forEach((w, k) => { if (inOrder[k + 1]) nextOf.set(w, inOrder[k + 1]); }); }
+    const SPACE = 0.2;
     const medianOf = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
     const unitOf = (t: string, fnt = font) => fnt.widthOfTextAtSize(t, 1) || 1;
     // an invisible word: the size of its line, squeezed to the width it has on the page, on the line's baseline
     const hidden = (w: LaidWord, size: number) => {
       const p = f.toUser(w.x0, w.base);
-      const squeeze = Math.min(400, Math.max(25, ((w.x1 - w.x0) / (unitOf(w.text) * size)) * 100));
+      const next = nextOf.get(w);
+      const width = next ? Math.max((w.x1 - w.x0) * 0.8, Math.min(w.x1 - w.x0, next.x0 - w.x0 - SPACE * size)) : w.x1 - w.x0;
+      const squeeze = Math.min(400, Math.max(25, (width / (unitOf(w.text) * size)) * 100));
       page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze));
       page.drawText(w.text, { x: p.x, y: p.y, size, font, opacity: 0, rotate: degrees(f.rotation) });
       page.pushOperators(popGraphicsState());
     };
     const lineSize = (line: LaidWord[]) => Math.max(1, medianOf(line.map((w) => (w.x1 - w.x0) / unitOf(w.text))));
     let n = 0, left = 0;
+    let face: OcrFace | undefined;
     if (editable && px) {
       const draws: { t: string; x: number; base: number; size: number; font: typeof font; ink: [number, number, number] }[] = [];
       const later: [LaidWord, number][] = [];
+      type Measured = { w: LaidWord; c: ReturnType<typeof wordColours>; size: number };
+      const rows: { ms: Measured[]; bold: boolean; italic: boolean; stroke: number }[] = [];
       for (const line of lines.values()) {
         const size0 = lineSize(line);
         // the line decides: where most of it was read with confidence it is text, and its words become real text.
         // A word read badly, or one that is not mostly letters, stays as it is in the image (and searchable).
         const good = line.filter((w) => w.confidence >= 70).length * 2 > line.length;
         const isText = (w: LaidWord) => { const ch = [...w.text]; return w.measured && w.confidence >= (good ? 55 : 70) && ch.filter((c) => /[\p{L}\p{N}]/u.test(c)).length >= Math.max(1, ch.length * 0.6); };
-        const ms = line.filter(isText).map((w) => {
+        const ms: Measured[] = line.filter(isText).map((w) => {
           const c = wordColours(px, { x: w.x0, y: w.top, width: w.x1 - w.x0, height: w.bottom - w.top });
-          return { w, c, bold: false, size: 0 };
+          return { w, c, size: 0 };
         });
         for (const w of line) if (!ms.some((q) => q.w === w)) { later.push([w, size0]); left++; }
-        // weight: strokes thick for the letter height (scans blur thin strokes to ~2 pixels, so small text counts as regular);
-        // one weight per line, since a word measured differently from its neighbours is a measuring error
-        for (const q of ms) q.bold = q.c.stroke >= 1 && q.c.stroke / ((q.w.bottom - q.w.top) / 0.72) > 0.11;
-        const bold = ms.filter((q) => q.bold).length * 2 > ms.length;
-        for (const q of ms) { if (ms.length > 2) q.bold = bold; q.size = (q.w.x1 - q.w.x0) / unitOf(q.w.text, q.bold ? boldFont : font); }
-        const sz = ms.length ? medianOf(ms.map((q) => q.size)) : 0;
-        for (const q of ms) {
+        if (!ms.length) continue;
+        // leaning letters: italic (measured over the whole line, as one word is little to go by)
+        const italic = slantOf(px, ms.map((q) => q.w)) > 0.09;
+        // weight: how thick the standing strokes are for the size of the type; here against the size the line
+        // would have in the sans face, and again below against the face that is chosen for the page
+        const stroke = strokeOf(px, ms.map((q) => q.w));
+        const bold = stroke / size0 > BOLD_FROM.sans;
+        rows.push({ ms, bold, italic, stroke });
+      }
+      // the face of the page: the bundled family whose letter widths are nearest to the page's
+      const kinds = { sans: 'Noto Sans', serif: 'Noto Serif', mono: 'Noto Sans Mono' } as const;
+      const typeLines = rows.map((r) => ({ words: r.ms.map((q) => q.w), bold: r.bold, italic: r.italic }));
+      const chosen = chooseFamily(typeLines, await faceUnits(fonts));
+      const fontOf = new Map<string, typeof font>();
+      const plain = (await faceUnits(fonts))[chosen.family];
+      for (const r of rows) {
+        r.bold = r.stroke / medianOf(r.ms.map((q) => (q.w.x1 - q.w.x0) / plain(q.w.text, false, r.italic))) > BOLD_FROM[chosen.family];
+        const key = `${r.bold}${r.italic}`;
+        if (!fontOf.has(key)) fontOf.set(key, await resolveFont(doc, fonts, { family: kinds[chosen.family], bold: r.bold, italic: r.italic, embed: true }, 'ğ'));
+        const fnt = fontOf.get(key)!;
+        // the box of a word is the box of its ink: the size is the one at which the ink of the drawn word is as wide,
+        // and the word begins where its ink begins (a leaning f or j begins left of where it is set)
+        for (const q of r.ms) q.size = (q.w.x1 - q.w.x0) / inkOfText(fnt, q.w.text).width;
+        const sz = medianOf(r.ms.map((q) => q.size));
+        for (const q of r.ms) {
           // one size per line; a word may differ a little from it, never be wider than it was
+          const own = q.size, ink = inkOfText(fnt, q.w.text), next = nextOf.get(q.w);
           q.size = Math.max(1, Math.min(q.size * 1.12, Math.max(sz, q.size * 0.9)));
+          if (next) q.size = Math.max(own * 0.9, Math.min(q.size, (next.x0 - q.w.x0) / (fnt.widthOfTextAtSize(q.w.text, 1) - ink.start + SPACE)));
           // cover exactly the ink of the word (and the faint edge of its strokes)
           const e1 = 1 / px.scale;
           const [ux1, uy1, ux2, uy2] = f.rectToUser(q.w.x0 - e1, q.w.top - e1, q.w.x1 - q.w.x0 + e1 * 2, q.w.bottom - q.w.top + e1 * 2);
           page.drawRectangle({ x: ux1, y: uy1, width: ux2 - ux1, height: uy2 - uy1, color: rgb(q.c.bg[0] / 255, q.c.bg[1] / 255, q.c.bg[2] / 255) });
-          draws.push({ t: q.w.text, x: q.w.x0, base: q.w.base, size: q.size, font: q.bold ? boldFont : font, ink: q.c.ink });
+          draws.push({ t: q.w.text, x: q.w.x0 - inkOfText(fnt, q.w.text).start * q.size, base: q.w.base, size: q.size, font: fnt, ink: q.c.ink });
         }
       }
+      face = { family: chosen.family, bold: rows.filter((r) => r.bold).length, italic: rows.filter((r) => r.italic).length, lines: rows.length };
       // all covers first, then all text: a later cover must never hide an earlier word
       for (const d of draws) {
         const p = f.toUser(d.x, d.base);
@@ -745,7 +825,7 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
         n++;
       }
       for (const [w, size] of later) hidden(w, size);
-      report.push({ page: i + 1, words: n, ...(left ? { asImage: left } : {}) });
+      report.push({ page: i + 1, words: n, ...(left ? { asImage: left } : {}), ...(face ? { face } : {}) });
       continue;
     }
     for (const line of lines.values()) { const size = lineSize(line); for (const w of line) { hidden(w, size); n++; } }

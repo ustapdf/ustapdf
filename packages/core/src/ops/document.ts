@@ -5,6 +5,7 @@ import {
 import { pageFrame, parsePages, PdfToolError, round } from '../util.js';
 import { collectGarbage, load, save, loadToRead, restrictedError } from './common.js';
 import { allowsEverything, findRestrictions } from '../restrict.js';
+import { saveEncrypted } from './seal.js';
 
 const dec = (o: unknown) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : o instanceof PDFName ? o.decodeText() : undefined);
 
@@ -299,7 +300,7 @@ export async function encrypt(bytes: Uint8Array, o: { userPassword?: string; own
     ownerPassword: owner,
     permissions: { printing: 'highResolution', modifying: false, copying: true, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: false, ...o.permissions },
   });
-  return doc.save({ useObjectStreams: false , objectsPerTick: 5000});
+  return saveEncrypted(doc);
 }
 
 /** Remove encryption using the password. */

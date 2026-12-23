@@ -1,8 +1,9 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
 import { PdfToolError, notePageCount } from '../util.js';
 import { findRestrictions } from '../restrict.js';
+import { isSealed, mendDecrypted, openSealed, permitted, saveSealed } from './seal.js';
 
-export const restrictedError = (what = 'This PDF is restricted: its author allows viewing it, but changing it needs the owner password') => new PdfToolError(what, {
+export const restrictedError = (what = 'This PDF is restricted: its author does not allow this, and it needs the owner password') => new PdfToolError(what, {
   code: 'restricted', next: 'ask the user for the owner password and call decrypt_pdf with it; viewing, search_text, render_page and save_pdf (protection kept) work without it',
 });
 
@@ -14,8 +15,13 @@ export async function loadToRead(bytes: Uint8Array): Promise<PDFDocument> {
 // parseSpeed / objectsPerTick: pdf-lib pauses with a timer every 100 objects read and 50 written, so that a
 // page stays responsive; on a 5,000-page file those pauses were most of the time an edit took.
 export async function load(bytes: Uint8Array, password?: string): Promise<PDFDocument> {
+  // a restricted document, and its author allows what is being done (the tool was asked, see tools.ts):
+  // it is opened as every reader opens it, and save() writes it with the protection it has
+  if (password === undefined && permitted(bytes) && await findRestrictions(bytes)) return openSealed(bytes);
   try {
-    return await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: 5000, password } as any);
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false, parseSpeed: 5000, password } as any);
+    if (password !== undefined) await mendDecrypted(doc, bytes);
+    return doc;
   } catch (e: any) {
     const msg = String(e?.message ?? e);
     if (/encrypt/i.test(msg) || /password/i.test(msg)) {
@@ -30,7 +36,7 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
 
 export async function save(doc: PDFDocument): Promise<Uint8Array> {
   doc.setModificationDate(new Date());
-  const out = await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
+  const out = isSealed(doc) ? await saveSealed(doc) : await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
   notePageCount(out, doc.getPageCount());
   return out;
 }

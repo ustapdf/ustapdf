@@ -28,6 +28,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Beyazlatma
   - **Metni yerinde değiştirme:** eski karakterler sayfa içeriğinden gerçekten çıkarılır. Yeni metin aynı yere benzer font, boyut ve renkte yazılır; satırın geri kalanı yeni metnin uzunluğuna göre kayar. Satır sütuna sığmazsa önce kelime aralıkları biraz daraltılır, gerekirse yeni metin hafifçe küçültülür. Metin çıkarıldığında okuma sırası korunur. Form nesnesi (XObject) ya da Type3 font içindeki metin düzenlenemez; bunlar arka plan rengiyle örtülür. `secure` seçeneği sayfayı resme çevirerek eski metni kesin olarak yok eder.
   - Vektör QR kod
+- **Sesli okuma:** Görünüm sekmesindeki "Sesli oku" belgeyi görünen sayfadan başlayarak okur; okunan cümle sayfada işaretlenir. Bilgisayarın kendi sesleri kullanılır, belge dışarı gönderilmez. Duraklatma, cümle cümle ileri ve geri gitme, hız ve ses seçimi vardır; belgenin dilinde ses kurulu değilse bu söylenir.
 - **Açıklamalar:** vurgulama, altını çizme, üstünü çizme, yapışkan not, düzenlenebilir metin kutusu, bağlantı; açıklamaları listeleme, silme ve düzleştirme
 - **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), editörde sayfanın üzerinde doğrudan doldurma, düz (basılı tarzdaki) formları Acrobat'taki "Formu hazırla" gibi doldurulabilir yapma (boş kutular, onay kutuları ve boşluklar bulunur, etiketleriyle adlandırılır; taranmış formlarda etiketler OCR ile okunur), sayfaya fareyle alan çizme (çizilen kutu sayfadaki hücreye oturur), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
   - Acrobat'ta formu hazırlayanın seçtiği hazır seçenekler, belgedeki betik çalıştırılmadan uygulanır: sayı, yüzde, tarih, saat ve özel biçimler (posta kodu, telefon, kimlik numarası, serbest maske), değer aralığı denetimi, hesaplamalar (toplam, çarpım, ortalama, en küçük, en büyük ve basit alan gösterimiyle yazılmış formüller, formun hesaplama sırasıyla). Bunların dışındaki özel betikler listelenir ama çalıştırılmaz.
@@ -35,6 +36,7 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - **Gerçek karartma:** altındaki metin ve görüntü yok edilir.
   - Kişisel veri bulma: e-posta, telefon, TCKN (sağlama kontrollü), IBAN (mod-97), kredi kartı (Luhn), IP adresi, tarih
   - AES-256 şifreleme ve şifre kaldırma
+  - **Kısıtlı PDF'ler:** yazarının izin verdiği işlemler (form doldurma, yorum ekleme, sayfa döndürme ve sıralama, içerik değiştirme; hangisine izin verildiyse) sahip parolası olmadan yapılır ve kaydedilen dosya aynı korumayla, aynı izinlerle kalır. İzin verilmeyen işlemler nedeni söylenerek reddedilir; korumayı yalnızca sahip parolası kaldırır.
   - **Dijital imza (PAdES):** .p12/.pfx sertifikasıyla imzalar (ETSI.CAdES.detached, SHA-256, signing-certificate-v2); eski okuyucular için adbe.pkcs7.detached seçeneği de vardır. İmzalar Acrobat'ta okunur.
     - Görünür imza kutusu eklenebilir: ad, tarih, gerekçe, el yazısı imza resmi.
     - İkinci imza artımlı güncelleme olarak eklenir; ilk imza geçerli kalır.
@@ -56,7 +58,8 @@ Dosyalar bilgisayarınızdan çıkmaz. PDF işlemleri yerelde yapılır. İntern
   - Gri ton, renkleri ters çevirme, parlaklık (metin seçilebilir kalır) ve kontrast
   - **Bozuk PDF onarma:** bozuk çapraz başvuru tablosu, yarım inmiş dosya, kayıp katalog ya da sayfa ağacı; neyin kurtarıldığı ve neyin kaybolduğu raporlanır
   - Belgenin içeriğinden dosya adı önerme (örn. `2026-12-19 Kira Sözleşmesi.pdf`)
-  - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler)
+  - OCR (tesseract.js; taranmış sayfalara görünmez metin katmanı ekler). "Düzenlenebilir" seçeneğinde tanınan sözcükler gerçek metne dönüşür ve sayfanın yazısına en yakın gömülü yazı tipiyle yazılır: serifsiz, serifli ya da eş aralıklı; sayfada kalın ve eğik olan satırlar kalın ve eğik.
+  - **Dönüştürme raporu:** PDF başka bir biçime çevrildikten sonra kaynaktaki sözcüklerin kaçının sonuç dosyasında bulunduğu sayfa sayfa sayılır; eksik kalan ya da metni olmayan (taranmış) sayfalar adlarıyla gösterilir ve tıklanınca o sayfaya gidilir. Yazılan başlık, paragraf, liste maddesi ve tablo sayısı da raporda yer alır; rapor kopyalanabilir.
   - **Bozuk metni düzeltme:** sayfada doğru görünen ama kopyalanınca anlamsız çıkan metin (karakter tablosu olmayan yazı tipleri; IBM EBCDIC banka ekstreleri gibi). Her kodun hangi harf olduğu OCR ile sayfadan öğrenilir ve yazı tipine eklenir; sayfanın görünümü değişmez. Böyle bir belge açılınca editör düzeltmeyi önerir. Harflerin arasına yanlışlıkla giren boşluklar da kopyalanmaz.
   - Kayıpsız optimizasyon ve rasterleştirerek sıkıştırma
   - **PowerPoint'e aktarma:** her sayfa bir slayt olur. Sayfa, metni çıkarılmış hâliyle resim olarak slayta konur; metin aynı yer, boyut, yazı tipi ve renkte düzenlenebilir metin kutuları olarak üstüne gelir (`slides: "image"` ile yalnızca resim).
@@ -146,7 +149,7 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 ### Yeni sürüm yayımlama (geliştiriciler için)
 
 1. `packages/core`, `packages/mcp` ve `apps/editor` içindeki `version` alanlarını ve `server.json` dosyasını aynı sürüme getirin (`@ustapdf/mcp`'nin `@ustapdf/core` bağımlılığı da).
-2. `git tag v0.5.2 && git push --tags` komutlarını çalıştırın.
+2. `git tag v0.6.0 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
 
 Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Test sürümleri için `v0.1.0-beta.3` gibi bir etiket yeterlidir: aynı iş akışı Windows, macOS ve Linux kurulumlarını ve tüm `.mcpb` paketlerini bir taslak ön sürüme (pre-release) ekler; npm'e, MCP kayıt defterine ve Store'a hiçbir şey yayımlamaz. Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).
@@ -280,6 +283,7 @@ npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşı
 Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü olarak da inceleyebilir. Kendi API anahtarınızla çalışır. Anahtar yalnızca bu tarayıcıda (localStorage) saklanır ve istekler doğrudan seçtiğiniz sağlayıcıya gider.
 
 - **Sağlayıcılar:** Anthropic (varsayılan), OpenAI, Google Gemini ve OpenAI uyumlu sunucular (Ollama, LM Studio, OpenRouter). Uyumlu sunucuda adres ve model adı yazılır. Güvenlik nedeniyle yalnızca bu bilgisayardaki sunuculara ve `openrouter.ai` adresine bağlanılır.
+- **Önce plan:** asistan belgeyi değiştirecek, kaydedecek ya da dönüştürecek bir iş yapmadan önce hangi araçları hangi sırayla çalıştıracağını listeler ve onayınızı bekler. Geri alınamayan adımlar (karartma, düzleştirme, temizleme) ve dosyaya yazan adımlar ayrıca işaretlenir. Onaylanan planda olmayan bir değişiklik çalıştırılmaz. Yalnızca okuyan araçlar plan gerektirmez; seçenek asistan ayarlarından kapatılabilir.
 - **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 108 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
 - **Claude modelleri:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
 - **Yedek model (fallback) Claude'da açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai-anthropic.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.

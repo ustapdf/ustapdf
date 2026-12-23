@@ -135,6 +135,7 @@ export const ICONS: Record<string, string> = {
   lTwo: '<rect x="2.5" y="5" width="8.5" height="14" rx="1"/><rect x="13" y="5" width="8.5" height="14" rx="1"/>',
   lTwoCont: '<path d="M2.5 2v7H11V2M13 2v7h8.5V2M2.5 22v-9H11v9M13 22v-9h8.5v9"/>',
   ruler: '<rect x="2" y="8" width="20" height="8" rx="1"/><path d="M6 8v3M10 8v4M14 8v3M18 8v4"/>',
+  speak: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
   grid: '<path d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18"/>',
   guides: '<path d="M8 2v20M2 8h20" stroke-dasharray="3 2"/><rect x="11.5" y="11.5" width="8" height="8"/>',
   snap: '<path d="M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4"/>',

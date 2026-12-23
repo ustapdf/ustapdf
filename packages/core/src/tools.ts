@@ -1,5 +1,6 @@
 import { allowsEverything, findRestrictions, restrictionsOf, type Restrictions } from './restrict.js';
 import { restrictedError } from './ops/common.js';
+import { withPermission } from './ops/seal.js';
 import { z } from 'zod';
 import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
@@ -282,20 +283,33 @@ export interface ConversionQuality {
   /** what is not carried over: images, layout, outsideTables, vectors, fonts, text, noText */
   lost: string[];
   /** counted in the file that was written: the source's words found there, and tables */
+  /** page by page (a PDF converted to another format): the words of each page and how many of them are in the result */
+  pages?: measure.PageKept[];
+  /** what the conversion made of the pages: counted in what was written */
+  found?: { headings: number; paragraphs: number; listItems: number; tables: number };
   measured?: { words: number; kept: number; share: number; /** share of neighbouring words that stayed neighbours (reading order) */ order?: number; /** share of the text standing in another place than in the source, and in how many parts (absent: cannot be told) */ moved?: number; parts?: number; tablesFound?: number; tablesWritten?: number };
 }
 /** Cells that may be numbers but were written as text, because the decimal sign cannot be told. */
 const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" are kept as text: nothing in the table shows whether the comma or the point is the decimal sign, and a guess would change the value.`;
 
+/** The pages to look at, in words: "Pages to check: p3 (62% of its words), p7 (no text: a scan?)". */
+function pagesText(q: ConversionQuality): string {
+  const v = pagesToCheck(q);
+  if (!q.pages || q.pages.length < 2) return '';
+  if (!v.length) return ` Page by page: all ${q.pages.length} pages came through whole.`;
+  return ` Pages to check (${v.length} of ${q.pages.length}): ${v.slice(0, 12).map((p) => `p${p.page} (${p.words ? `${Math.floor((p.kept / p.words) * 100)}% of its words` : 'no text: a scan? run ocr'})`).join(', ')}${v.length > 12 ? ', …' : ''}.`;
+}
 function qualityText(q: ConversionQuality): string {
   const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
   const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}${m.parts ? ` · order: ${m.parts} part(s), ${Math.max(1, Math.round((m.moved ?? 0) * 100))}% of the text, stand in another order than the PDF stores its text in. Columns and side notes are often stored in another order than they are read, so this need not be a mistake: check the order` : ''}`
     : q.text === 'unknown' ? 'text and tables: not known (the written file could not be read back to count)' : `text and tables ${q.text} (not measured)`;
-  return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}`;
+  return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}` + pagesText(q);
 }
 /** Put a measurement into the report: the text grade then comes from what was counted. */
-function withMeasure(q: ConversionQuality, source: string | undefined, result: string | undefined, tables?: { found: number; written?: number }): ConversionQuality {
+function withMeasure(q: ConversionQuality, from: string | { page: number; text: string }[] | undefined, result: string | undefined, tables?: { found: number; written?: number }): ConversionQuality {
+  const source = typeof from === 'string' || from === undefined ? from : from.map((p) => p.text).join('\n');
+  if (Array.isArray(from) && result !== undefined) q.pages = measure.keptByPage(from, result);
   // nothing to compare with: the grade is then not known, and must not stay at what this kind of conversion usually gives
   if (source === undefined || result === undefined) { q.text = 'unknown'; return q; }
   const k = measure.textKept(source, result);
@@ -305,6 +319,13 @@ function withMeasure(q: ConversionQuality, source: string | undefined, result: s
   return q;
 }
 const pdfText = async (ctx: ToolContext, bytes: Uint8Array, pages?: string) => (await eng.extractText(ctx.engine, bytes, pages)).map((p) => p.text).join('\n');
+const pdfPages = (ctx: ToolContext, bytes: Uint8Array, pages?: string) => eng.extractText(ctx.engine, bytes, pages);
+/** Pages of the source that did not come through whole: fewer than nine in ten of their words, or no text at all on a page of a document that has text. */
+export function pagesToCheck(q: ConversionQuality): measure.PageKept[] {
+  const pages = q.pages ?? [];
+  const anyText = pages.some((p) => p.words > 0);
+  return pages.filter((p) => (p.words === 0 ? anyText : p.words >= 5 && p.kept / p.words < 0.9));
+}
 
 /* ================================================================== tools */
 
@@ -312,7 +333,7 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- document lifecycle */
   tool({
     name: 'open_pdf', title: 'Open PDF', category: 'document',
-    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected; decrypt_pdf unlocks them.',
+    description: 'Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected: what their author allows (filling in the form, comments, turning pages, changing content) works and keeps the protection; decrypt_pdf with the owner password unlocks the rest.',
     input: z.object({ ...fileOrData('PDF'), name: z.string().optional().describe('Display name'), password: z.string().optional() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
@@ -341,7 +362,10 @@ export const tools: ToolDef[] = [
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
-      if (restricted) r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${restricted.copying ? ', and its text may be copied' : ', but its text may not be copied'}. Changing it needs the owner password (decrypt_pdf).`;
+      if (restricted) {
+        const may = allowedInWords(restricted).filter((w) => !/printed/.test(w));
+        r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${may.length ? `; ${may.join(', ')}, and it stays protected` : ''}${restricted.copying ? '' : '; its text may not be copied'}. Anything else needs the owner password (decrypt_pdf).`;
+      }
       if (brokenText) {
         r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
         r.data = { ...(r.data as object), brokenText: true };
@@ -1215,7 +1239,7 @@ export const tools: ToolDef[] = [
       if (!a.path && !a.base64) {
         const d = ctx.ws.get(a.doc);
         if (!await document.isEncrypted(d.bytes)) throw new PdfToolError(`"${d.name}" is not protected: nothing to unlock`);
-        await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin);
+        await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin, { unlock: true });
         return { text: `Unlocked ${describeDoc(ctx, d)}. Saving it writes a file without protection; save_pdf with ownerPassword protects it again.`, data: ctx.ws.summary(d) };
       }
       const bytes = await document.decrypt(await readInput(ctx, a, 'PDF'), a.password);
@@ -1373,13 +1397,13 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'ocr', title: 'OCR (text recognition)', category: 'convert', needsEngine: true,
-    description: 'Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: a standard font replaces the scanned letters, and recognition mistakes become visible — check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
+    description: 'Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: the bundled font nearest to the scanned letters replaces them — sans-serif, serif or monospaced, bold and italic where the page is — and recognition mistakes become visible; check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.',
     input: z.object({ doc, pages: pagesSel(), mode: z.enum(['searchable', 'editable']).optional().describe('searchable (default): invisible text layer, page unchanged · editable: words become real visible text'), lang: z.string().optional(), dpi: z.number().min(150).max(400).optional(), force: z.boolean().optional() }),
     annotations: { openWorld: true },
     async run(a, ctx) {
-      let report: { page: number; words: number; skipped?: string; asImage?: number }[] = [];
+      let report: { page: number; words: number; skipped?: string; asImage?: number; face?: { family: string; bold: number; italic: number; lines: number } }[] = [];
       const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
-      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}`}`).join('\n');
+      r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}${p.face ? `, drawn in ${p.face.family === 'mono' ? 'a monospaced' : p.face.family === 'serif' ? 'a serif' : 'a sans-serif'} face${p.face.bold || p.face.italic ? ` (${[p.face.bold && `${p.face.bold} bold`, p.face.italic && `${p.face.italic} italic`].filter(Boolean).join(', ')} of ${p.face.lines} lines)` : ''}` : ''}`}`).join('\n');
       r.data = { ...(r.data as object), pages: report };
       return r;
     },
@@ -1542,7 +1566,7 @@ export const tools: ToolDef[] = [
         const quality: ConversionQuality = a.slides === 'image'
           ? { engine: 'built-in converter', looks: 'kept', text: 'not kept', editing: 'not kept', lost: ['text'] }
           : { engine: 'built-in converter', looks: 'kept', text: 'kept', editing: 'partly', lost: ['vectors', 'fonts'] };
-        withMeasure(quality, await pdfText(ctx, d.bytes, a.pages), measure.textOfFile('pptx', r.pptx));
+        withMeasure(quality, await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('pptx', r.pptx));
         return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}\n${qualityText(quality)}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes, quality, warnings: r.notes } };
       }
       if (a.format === 'xlsx') {
@@ -1553,14 +1577,15 @@ export const tools: ToolDef[] = [
         const xlsx = structure.toXlsx(sheets, xr);
         const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, xlsx);
         const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: tables.length ? 'kept' : 'partly', editing: 'kept', lost: tables.length ? ['outsideTables', 'images'] : ['layout', 'images'] };
-        withMeasure(quality, await pdfText(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
+        withMeasure(quality, tables.length ? await pdfText(ctx, d.bytes, a.pages) : await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
         return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
       }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
       // rebuilt from the text: it reads and edits like a document, but does not look like the page
       const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: 'kept', editing: 'kept', lost: ['images', 'layout'] };
       const found = blocks.filter((b) => b.type === 'table').length;
-      const source = await pdfText(ctx, d.bytes, a.pages);
+      const source = await pdfPages(ctx, d.bytes, a.pages);
+      quality.found = { headings: blocks.filter((b) => b.type === 'heading').length, paragraphs: blocks.filter((b) => b.type === 'paragraph' && !b.list).length, listItems: blocks.filter((b) => b.type === 'paragraph' && b.list).length, tables: found };
       const measured = (bytes: Uint8Array) => withMeasure(quality, source, measure.textOfFile(a.format, bytes), { found, written: measure.tablesIn(a.format, bytes) });
       const stats = `${blocks.filter((b) => b.type === 'heading').length} headings, ${blocks.filter((b) => b.type === 'paragraph').length} paragraphs, ${blocks.filter((b) => b.type === 'table').length} tables`;
       if (a.format === 'docx') {
@@ -1988,7 +2013,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
       const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
       const locked = restrictedRefusal(t.name, args, ctx);
       if (locked) throw locked;
-      const r = await t.run(args, ctx);
+      const r = await runTool(t, args, ctx);
       if (r.isError) throw new PdfToolError(r.text);
       log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
       if (r.images) images.push(...r.images);
@@ -2319,9 +2344,46 @@ const COPY_TOOLS = new Set(['get_text', 'get_text_layout', 'find_sensitive_data'
 /** Tools that would write an unprotected copy without going through ops/common load(), which refuses restricted files. */
 const REWRITE_TOOLS = new Set(['adjust_colors', 'split_scanned_photos', 'fix_text_encoding', 'repair', 'compress_as_images', 'ocr', 'redact', 'remove_blank_pages', 'auto_rotate', 'sign_pdf', 'timestamp_pdf', 'add_ltv', 'convert_to_pdfa', 'convert_to_pdfx']);
 
+/*
+ * What the author of a restricted PDF allows (ISO 32000-1, table 22), and the tools that do just that to the
+ * open document. Such a tool runs, and the document is written with the protection it has (ops/seal.ts). Tools
+ * that are in none of these lists stay closed until the owner password unlocks the document.
+ */
+const FILL_TOOLS = new Set(['fill_form']); // bit 9, or 6
+const COMMENT_TOOLS = new Set(['add_note', 'highlight_text', 'add_text_box_annotation']); // bit 6
+const ASSEMBLE_TOOLS = new Set(['rotate_pages', 'delete_pages', 'move_pages', 'reorder_pages', 'reverse_pages', 'insert_blank_pages', 'duplicate_pages', 'set_outline']); // bit 11, or 4
+const FIELD_TOOLS = new Set(['create_form_field', 'detect_form_fields']); // bits 4 and 6
+const MODIFY_TOOLS = new Set(['add_text', 'add_image', 'add_shapes', 'add_stamp', 'add_watermark', 'add_header_footer', 'add_page_numbers', 'add_qr_code', 'add_link', 'link_toc', 'remove_annotations', 'crop_pages', 'resize_pages', 'set_metadata', 'add_attachment', 'remove_attachments']); // bit 4
+const allowedBy = (name: string, r: Restrictions): { ok: boolean; what: string } | undefined =>
+  FILL_TOOLS.has(name) ? { ok: r.fillingForms, what: 'filling in its form' }
+    : COMMENT_TOOLS.has(name) ? { ok: r.annotating, what: 'adding comments' }
+      : ASSEMBLE_TOOLS.has(name) ? { ok: r.documentAssembly, what: 'changing its pages or bookmarks' }
+        : FIELD_TOOLS.has(name) ? { ok: r.modifying && r.annotating, what: 'adding form fields' }
+          : MODIFY_TOOLS.has(name) ? { ok: r.modifying, what: 'changing its content' } : undefined;
+
+/** What may be done to a restricted document without its owner password, in words. */
+export function allowedInWords(r: Restrictions): string[] {
+  return [r.fillingForms && 'its form may be filled in', r.annotating && 'comments may be added', r.documentAssembly && 'its pages may be turned, moved and deleted', r.modifying && 'its content may be changed', r.copying && 'its text may be copied', r.printing && 'it may be printed'].filter(Boolean) as string[];
+}
+
+/** Run a tool; on a restricted document whose author allows what this tool does, with the document open to it. */
+async function runTool(t: ToolDef, args: any, ctx: ToolContext): Promise<ToolResult> {
+  if (!allowedBy(t.name, {} as Restrictions)) return t.run(args, ctx);
+  let d: DocEntry | undefined;
+  try { d = ctx.ws.get(args.doc); } catch { /* the tool says what is wrong */ }
+  const r = d && restrictionsOf(d.bytes);
+  return r && allowedBy(t.name, r)!.ok ? withPermission(d!.bytes, () => t.run(args, ctx)) : t.run(args, ctx);
+}
+
 /** Why a restricted document (restrict.ts) refuses this call, if it does. */
 function restrictedRefusal(name: string, args: any, ctx: ToolContext): PdfToolError | undefined {
   const copies = COPY_TOOLS.has(name);
+  if (allowedBy(name, {} as Restrictions)) {
+    let d: DocEntry | undefined;
+    try { d = ctx.ws.get(args.doc); } catch { return undefined; }
+    const r = restrictionsOf(d.bytes), a = r && allowedBy(name, r)!;
+    return a && !a.ok ? restrictedError(`"${d.name}" is restricted: its author does not allow ${a.what}`) : undefined;
+  }
   if (!copies && !REWRITE_TOOLS.has(name)) return undefined;
   if (args.path && name === 'repair') return undefined; // repairs a file on disk, not the open document
   for (const ref of name === 'compare_documents' ? [args.a, args.b] : [args.doc]) {
@@ -2392,7 +2454,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   // remember which documents were signed, to warn when an edit invalidates their signatures (#2)
   const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
-    const r = await t.run(parsed.data, ctx);
+    const r = await runTool(t, parsed.data, ctx);
     if (ctx.readScope?.images === false && r.images?.length && CONTENT_TOOLS[name]) delete r.images;
     if (!r.isError) {
       for (const d of ctx.ws.list()) {

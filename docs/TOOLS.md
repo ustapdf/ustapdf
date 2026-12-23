@@ -29,7 +29,7 @@ Typical sequences are in [WORKFLOWS.md](WORKFLOWS.md).
 
 **Open PDF** · _read-only_
 
-Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected; decrypt_pdf unlocks them.
+Open a PDF so other tools can work on it. It becomes the active document. Encrypted files need their password (the in-memory copy is then decrypted). Restricted files (viewing allowed, changes guarded by an owner password) open without one and stay protected: what their author allows (filling in the form, comments, turning pages, changing content) works and keeps the protection; decrypt_pdf with the owner password unlocks the rest.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -390,7 +390,7 @@ Strong compression for scanned/image-heavy PDFs: re-encode pages as JPEG at the 
 
 **OCR (text recognition)** · _network, needs the rendering engine_
 
-Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: a standard font replaces the scanned letters, and recognition mistakes become visible — check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.
+Recognise text on scanned/image pages. mode "searchable" (default) adds an invisible, selectable & searchable text layer and leaves the page looking exactly as scanned (best for official documents, signatures, stamps). mode "editable" replaces each recognised word in the image with real, visible text that can be edited like any other text (the look changes: the bundled font nearest to the scanned letters replaces them — sans-serif, serif or monospaced, bold and italic where the page is — and recognition mistakes become visible; check the result). lang: tesseract codes joined by "+", default "tur+eng". Pages that already have text are skipped unless force.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

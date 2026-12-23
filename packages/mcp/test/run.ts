@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, measure, office, pades, scan, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, measure, office, pades, scan, seal, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
@@ -184,6 +184,72 @@ async function main() {
   await call('decrypt_pdf', { doc: limId, password: 'yanlis' }, true);
   await call('decrypt_pdf', { doc: limId, password: 'sahip' });
   await call('rotate_pages', { doc: limId, angle: 90 });
+
+  // restricted, and its author allows filling in the form and comments: these work without the owner password and the
+  // file stays protected exactly as it was, in every kind of encryption; what the author does not allow stays closed
+  {
+    const { PDFDocument } = await import('@cantoo/pdf-lib');
+    for (const algorithm of ['RC4-40', 'RC4-128', 'AES-128', 'AES-256']) {
+      const d = await PDFDocument.create();
+      for (let i = 0; i < 2; i++) d.addPage([300, 300]).drawText(`Merhaba dunya ${i + 1}`, { x: 20, y: 250, size: 12 });
+      d.setTitle('Deneme Başlığı');
+      const f = d.getForm().createTextField('ad');
+      f.setText('eski');
+      f.addToPage(d.getPage(0), { x: 20, y: 20, width: 150, height: 20 });
+      d.encrypt({ userPassword: '', ownerPassword: 'sahip', algorithm, allowWeakCryptography: true, permissions: { modifying: false, annotating: true, fillingForms: true, copying: false, documentAssembly: false } } as any);
+      await fs.writeFile(path.join(out, `izinli-${algorithm}.pdf`), await seal.saveEncrypted(d));
+      const o = await call('open_pdf', { path: `izinli-${algorithm}.pdf` });
+      const id = (o.data as any)?.id, was = JSON.stringify((o.data as any)?.restricted);
+      check((o.data as any)?.restricted?.fillingForms === true && /form may be filled in/.test(o.text), `${algorithm}: the restricted PDF says what its author allows`);
+      check((o.data as any)?.info?.metadata?.title === 'Deneme Başlığı', `${algorithm}: the title of an encrypted PDF reads as it was written (strings are encrypted)`);
+      await call('fill_form', { doc: id, values: { ad: 'Ayşe Öztürk' } });
+      await call('add_note', { doc: id, page: 1, x: 60, y: 60, text: 'deneme notu' });
+      for (const [n, a] of [['add_text', { page: 1, x: 50, y: 50, text: 'x' }], ['rotate_pages', { angle: 90 }], ['get_text', {}], ['ocr', {}]] as [string, any][]) {
+        const r = await call(n, { doc: id, ...a }, true);
+        check(/restricted/i.test(r.text), `${algorithm}: ${n} stays closed`);
+      }
+      await call('save_pdf', { doc: id, path: `izinli-${algorithm}-dolu.pdf` });
+      await call('close_document', { doc: id });
+      const b = await call('open_pdf', { path: `izinli-${algorithm}-dolu.pdf` });
+      const bid = (b.data as any)?.id;
+      check(JSON.stringify((b.data as any)?.restricted) === was, `${algorithm}: the filled-in PDF is restricted exactly as before`);
+      check((b.data as any)?.info?.metadata?.title === 'Deneme Başlığı', `${algorithm}: its title is kept`);
+      const fields = await call('list_form_fields', { doc: bid });
+      check(JSON.stringify(fields.data).includes('Ayşe Öztürk'), `${algorithm}: the field holds what was filled in`);
+      const hit = await call('search_text', { doc: bid, query: 'Merhaba' });
+      check(((hit.data as any)?.matches?.length ?? (hit.data as any)?.total ?? 0) > 0 || /2 match|found/i.test(hit.text), `${algorithm}: its pages still read`);
+      check(JSON.stringify((await call('list_annotations', { doc: bid })).data).includes('deneme notu'), `${algorithm}: the note is in it`);
+      await call('decrypt_pdf', { doc: bid, password: 'yanlis' }, true);
+      await call('decrypt_pdf', { doc: bid, password: 'sahip' });
+      await call('add_text', { doc: bid, page: 1, x: 50, y: 50, text: 'x' });
+      await call('close_document', { doc: bid });
+    }
+    // every tool that is opened by a permission leaves the protection as it is
+    const d = await PDFDocument.create();
+    for (let i = 0; i < 3; i++) d.addPage([300, 300]).drawText(`Merhaba dunya ${i + 1}`, { x: 20, y: 250, size: 12 });
+    d.encrypt({ userPassword: '', ownerPassword: 'sahip', permissions: { modifying: true, annotating: true, fillingForms: true, copying: false, documentAssembly: true } } as any);
+    await fs.writeFile(path.join(out, 'izinli-hepsi.pdf'), await seal.saveEncrypted(d));
+    await fs.writeFile(path.join(out, 'ek.txt'), 'ek dosya');
+    const o = await call('open_pdf', { path: 'izinli-hepsi.pdf' });
+    const id = (o.data as any)?.id, was = JSON.stringify((o.data as any)?.restricted);
+    const steps: [string, any][] = [
+      ['highlight_text', { query: 'Merhaba' }], ['add_text_box_annotation', { page: 1, x: 30, y: 100, width: 100, height: 30, text: 'kutu' }],
+      ['rotate_pages', { pages: '2', angle: 90 }], ['move_pages', { pages: '3', to: 1 }], ['reorder_pages', { order: '2,1,3' }], ['reverse_pages', {}], ['insert_blank_pages', { after: 1 }], ['duplicate_pages', { pages: '1' }], ['delete_pages', { pages: '2' }], ['set_outline', { items: [{ title: 'Bölüm', page: 1 }] }],
+      ['create_form_field', { type: 'text', name: 'soyad', page: 1, x: 20, y: 150, width: 100, height: 20 }], ['fill_form', { values: { soyad: 'Öz' } }],
+      ['add_text', { page: 1, x: 50, y: 50, text: 'EKLENEN' }], ['add_image', { page: 1, path: 'page1.png', x: 10, y: 10, width: 30 }], ['add_shapes', { page: 1, shapes: [{ type: 'rectangle', x: 5, y: 5, width: 20, height: 20 }] }], ['add_stamp', { text: 'ONAY' }], ['add_watermark', { text: 'TASLAK' }],
+      ['add_header_footer', { header: { center: 'Üst' } }], ['add_page_numbers', {}], ['add_qr_code', { page: 1, text: 'https://example.com', x: 200, y: 200, size: 50 }], ['add_link', { page: 1, x: 10, y: 10, width: 50, height: 10, url: 'https://example.com' }],
+      ['remove_annotations', {}], ['crop_pages', { margins: 5 }], ['resize_pages', { size: 'A4' }], ['set_metadata', { title: 'Yeni başlık' }], ['add_attachment', { path: 'ek.txt' }], ['remove_attachments', {}],
+    ];
+    let kept = true;
+    for (const [n, a] of steps) {
+      await call(n, { doc: id, ...a });
+      kept &&= JSON.stringify((ctx.ws.summary(ctx.ws.get(id)) as any).restricted) === was;
+    }
+    check(kept, `${steps.length} tools that the author's permissions open leave the protection as it is`);
+    await call('undo', { doc: id });
+    check(JSON.stringify((ctx.ws.summary(ctx.ws.get(id)) as any).restricted) === was, 'undo on a restricted PDF keeps it restricted');
+    await call('close_document', { doc: id });
+  }
 
   // convert
   await call('select_document', { doc: 'rapor.pdf' });
@@ -1197,6 +1263,18 @@ async function main() {
   check((so.data as any).scanned?.pages?.join() === '1' && /Looks scanned/.test(so.text) && /ocr/.test(so.text), 'open_pdf notices a scanned document and names ocr');
   const sx = await call('export_document', { format: 'docx', path: 'tarama.docx' });
   check((sx.data as any).quality.measured.words === 0 && (sx.data as any).quality.text === 'not kept' && /has no text/.test(sx.text), 'exporting a scan says there was no text to carry over');
+  await call('close_document', {});
+  // page by page: a long text converts whole; with a scanned page in it, that page is the one to check
+  await call('text_to_pdf', { text: Array.from({ length: 90 }, (_, i) => `Satır ${i + 1}: sözleşmenin ${i + 1}. maddesi teslim, ödeme ve garanti koşullarını düzenler.`).join('\n'), name: 'uzun.pdf' });
+  const lgx = await call('export_document', { format: 'docx', path: 'uzun.docx' });
+  const lqx = (lgx.data as any).quality;
+  check(lqx.pages.length >= 2 && lqx.pages.every((p: any) => p.words > 0 && p.kept === p.words) && new RegExp(`all ${lqx.pages.length} pages came through whole`).test(lgx.text), `a conversion reports page by page that every page came through whole (${lqx.pages.length} pages)`);
+  check(lqx.pages.reduce((n: number, p: any) => n + p.words, 0) === lqx.measured.words && lqx.pages.reduce((n: number, p: any) => n + p.kept, 0) === lqx.measured.kept, 'the pages add up to the whole count');
+  check(lqx.found.paragraphs + lqx.found.listItems + lqx.found.headings > 0 && lqx.found.tables === 0, 'the report counts what was written (headings, paragraphs, list items, tables)');
+  await call('insert_pdf', { source: 'tarama.pdf', after: 1 });
+  const lmx = await call('export_document', { format: 'docx', path: 'uzun-tarama.docx' });
+  const mqx = (lmx.data as any).quality;
+  check(mqx.pages[1].words === 0 && mqx.pages.filter((p: any) => p.words === 0).length === 1 && /Pages to check \(1 of \d+\): p2 \(no text: a scan\? run ocr\)/.test(lmx.text), 'a scanned page among text pages is named as the page to check');
   await call('close_document', {});
   await call('create_pdf', { pages: 2, name: 'bos-sayfa.pdf' });
   await call('save_pdf', { path: 'bos-sayfa.pdf' });

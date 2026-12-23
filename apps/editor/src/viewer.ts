@@ -597,6 +597,17 @@ export function flash(page: number, rects: Rect[], keep = false) {
   }
 }
 
+/** Mark what is being read aloud (speak.ts), bringing it into view; no rects: take the mark away. */
+export function speakMark(page: number, rects: Rect[]) {
+  viewerEl.querySelectorAll('.hl.speak').forEach((e) => e.remove());
+  const v = views[page - 1];
+  if (!v || !rects.length) return;
+  if (page !== app.page) jump(page);
+  const tops = rects.map((b) => toView(v, b)), top = v.el.offsetTop + Math.min(...tops.map((r) => r.y)) * app.zoom, bottom = v.el.offsetTop + Math.max(...tops.map((r) => r.y + r.height)) * app.zoom;
+  if (top < viewerEl.scrollTop + 40 || bottom > viewerEl.scrollTop + viewerEl.clientHeight - 90) viewerEl.scrollTo({ top: top - 120, behavior: 'smooth' });
+  for (const r of tops) v.el.append(h('div', { class: 'hl speak', style: { left: `${r.x * app.zoom}px`, top: `${r.y * app.zoom}px`, width: `${r.width * app.zoom}px`, height: `${r.height * app.zoom}px` } }));
+}
+
 export function clearMarks() {
   viewerEl.querySelectorAll('.hl.search').forEach((e) => e.remove());
 }

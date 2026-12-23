@@ -70,7 +70,7 @@ async function main() {
     const kinds = [...new Set(rows.map((r) => r.kind))];
     lines.push(`UstaPDF ${BUILD.version}${BUILD.commit ? ` (${BUILD.commit})` : ''} · ${rows.length} documents${flag('quick') ? ' (quick run)' : ''} · ${Math.round(rows.reduce((a, r) => a + r.seconds, 0))} s\n`);
     lines.push('| Question | Documents | Right | Mean score | Known limits | Lowest |', '|---|---:|---:|---:|---:|---|');
-    const QUESTION: Record<Kind, string> = { scan: 'Scanned pages found', order: 'Reading order and headings', table: 'Tables', text: 'Text read and searched', edit: 'Edits change only their place', rotated: 'Turned pages and text', form: 'Boxes of printed forms', ocr: 'Words recognised (OCR)' };
+    const QUESTION: Record<Kind, string> = { scan: 'Scanned pages found', order: 'Reading order and headings', table: 'Tables', text: 'Text read and searched', edit: 'Edits change only their place', rotated: 'Turned pages and text', form: 'Boxes of printed forms', ocr: 'Words recognised (OCR)', face: 'Type of scanned text (editable OCR)' };
     for (const k of kinds) {
       const rs = rows.filter((r) => r.kind === k), low = [...rs].sort((a, b) => a.score - b.score)[0];
       lines.push(`| ${QUESTION[k]} | ${rs.length} | ${rs.filter((r) => r.score === 1).length} | ${pct(rs.reduce((a, r) => a + r.score, 0) / rs.length)} | ${rs.filter((r) => r.known && r.score < 1).length} | ${low.score < 1 ? `${low.id} (${pct(low.score)})` : ''} |`);

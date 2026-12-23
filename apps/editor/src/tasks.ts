@@ -3,7 +3,7 @@
  * reports that say what an edit or a conversion did. Each task runs the same tools as the ribbon,
  * in the order the job needs them.
  */
-import { scan, type ToolResult } from '@ustapdf/core';
+import { pagesToCheck, scan, type ConversionQuality, type ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, engine, files, ws } from './host';
 import { t } from './i18n';
@@ -104,7 +104,7 @@ const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '
 
 /** The report of a conversion (looks, text, editing, what was left out), or nothing for other results. */
 export function qualityBox(r: ToolResult): HTMLElement | null {
-  const d = r.data as { quality?: { engine: string; looks: string; text: string; editing: string; lost: string[]; measured?: { words: number; kept: number; share: number; order?: number; moved?: number; parts?: number; tablesFound?: number; tablesWritten?: number } }; warnings?: string[]; path?: string } | undefined;
+  const d = r.data as { quality?: ConversionQuality; warnings?: string[]; path?: string } | undefined;
   const q = d?.quality;
   if (!q) return null;
   const level = (v: string) => (v === 'kept' ? t.kept : v === 'partly' ? t.partly : v === 'unknown' ? t.notKnown : t.notKept);
@@ -116,6 +116,8 @@ export function qualityBox(r: ToolResult): HTMLElement | null {
     m?.words ? h('div', { class: 'qengine' }, fill(t.convMeasured, { kept: m.kept, words: m.words }), m.tablesFound ? ` ${fill(t.convTables, { found: m.tablesFound, written: m.tablesWritten ?? '?' })}` : '') : null,
     m && m.words > 20 && m.order !== undefined && m.order < 0.8 ? h('div', { class: 'qengine' }, fill(t.convOrder, { p: Math.floor(m.order * 100) })) : null,
     m?.parts ? h('div', { class: 'qengine' }, fill(t.convMoved, { n: m.parts, p: Math.max(1, Math.round((m.moved ?? 0) * 100)) })) : null,
+    q.found ? h('div', { class: 'qengine' }, fill(t.convFound, { headings: q.found.headings, paragraphs: q.found.paragraphs, items: q.found.listItems, tables: q.found.tables })) : null,
+    pagesBox(q),
     row(t.convLooks, q.looks), row(t.convEditing, q.editing),
     m ? h('div', { class: 'qengine' }, t.convNotMeasured) : null,
     lost.length ? h('div', { class: 'qlost' }, h('strong', {}, t.convLost), h('ul', {}, ...lost.map((x) => h('li', {}, x)))) : null,
@@ -123,10 +125,27 @@ export function qualityBox(r: ToolResult): HTMLElement | null {
     h('div', { class: 'qengine' }, fill(t.convEngine, { engine: q.engine === 'LibreOffice' ? 'LibreOffice' : t.convBuiltIn })));
 }
 
+/** Page by page: either every page came through whole, or the pages to look at, each a button that goes there. */
+function pagesBox(q: ConversionQuality): HTMLElement | null {
+  if (!q.pages || q.pages.length < 2) return null;
+  const check = pagesToCheck(q);
+  if (!check.length) return h('div', { class: 'qrow q-kept' }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK.kept), h('span', {}, t.convPages), h('strong', {}, fill(t.convPagesAll, { n: q.pages.length })));
+  // the window the report stands in is closed by its own Close button (the report window, or the form of the tool), then the page is shown
+  const go = (page: number, e: MouseEvent) => { [...((e.currentTarget as HTMLElement).closest('.modal')?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === t.close)?.click(); app.goto(page); };
+  return h('div', { class: 'qpages' },
+    h('div', { class: 'qrow q-partly' }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK.partly), h('span', {}, t.convPages), h('strong', {}, fill(t.convPagesCheck, { n: check.length, total: q.pages.length }))),
+    h('div', { class: 'qpagelist' }, ...check.slice(0, 40).map((p) => h('button', { type: 'button', title: t.convPageGo, onclick: (e: MouseEvent) => go(p.page, e) },
+      `${t.page} ${p.page} · ${p.words ? fill(t.convPageShare, { p: Math.floor((p.kept / p.words) * 100) }) : t.convPageNoText}`)), check.length > 40 ? h('span', { class: 'qengine' }, '…') : null),
+    h('div', { class: 'qengine' }, t.convPagesHint));
+}
+
 /** Show the report of a conversion that made a new document or file. */
 export function conversionReport(r: ToolResult) {
   const box = qualityBox(r);
-  if (box) void modal(t.convTitle, box, [{ label: t.close, primary: true }]);
+  if (!box) return;
+  // the report as text, for a note or a message: what the window says, in the user's language
+  const copy = () => { void navigator.clipboard.writeText(`${t.convTitle}\n${box.innerText}`).then(() => toast(t.convCopied), () => toast(t.convCopyFailed, true)); return false; };
+  void modal(t.convTitle, box, [{ label: t.convCopy, onClick: copy }, { label: t.close, primary: true }]);
 }
 
 /* ------------------------------------------------------------------ what a text edit did */

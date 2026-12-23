@@ -48,8 +48,9 @@ search_text          { "query": "Ayşe" }                         // must find n
 save_pdf             { "path": "dilekce-karartilmis.pdf" }
 ```
 
-`preview` shows what would go without changing anything. `redact` destroys the text underneath (the
-affected pages become images; run `ocr` afterwards if they must stay searchable).
+`preview` shows what would go without changing anything. `redact` removes the text from the file. Where only
+text lies in the areas the rest of the page stays as it was; a page with a picture or drawing in an area
+becomes an image of itself (the result names those pages; run `ocr` on them if they must stay searchable).
 
 ## Sign with a time-stamp and long-term validation
 

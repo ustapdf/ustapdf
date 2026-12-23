@@ -126,50 +126,50 @@
   }
  },
  "edit-redact-courier": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
  "edit-redact-helvetica": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
  "edit-redact-noto-mono": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
  "edit-redact-noto-sans": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
  "edit-redact-noto-serif": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
  "edit-redact-times": {
-  "score": 0,
+  "score": 1,
   "parts": {
    "changed": 1,
-   "elsewhere": 0,
+   "elsewhere": 1,
    "removed": 1
   }
  },
@@ -1051,6 +1051,12 @@
    "pages": 1
   }
  },
+ "scan-covers-20": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
  "scan-fewwords-12": {
   "score": 1,
   "parts": {
@@ -1148,15 +1154,15 @@
   }
  },
  "scan-stamped-12": {
-  "score": 0,
+  "score": 1,
   "parts": {
-   "pages": 0
+   "pages": 1
   }
  },
  "scan-stamped-80": {
-  "score": 0,
+  "score": 1,
   "parts": {
-   "pages": 0
+   "pages": 1
   }
  },
  "scan-twenty-1000": {

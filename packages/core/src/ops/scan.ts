@@ -2,8 +2,12 @@
  * Page analysis on rendered pixels: blank pages (#13), page orientation (#14) and photos scanned
  * together on one page (#20).
  */
-import type { Engine, PagePixels } from '../engine.js';
-import { PdfToolError, parsePages } from '../util.js';
+import { PDFDict, PDFName, PDFStream, type PDFDocument } from '@cantoo/pdf-lib';
+import type { Engine, PagePixels, PageText } from '../engine.js';
+import { PdfToolError, pageFrame, parsePages } from '../util.js';
+import { loadToRead } from './common.js';
+import { IDENTITY, apply, mul, num, parseContent, type Matrix } from './contentstream.js';
+import { pageContent, pageGlyphs } from './glyphs.js';
 
 function needEngine(engine?: Engine): Engine & { renderPixels: NonNullable<Engine['renderPixels']> } {
   if (!engine?.renderPixels) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
@@ -268,8 +272,80 @@ export async function findPhotos(engine: Engine | undefined, bytes: Uint8Array, 
 export interface ScannedPages { pages: number[]; checked: number; total: number; unseen?: number; /** pages whose text could not be read */ unread?: number[] }
 const INK_LOOKS = 40;
 
+/** Share of the page that its text covers (the boxes of its words). */
+const textCover = (pt: PageText) => (pt.width && pt.height ? pt.items.reduce((a, it) => a + (it.str.trim() ? it.width * it.height : 0), 0) / (pt.width * pt.height) : 1);
+/** Text that covers less of the page than this may be something written on a scan; a page of writing covers more. */
+const STAMP_COVER = 0.05;
+
+let lastDoc: { bytes: Uint8Array; doc: Promise<PDFDocument> } | undefined;
+const docOf = (bytes: Uint8Array) => (lastDoc?.bytes === bytes ? lastDoc : (lastDoc = { bytes, doc: loadToRead(bytes) })).doc;
+
+/** Does one picture cover (nearly) the whole page? Read from the page's content, where the picture is placed. */
+function pictureCoversPage(doc: PDFDocument, index: number): boolean {
+  const page = doc.getPage(index);
+  const frame = pageFrame(page);
+  const xo = page.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+  let ctm: Matrix = [...IDENTITY] as Matrix;
+  const stack: Matrix[] = [];
+  for (const op of parseContent(pageContent(doc, page))) {
+    const a = op.operands;
+    if (op.op === 'q') stack.push(ctm);
+    else if (op.op === 'Q') ctm = stack.pop() ?? ctm;
+    else if (op.op === 'cm') ctm = mul([num(a[0], 1), num(a[1]), num(a[2]), num(a[3], 1), num(a[4]), num(a[5])], ctm);
+    else if (op.op === 'Do' || op.op === 'BI') {
+      if (op.op === 'Do') {
+        const x = xo?.lookup(PDFName.of(a[0]?.text.slice(1) ?? ''));
+        if (!(x instanceof PDFStream) || x.dict.get(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
+      }
+      const v = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => { const [ux, uy] = apply(ctm, x, y); return frame.toVisual(ux, uy); });
+      const x0 = Math.max(0, Math.min(...v.map((q) => q.x))), x1 = Math.min(frame.width, Math.max(...v.map((q) => q.x)));
+      const y0 = Math.max(0, Math.min(...v.map((q) => q.y))), y1 = Math.min(frame.height, Math.max(...v.map((q) => q.y)));
+      if ((x1 - x0) * (y1 - y0) >= frame.width * frame.height * 0.8) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Which pages are scans, without OCR: no text, but something drawn. The text of every page is read:
+ * A page with a little text: is it a scan that something was written on? It is when
+ * - the text stands only in the head or foot of the page, where page numbers, file numbers and fax lines
+ *   are written (a title on a cover photograph, a caption under a figure stand elsewhere);
+ * - a picture covers the page, and none of the text is an invisible layer over it (that page has been
+ *   read already);
+ * - the picture shows marks where the page has no text, as paper with writing does: on a part of the
+ *   page, not all over it as in a photograph.
+ */
+export const writtenOnScan = (engine: Engine, bytes: Uint8Array, page: number, pt: PageText) => stampedScan(engine, bytes, page, pt);
+async function stampedScan(engine: Engine, bytes: Uint8Array, page: number, pt: PageText): Promise<boolean> {
+  if (!engine.renderPixels || textCover(pt) >= STAMP_COVER) return false;
+  if (pt.items.some((it) => it.str.trim() && it.y + it.height > pt.height * 0.12 && it.y < pt.height * 0.88)) return false;
+  const doc = await docOf(bytes);
+  if (!pictureCoversPage(doc, page - 1)) return false;
+  if ([...pageGlyphs(doc, doc.getPage(page - 1)).shows.values()].some((sh) => sh.invisible)) return false;
+  const px = await engine.renderPixels(bytes, page, { dpi: 24 });
+  const { width: w, height: h, data: d, scale } = px;
+  const bg = background(px);
+  const mask = new Uint8Array(w * h);
+  for (const it of pt.items) {
+    if (!it.str.trim()) continue;
+    const x0 = Math.max(0, Math.floor((it.x - 2) * scale)), x1 = Math.min(w, Math.ceil((it.x + it.width + 2) * scale));
+    const y0 = Math.max(0, Math.floor((it.y - 2) * scale)), y1 = Math.min(h, Math.ceil((it.y + it.height + 2) * scale));
+    for (let y = y0; y < y1; y++) mask.fill(1, y * w + x0, y * w + x1);
+  }
+  const mx = Math.floor(w * 0.03), my = Math.floor(h * 0.03);
+  let ink = 0, total = 0;
+  for (let y = my; y < h - my; y++) for (let x = mx; x < w - mx; x++) {
+    if (mask[y * w + x]) continue;
+    total++;
+    if (Math.abs(lum(d, (y * w + x) * 4) - bg) > 48) ink++;
+  }
+  const share = total ? ink / total : 0;
+  return share > 0.0015 && share < 0.45;
+}
+
+/**
+ * Which pages are scans, without OCR: no text, but something drawn; or a picture of a page with a
+ * little text written on it later. The text of every page is read:
  * a sample would miss a scanned page between two that were read. `from`/`to` (1-based, inclusive)
  * read a part, for a host that finishes the rest later. Looking at a page is about a hundred times
  * slower than reading its text, so of many textless pages `looks` are looked at; the others are
@@ -280,10 +356,19 @@ export async function scannedPages(engine: Engine | undefined, bytes: Uint8Array
   if (!engine || pageCount < 1) return undefined;
   const from = Math.max(1, o.from ?? 1), to = Math.min(pageCount, o.to ?? pageCount);
   if (to < from) return undefined;
-  const textless: number[] = [], unread: number[] = [];
+  const textless: number[] = [], unread: number[] = [], written: { page: number; text: PageText }[] = [];
   for (let p = from; p <= to; p++) {
-    try { if ((await engine.pageText(bytes, p)).text.replace(/\s/g, '').length < 3) textless.push(p); } catch { unread.push(p); }
+    try {
+      const pt = await engine.pageText(bytes, p);
+      if (pt.text.replace(/\s/g, '').length < 3) textless.push(p);
+      else if (textCover(pt) < STAMP_COVER) written.push({ page: p, text: pt });
+    } catch { unread.push(p); }
   }
+  // a scan with something written on it later (a page number, a file number, a stamp) has text, and is a scan
+  for (const p of written) {
+    try { if (await stampedScan(engine, bytes, p.page, p.text)) textless.push(p.page); } catch { /* stays a text page */ }
+  }
+  textless.sort((a, b) => a - b);
   let pages = textless, unseen = 0;
   if (textless.length && engine.renderPixels) {
     const max = o.looks ?? INK_LOOKS;

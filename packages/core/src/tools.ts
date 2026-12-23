@@ -1140,12 +1140,13 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- security */
   tool({
     name: 'redact', title: 'Redact (permanently remove)', category: 'security', needsEngine: true,
-    description: 'TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alternate text are removed from the file). Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
+    description: 'TRUE redaction: blacks out content AND removes it from the file. Where only text and notes lie in the areas, their letters are taken out of the page and the rest of the page stays as it was (text stays text); the result is checked in the page picture. Where a picture or drawing lies in an area, or the check does not hold, that page becomes an image of itself (the result names those pages and says why; picture=true does this for every page). Form fields in the areas and tagged-PDF alternate text of the pages are removed. Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
     input: z.object({
       doc, query: z.string().optional(), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
       sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
       areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
       metadata: z.boolean().optional().describe('Clear title, author, subject, keywords and XMP metadata too (default true)'),
+      picture: z.boolean().optional().describe('Turn every redacted page into an image of itself, also where only text is removed (default false)'),
       preview: z.boolean().optional().describe('Only show what would be removed (matches marked on page images); the document is not changed. Use it to let the user confirm first.'),
     }),
     annotations: { destructive: true },
@@ -1170,21 +1171,25 @@ export const tools: ToolDef[] = [
         }
         const list = areas.filter((x) => x.label).slice(0, 30).map((x) => `  p.${x.page}: ${x.label}`);
         return {
-          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s) on page(s) ${pages.join(', ')} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}\nThose pages would become images (run ocr afterwards if they must stay searchable). Run redact again without preview to apply; it can be undone until the file is saved.`,
+          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s) on page(s) ${pages.join(', ')} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}\nPages where a picture or drawing lies in an area become images; the others keep their text. Run redact again without preview to apply; it can be undone until the file is saved.`,
           images,
           data: { preview: true, pages, areas },
         };
       }
-      let pagesDone: number[] = [], open = 0;
+      let pagesDone: number[] = [], open = 0, pictures: { page: number; why: string }[] = [];
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
-        const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata });
-        pagesDone = x.pages; open = x.open;
+        const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata, picture: a.picture });
+        pagesDone = x.pages; open = x.open; pictures = x.pictures;
         return x.bytes;
       });
       if (wholeRuns) r.text += `\n${wholeRuns} match(es) could not be measured inside their line (rotated text, or a font whose characters cannot be read from the page): the whole run of text they are in was removed.`;
       if (open) r.text += `\n⚠ ${open} area(s) still touch other content at their edge (text set very tight, or text over a picture): look at those pages with render_page before saving.`;
-      r.data = { ...(r.data as object), redacted: areas.length, wholeRuns, touching: open };
-      r.text += `\nRedacted pages: ${pagesDone.join(', ')} (now image-only; run ocr if they must stay searchable).${a.metadata === false ? '' : ' Document metadata cleared.'} Bookmark titles and attachments are not touched: use sanitize / set_outline if they hold the same data.`;
+      r.data = { ...(r.data as object), redacted: areas.length, wholeRuns, touching: open, pages: pagesDone, pictures };
+      const kept = pagesDone.filter((p) => !pictures.some((x) => x.page === p));
+      r.text += `\nRedacted pages: ${pagesDone.join(', ')}.`;
+      if (kept.length) r.text += ` On page(s) ${kept.join(', ')} the text in the areas was taken out of the page; everything else on them is unchanged and still text.`;
+      if (pictures.length) r.text += `\nPage(s) now image-only (run ocr if they must stay searchable): ${pictures.slice(0, 20).map((x) => `${x.page} (${x.why})`).join('; ')}${pictures.length > 20 ? `; and ${pictures.length - 20} more` : ''}.`;
+      r.text += `${a.metadata === false ? '' : ' Document metadata cleared.'} Bookmark titles and attachments are not touched: use sanitize / set_outline if they hold the same data.`;
       return r;
     },
   }),

@@ -1,10 +1,12 @@
-import { PDFArray, PDFDict, PDFName, PDFRef, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
+import { PDFArray, PDFDict, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
 import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
-import { pageGlyphs, type Glyph, type PageGlyphs } from './glyphs.js';
+import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
+import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
 import { layoutWords, type LaidWord } from './ocrlayout.js';
+import { writtenOnScan } from './scan.js';
 
 function needEngine(engine?: Engine): Engine {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
@@ -315,14 +317,190 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
   return save(doc);
 }
 
+/* ------------------------------------------------------------------ redaction */
+
+const overlap = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+const touches = (r: Rect, x0: number, y0: number, x1: number, y1: number) => x1 > r.x && x0 < r.x + r.width && y1 > r.y && y0 < r.y + r.height;
+
+/** What taking the areas out of one page means: its content without them, or why that cannot be done safely. */
+interface RemovalPlan { content: string; annots: Set<number>; cleared: Rect[] }
+
 /**
- * True redaction: the selected areas are painted black and the whole page is replaced by an image;
- * the old content, the form fields and tagged-PDF text of those pages are removed from the file,
- * so the hidden text, vectors and images can no longer be extracted. Pages become image-only
- * (run OCR afterwards if they must stay searchable). metadata (default true) also clears the
- * document title, author, subject, keywords and XMP, which often repeat what was redacted.
+ * Remove what lies in the areas from the page itself: the glyphs there are taken out of the content
+ * and the notes there are dropped. That is only safe when nothing else is drawn in the areas, so the
+ * content is walked and the place of every picture and drawing is worked out; a plain filled rectangle
+ * that covers an area whole (a page or cell background) says nothing and may stay. Anything else there,
+ * or anything whose place cannot be worked out, gives a reason instead of a plan.
  */
-export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: RedactArea[], dpi = 200, o: { metadata?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: number[]; grown: number; open: number }> {
+function removalPlan(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, rects: Rect[]): RemovalPlan | string {
+  const page = doc.getPage(pageIndex);
+  const frame = pageFrame(page);
+  let pg: PageGlyphs;
+  try { pg = pageGlyphs(doc, page); } catch { return 'its content could not be read'; }
+  if (pg.opaque) return 'it has text in a font whose letters cannot be placed';
+  const res = page.node.Resources();
+  const xobjects = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+  const props = res?.lookupMaybe(PDFName.of('Properties'), PDFDict);
+  const hit = (pts: [number, number][], pad = 0) => {
+    if (!pts.length) return undefined;
+    const v = pts.map(([x, y]) => frame.toVisual(x, y));
+    const x0 = Math.min(...v.map((q) => q.x)) - pad, x1 = Math.max(...v.map((q) => q.x)) + pad, y0 = Math.min(...v.map((q) => q.y)) - pad, y1 = Math.max(...v.map((q) => q.y)) + pad;
+    const on = rects.filter((r) => touches(r, x0, y0, x1, y1));
+    return on.length ? { on, covers: on.every((r) => x0 <= r.x && y0 <= r.y && x1 >= r.x + r.width && y1 >= r.y + r.height) } : undefined;
+  };
+  // one rectangle with its sides along the page's: written as `re`, or as four corners joined by lines
+  const isBox = (pts: [number, number][], shape: string[]) => {
+    const one = shape.length === 1 && shape[0] === 're';
+    const drawn = shape[0] === 'm' && shape.slice(1).every((c, k) => c === 'l' || (c === 'h' && k === shape.length - 2)) && shape.filter((c) => c === 'l').length >= 3;
+    if (!one && !drawn) return false;
+    const eq = (a: number, b: number) => Math.abs(a - b) < 0.01;
+    const c = pts.length === 5 && eq(pts[4][0], pts[0][0]) && eq(pts[4][1], pts[0][1]) ? pts.slice(0, 4) : pts;
+    return c.length === 4 && c.every((q, k) => { const nx = c[(k + 1) % 4]; return eq(q[0], nx[0]) !== eq(q[1], nx[1]); });
+  };
+  let ctm: Matrix = [...IDENTITY] as Matrix;
+  const stack: { ctm: Matrix; pattern: boolean; lw: number }[] = [];
+  let path: [number, number][] = [], shape: string[] = [], pattern = false, lw = 1, at: [number, number] = [0, 0];
+  const unit = (m: Matrix): [number, number][] => [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => apply(m, x, y));
+  for (const op of pg.ops) {
+    const a = op.operands, n = (k: number, d = 0) => num(a[k], d);
+    const add = (x: number, y: number) => { at = [x, y]; path.push(apply(ctm, x, y)); };
+    switch (op.op) {
+      case 'q': stack.push({ ctm, pattern, lw }); break;
+      case 'Q': { const t = stack.pop(); if (t) ({ ctm, pattern, lw } = t); break; }
+      case 'cm': ctm = mul([n(0, 1), n(1), n(2), n(3, 1), n(4), n(5)], ctm); break;
+      case 'w': lw = n(0, 1); break;
+      case 'cs': pattern = a[0]?.text === '/Pattern'; break;
+      case 'g': case 'rg': case 'k': pattern = false; break;
+      case 'sc': case 'scn': if (a[a.length - 1]?.kind === 'name') pattern = true; break;
+      case 'm': case 'l': add(n(0), n(1)); shape.push(op.op); break;
+      case 'c': add(n(0), n(1)); add(n(2), n(3)); add(n(4), n(5)); shape.push('c'); break;
+      case 'v': case 'y': add(n(0), n(1)); add(n(2), n(3)); shape.push('c'); break;
+      case 'h': shape.push('h'); break;
+      case 're': { const [x, y, w, h] = [n(0), n(1), n(2), n(3)]; add(x, y); add(x + w, y); add(x + w, y + h); add(x, y + h); at = [x, y]; shape.push('re'); break; }
+      case 'n': path = []; shape = []; break;
+      case 'S': case 's': case 'f': case 'F': case 'f*': case 'B': case 'B*': case 'b': case 'b*': {
+        const fillOnly = op.op === 'f' || op.op === 'F' || op.op === 'f*';
+        const h = hit(path, fillOnly ? 0 : (lw * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]))) / 2 + 0.5);
+        // a flat rectangle that covers the area whole is a background: nothing is to be read from it
+        if (h && !(fillOnly && !pattern && h.covers && isBox(path, shape))) return 'a line or drawing lies in the area';
+        path = []; shape = [];
+        break;
+      }
+      case 'sh': return 'a colour gradient is drawn on it';
+      case 'BI': if (hit(unit(ctm))) return 'a picture lies in the area'; break;
+      case 'Do': {
+        const x = xobjects?.lookup(PDFName.of(a[0]?.text.slice(1) ?? ''));
+        const d = x instanceof PDFStream ? x.dict : undefined;
+        if (!d) return 'a part of it could not be read';
+        if (d.get(PDFName.of('Subtype')) === PDFName.of('Image')) { if (hit(unit(ctm))) return 'a picture lies in the area'; break; }
+        // a group of drawing: its box says where it can draw
+        const nums = (k: string) => { const v = d.lookup(PDFName.of(k)); return v instanceof PDFArray ? v.asArray().map((q) => Number(String(doc.context.lookup(q)))) : undefined; };
+        const bb = nums('BBox'), fm = nums('Matrix') ?? [1, 0, 0, 1, 0, 0];
+        if (!bb || bb.length !== 4 || fm.length !== 6 || [...bb, ...fm].some((q) => !Number.isFinite(q))) return 'a part of it could not be read';
+        const m = mul(fm as Matrix, ctm);
+        if (hit([[bb[0], bb[1]], [bb[2], bb[1]], [bb[0], bb[3]], [bb[2], bb[3]]].map(([px, py]) => apply(m, px, py)))) return 'a group of drawing or text lies in the area';
+        break;
+      }
+      case 'BDC': case 'DP': {
+        // words kept beside the drawing (what a screen reader says) can repeat what is removed
+        const p = a[1];
+        const named = p?.kind === 'name' ? props?.lookup(PDFName.of(p.text.slice(1))) : undefined;
+        const says = (d: unknown) => d instanceof PDFDict && ['ActualText', 'Alt', 'E'].some((k) => d.has(PDFName.of(k)));
+        if (/\/(ActualText|Alt|E)\b/.test(p?.kind === 'dict' ? p.text : '') || says(named)) return 'it carries replacement text for its content';
+        break;
+      }
+    }
+  }
+  // glyphs: a letter goes when a real part of it is in an area (a fifth of its width and of its height)
+  const remove = new Map<number, Set<number>>();
+  const cleared: Rect[] = [];
+  for (const g of pg.glyphs) {
+    const s = Math.abs(g.size) || 1;
+    const box = g.upright ? { x0: g.x0, x1: g.x1, y0: g.baseline - s * 0.75, y1: g.baseline + s * 0.25 } : { x0: g.ox - s, x1: g.ox + s, y0: g.oy - s, y1: g.oy + s };
+    const inside = rects.some((r) => {
+      if (!g.upright) return touches(r, box.x0, box.y0, box.x1, box.y1);
+      const w = box.x1 - box.x0;
+      const ox = w > 0.01 ? overlap(box.x0, box.x1, r.x, r.x + r.width) / w : (box.x0 >= r.x && box.x0 <= r.x + r.width ? 1 : 0);
+      return ox > 0.2 && overlap(box.y0, box.y1, r.y, r.y + r.height) / (box.y1 - box.y0) > 0.2;
+    });
+    if (!inside) continue;
+    (remove.get(g.op) ?? remove.set(g.op, new Set()).get(g.op)!).add(g.idx);
+    cleared.push({ x: box.x0 - s * 0.3, y: g.upright ? g.baseline - s * 1.15 : box.y0, width: box.x1 - box.x0 + s * 0.6, height: g.upright ? s * 1.6 : box.y1 - box.y0 });
+  }
+  // notes, links and form fields that reach into an area go whole
+  const annots = new Set<number>();
+  const list = page.node.Annots();
+  list?.asArray().forEach((ref, k) => {
+    const d = doc.context.lookup(ref);
+    const rc = d instanceof PDFDict ? d.lookup(PDFName.of('Rect')) : undefined;
+    const v = rc instanceof PDFArray ? rc.asArray().map((q) => Number(String(doc.context.lookup(q)))) : [];
+    if (v.length !== 4 || v.some((q) => !Number.isFinite(q))) { annots.add(k); return; }
+    const p0 = frame.toVisual(v[0], v[1]), p1 = frame.toVisual(v[2], v[3]);
+    const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x), y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+    if (rects.some((r) => touches(r, x0, y0, x1, y1))) { annots.add(k); cleared.push({ x: x0 - 1, y: y0 - 1, width: x1 - x0 + 2, height: y1 - y0 + 2 }); }
+  });
+  return { content: `q\n${rewriteGlyphs(pg, { remove, shift: new Map() })}\nQ`, annots, cleared };
+}
+
+/** Put a plan into the page; black: also paint the areas. */
+function applyRemoval(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, plan: RemovalPlan, black: Rect[] | undefined) {
+  const page = doc.getPage(pageIndex);
+  const frame = pageFrame(page);
+  const f = (v: number) => (Math.round(v * 1000) / 1000).toString();
+  const boxes = (black ?? []).map((r) => { const [x0, y0, x1, y1] = frame.rectToUser(r.x, r.y, r.width, r.height); return `${f(x0)} ${f(y0)} ${f(x1 - x0)} ${f(y1 - y0)} re`; });
+  setPageContent(doc, page, boxes.length ? `${plan.content}\nq 0 g\n${boxes.join('\n')}\nf Q` : plan.content);
+  const list = page.node.Annots();
+  if (list) for (let k = list.size() - 1; k >= 0; k--) if (plan.annots.has(k)) list.remove(k);
+}
+
+/**
+ * Has the removal done what it must, and nothing else? Looked at in the picture of the page before the
+ * areas are painted: every area is one flat colour (nothing is left to read under the paint), and outside
+ * the areas and the removed letters the page looks as it did.
+ */
+function removalHolds(before: PagePixels, after: PagePixels, rects: Rect[], cleared: Rect[]): string | undefined {
+  if (before.width !== after.width || before.height !== after.height) return 'the page changed size';
+  const { width: W, height: H, scale } = after;
+  const span = (r: Rect, grow: number) => ({
+    x0: Math.max(0, Math.floor((r.x - grow) * scale)), x1: Math.min(W, Math.ceil((r.x + r.width + grow) * scale)),
+    y0: Math.max(0, Math.floor((r.y - grow) * scale)), y1: Math.min(H, Math.ceil((r.y + r.height + grow) * scale)),
+  });
+  for (const r of rects) {
+    const s = span(r, -Math.min(0.75, r.width / 4, r.height / 4));
+    const counts = new Map<number, number>();
+    for (let y = s.y0; y < s.y1; y++) for (let x = s.x0; x < s.x1; x++) { const i = (y * W + x) * 4, k = ((after.data[i] >> 3) << 10) | ((after.data[i + 1] >> 3) << 5) | (after.data[i + 2] >> 3); counts.set(k, (counts.get(k) ?? 0) + 1); }
+    let bk = 0, best = -1;
+    for (const [k, n] of counts) if (n > best) { best = n; bk = k; }
+    const bg = [((bk >> 10) & 31) * 8 + 4, ((bk >> 5) & 31) * 8 + 4, (bk & 31) * 8 + 4];
+    for (let y = s.y0; y < s.y1; y++) for (let x = s.x0; x < s.x1; x++) {
+      const i = (y * W + x) * 4;
+      if (Math.abs(after.data[i] - bg[0]) + Math.abs(after.data[i + 1] - bg[1]) + Math.abs(after.data[i + 2] - bg[2]) > 36) return 'something is still drawn in the area';
+    }
+  }
+  const mask = new Uint8Array(W * H);
+  for (const r of [...rects, ...cleared]) { const s = span(r, 1.5); for (let y = s.y0; y < s.y1; y++) mask.fill(1, y * W + s.x0, y * W + s.x1); }
+  let changed = 0;
+  for (let p = 0; p < W * H; p++) {
+    if (mask[p]) continue;
+    const i = p * 4;
+    if (Math.abs(after.data[i] - before.data[i]) + Math.abs(after.data[i + 1] - before.data[i + 1]) + Math.abs(after.data[i + 2] - before.data[i + 2]) > 60 && ++changed > 8) return 'the page would look different outside the area';
+  }
+  return undefined;
+}
+
+/**
+ * True redaction: what lies in the areas is removed from the file and the areas are painted black.
+ *
+ * Where only text (and notes) lie in the areas, the letters are taken out of the page and everything
+ * else on it stays as it was: text stays text, drawings stay sharp. The result is checked in the
+ * picture of the page before it is accepted. Where a picture or drawing lies in an area, or the check
+ * does not hold, the whole page is replaced by an image of itself with the areas painted, as the only
+ * way that is sure to leave nothing behind; `pictures` names those pages and says why.
+ *
+ * The form fields and tagged-PDF text of the pages are removed too. metadata (default true) also clears
+ * the document title, author, subject, keywords and XMP, which often repeat what was redacted.
+ */
+export async function redact(engine: Engine | undefined, bytes: Uint8Array, areas: RedactArea[], dpi = 200, o: { metadata?: boolean; picture?: boolean } = {}): Promise<{ bytes: Uint8Array; pages: number[]; grown: number; open: number; pictures: { page: number; why: string }[] }> {
   const e = needEngine(engine);
   const byPage = new Map<number, { given: Rect[]; text: Rect[] }>();
   const count = await e.pageCount(bytes);
@@ -334,7 +512,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
   }
   if (!byPage.size) throw new PdfToolError('Nothing to redact');
   let grown = 0, open = 0;
-  const map = new Map<number, RenderOptions>();
+  const all = new Map<number, Rect[]>();
   for (const [i, p] of byPage) {
     const rects = [...p.given];
     if (p.text.length) {
@@ -348,9 +526,51 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
         rects.push(g.rect);
       }
     }
-    map.set(i, { dpi, redact: rects, format: 'png' });
+    all.set(i, rects);
   }
-  return { bytes: await replaceWithRaster(bytes, e, map, { metadata: o.metadata ?? true }), pages: [...byPage.keys()].map((i) => i + 1).sort((a, b) => a - b), grown, open };
+  const metadata = o.metadata ?? true;
+  const why = new Map<number, string>();
+  let out = bytes;
+  if (o.picture || !e.renderPixels) for (const i of all.keys()) why.set(i, o.picture ? 'asked for' : 'the page cannot be checked here');
+  else {
+    // 1. what can be taken out of the page itself, 2. checked in the picture before painting, 3. written with the paint
+    const plans = new Map<number, RemovalPlan>();
+    const trial = await load(bytes);
+    for (const [i, rects] of all) {
+      let plan: RemovalPlan | string;
+      try { plan = removalPlan(trial, i, rects); } catch { plan = 'its content could not be read'; }
+      if (typeof plan === 'string') why.set(i, plan); else { plans.set(i, plan); applyRemoval(trial, i, plan, undefined); }
+    }
+    if (plans.size) {
+      const trialBytes = await save(trial);
+      for (const [i, plan] of [...plans]) {
+        let bad: string | undefined;
+        try {
+          const before = await e.renderPixels(bytes, i + 1, { dpi: 110, annotations: true, maxPixels: 6000 });
+          const after = await e.renderPixels(trialBytes, i + 1, { dpi: 110, annotations: true, maxPixels: 6000 });
+          bad = removalHolds(before, after, all.get(i)!, plan.cleared);
+        } catch { bad = 'the result could not be checked'; }
+        if (bad) { why.set(i, bad); plans.delete(i); }
+      }
+    }
+    if (plans.size) {
+      const doc = await load(bytes);
+      const done = new Set<string>();
+      for (const [i, plan] of plans) { applyRemoval(doc, i, plan, all.get(i)!); done.add(doc.getPage(i).ref.toString()); }
+      pruneOrphanFields(doc);
+      scrubStructure(doc, done);
+      if (metadata) {
+        const info = (doc as any).getInfoDict() as PDFDict;
+        for (const k of ['Title', 'Author', 'Subject', 'Keywords']) info.delete(PDFName.of(k));
+        doc.catalog.delete(PDFName.of('Metadata'));
+      }
+      collectGarbage(doc);
+      out = await save(doc);
+    }
+  }
+  if (why.size) out = await replaceWithRaster(out, e, new Map([...why.keys()].map((i) => [i, { dpi, redact: all.get(i)!, format: 'png' as const }])), { metadata });
+  const sorted = (v: Iterable<number>) => [...v].map((i) => i + 1).sort((a, b) => a - b);
+  return { bytes: out, pages: sorted(all.keys()), grown, open, pictures: sorted(why.keys()).map((page) => ({ page, why: why.get(page - 1)! })) };
 }
 
 /** An area to redact. text: the rects are boxes of text found by search; they are fitted to the ink before painting. */
@@ -464,7 +684,8 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
   for (const i of uniqueSorted(parsePages(o.pages, count))) {
     if (!o.force) {
       const pt = await e.pageText(bytes, i + 1);
-      if (pt.text.replace(/\s/g, '').length > 40) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
+      // a scan that something was written on later (a file number, a stamp) has text and still needs reading
+      if (pt.text.replace(/\s/g, '').length > 40 && !(await writtenOnScan(e, bytes, i + 1, pt).catch(() => false))) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
     }
     const r = await e.renderPage(bytes, i + 1, { dpi: o.dpi ?? 300, annotations: false, maxPixels: 5000 });
     const read = (await e.ocr(r.data, o.lang ?? 'tur+eng')).filter((w) => w.text.trim() && w.confidence >= 30);

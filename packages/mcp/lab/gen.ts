@@ -135,14 +135,20 @@ async function pictureOf(ctx: ToolContext, r: Rng, o: { pale?: boolean; few?: bo
   return { png: img.data, words: p.words };
 }
 
-async function scanDoc(ctx: ToolContext, r: Rng, id: string, o: { pages: number; scanned: number[]; pale?: boolean; few?: boolean; blank?: number[]; stamped?: boolean; note: string }): Promise<LabDoc> {
+async function scanDoc(ctx: ToolContext, r: Rng, id: string, o: { pages: number; scanned: number[]; pale?: boolean; few?: boolean; blank?: number[]; stamped?: boolean; /** pages that are a picture with a title written across it: not scans */ titled?: number[]; note: string }): Promise<LabDoc> {
   const doc = await PDFDocument.create();
   const f = await fontsOf(doc, ctx, 'helvetica');
   const pics = await Promise.all(Array.from({ length: Math.min(4, Math.max(1, o.scanned.length)) }, () => pictureOf(ctx, r, o)));
   const imgs = await Promise.all(pics.map((p) => doc.embedPng(p.png)));
-  const scanned = new Set(o.scanned), blank = new Set(o.blank ?? []);
+  const scanned = new Set(o.scanned), blank = new Set(o.blank ?? []), titled = new Set(o.titled ?? []);
   for (let p = 1; p <= o.pages; p++) {
     if (blank.has(p)) { doc.addPage([W, H]); continue; }
+    if (titled.has(p)) { // a cover: the picture fills the page, the title is real text in the middle of it
+      const page = doc.addPage([W, H]);
+      page.drawImage(imgs[p % imgs.length], { x: 0, y: 0, width: W, height: H });
+      draw(page, sentence(r, EN, 4).slice(0, -1), M, H / 2, 22, f.bold);
+      continue;
+    }
     if (!scanned.has(p)) { // a long document: a few lines are enough to make a page a text page
       const page = doc.addPage([W, H]);
       for (let l = 0; l < 4; l++) draw(page, sentence(r, EN, 9), M, M + l * 16, 10.5, f.body);
@@ -152,7 +158,7 @@ async function scanDoc(ctx: ToolContext, r: Rng, id: string, o: { pages: number;
     page.drawImage(imgs[p % imgs.length], { x: 0, y: 0, width: W, height: H });
     if (o.stamped) draw(page, `Page ${p} of ${o.pages}`, W / 2 - 30, H - 34, 9, f.body);
   }
-  return { id, kind: 'scan', note: o.note, bytes: await doc.save(), truth: { scanned: [...scanned].sort((a, b) => a - b) }, slow: o.pages > 300, ...(o.stamped ? { known: 'a scanned page with text added later (a page number) counts as a text page' } : {}) };
+  return { id, kind: 'scan', note: o.note, bytes: await doc.save(), truth: { scanned: [...scanned].sort((a, b) => a - b) }, slow: o.pages > 300 };
 }
 
 async function orderDoc(ctx: ToolContext, r: Rng, id: string, o: { columns: number; set: FontSet; pages: number; headings: boolean; side?: boolean }): Promise<LabDoc> {
@@ -269,7 +275,7 @@ async function editDoc(ctx: ToolContext, r: Rng, id: string, op: 'replace' | 'ad
   }
   else if (op === 'add_text') edit = { tool: 'add_text', args: { pages: '1', text: 'Onay: 12.03.2026', x: box.x + 10, y: box.y + 20, size: 12 }, page: 1, area: box };
   else edit = { tool: 'add_page_numbers', args: {}, page: 1, area: { x: 0, y: H - 60, width: W, height: 60 }, everyPage: true };
-  return { id, kind: 'edit', note: `${edit.tool}, ${set}`, bytes: await doc.save(), truth: { edit }, ...(op === 'redact' ? { known: 'redact turns the whole page into a picture: the writing elsewhere on it is drawn again (its edges change) and is no longer text' } : {}) };
+  return { id, kind: 'edit', note: `${edit.tool}, ${set}`, bytes: await doc.save(), truth: { edit } };
 }
 
 async function rotatedDoc(ctx: ToolContext, r: Rng, id: string, o: { angle: 90 | 180 | 270; how: 'page' | 'text'; set: FontSet }): Promise<LabDoc> {
@@ -348,6 +354,7 @@ export function plan(): { id: string; kind: Kind; slow?: boolean; make: (ctx: To
   add('scan', 'half-30', (c, r, id) => scanDoc(c, r, id, { pages: 30, scanned: spread(15, 2, 2), note: 'every second page scanned' }));
   add('scan', 'none-50', (c, r, id) => scanDoc(c, r, id, { pages: 50, scanned: [], note: 'no scanned page' }));
   add('scan', 'none-blank-20', (c, r, id) => scanDoc(c, r, id, { pages: 20, scanned: [], blank: [5, 12], note: 'no scanned page, two empty pages' }));
+  add('scan', 'covers-20', (c, r, id) => scanDoc(c, r, id, { pages: 20, scanned: [7, 8], titled: [1, 11], stamped: true, note: '2 scans with a page number, 2 picture pages with a title' }));
   add('scan', 'blank-among-24', (c, r, id) => scanDoc(c, r, id, { pages: 24, scanned: [3, 9, 20], blank: [4, 10], note: '3 scanned and 2 empty pages' }));
   for (const pages of [12, 80]) {
     add('scan', `pale-${pages}`, (c, r, id) => scanDoc(c, r, id, { pages, scanned: spread(3, 4, Math.floor(pages / 4)), pale: true, note: `pale scans (light grey writing), ${pages} pages` }));

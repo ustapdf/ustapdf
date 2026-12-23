@@ -29,6 +29,7 @@ import { initDefaultApp } from './default-app';
 import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
 import { initRecovery } from './recovery';
 import { findNext, mountFind, openFind } from './find';
+import { applyPrefs, showPrefs } from './prefs';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -110,6 +111,7 @@ const topbar = h('div', { class: 'topbar' },
   h('span', { class: 'spacer' }),
   searchInput,
   bridgePill,
+  h('button', { class: 'prefs-action', title: `${t.prefTitle} (Ctrl+,)`, 'aria-label': t.prefTitle, onclick: () => showPrefs() }, '⚙'),
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
   h('select', { class: 'langsel', title: tr ? 'Dil' : 'Language', 'aria-label': tr ? 'Dil' : 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
     ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
@@ -320,6 +322,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void app.save(e.shiftKey); return; }
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); void openDialog(); return; }
   if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); void printDocument(); return; }
+  if (mod && e.key === ',') { e.preventDefault(); showPrefs(); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
@@ -376,6 +379,7 @@ window.addEventListener('beforeunload', (e) => {
 
 /* ------------------------------------------------------------------ start */
 
+applyPrefs();
 initWatchedFolders();
 watchBridge();
 initUpdates();

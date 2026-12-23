@@ -310,6 +310,14 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(f.types.join() === 'Highlight,Text' && f.authors.join() === 'Ali,Çağrı,Zeynep' && list[0].page === 2, 'comments: the kinds and authors to choose from are listed once, and the list given is left as it was');
 }
 
+/* ---- units of length */
+{
+  const { lengthText, rulerSteps, unitOf, UNITS } = await import('../src/units');
+  check(lengthText(595.28, 'mm', 'tr') === '210,0' && lengthText(595.28, 'in', 'en') === '8.27' && lengthText(595.28, 'pt', 'en') === '595' && unitOf('in') === 'in' && unitOf('furlong') === 'mm' && unitOf(null) === 'mm', 'units: a length is shown in millimetres, inches or points, in the language\'s number format');
+  const mm = rulerSteps('mm', 4), inch = rulerSteps('in', 96), tiny = rulerSteps('mm', 0.01);
+  check(mm.major === 20 && mm.parts === 10 && inch.major === 0.5 && inch.parts === 8 && tiny.major === 1000 && rulerSteps('pt', 1.33).major === 50 && UNITS.in.perPoint * 72 === 1, 'units: the ruler numbers stay readable at every zoom, and inches are divided in eighths');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

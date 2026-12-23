@@ -598,3 +598,26 @@ ul.tree.comments { padding-left: 0; }
 .prefrow { display: grid; grid-template-columns: 190px 1fr; gap: 4px 10px; align-items: center; font-size: 13px; }
 .prefrow input[type=checkbox] { justify-self: start; }
 .prefrow small { grid-column: 2; color: var(--muted); }
+
+/* a comment picked on the page */
+.annsel { position: absolute; z-index: 6; box-sizing: border-box; border: 1.5px dashed var(--accent); border-radius: 2px; touch-action: none; }
+.annsel.movable { cursor: move; }
+.annh { position: absolute; width: 10px; height: 10px; box-sizing: border-box; background: #fff; border: 1.5px solid var(--accent); border-radius: 2px; }
+.annh.nw { left: -6px; top: -6px; cursor: nwse-resize; } .annh.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.annh.ne { right: -6px; top: -6px; cursor: nesw-resize; } .annh.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+/* comments list: status, replies, export */
+.cbar { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 6px; }
+.cbar button { font-size: 12px; padding: 3px 8px; }
+.cstatus { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--accent-soft); white-space: nowrap; }
+.cstatus.st-accepted, .cstatus.st-completed { background: #c8e6c9; color: #1b5e20; }
+.cstatus.st-rejected, .cstatus.st-cancelled { background: #ffcdd2; color: #b71c1c; }
+.creplies { list-style: none; margin: 4px 0 0 8px; padding: 0 0 0 8px; border-left: 2px solid var(--line); }
+.creplies li { margin: 2px 0; }
+/* stamp window */
+.stampdlg { display: grid; gap: 10px; width: min(460px, 86vw); }
+.stampdlg h4 { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.stamplist { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+.stamplist button { font-weight: 700; letter-spacing: .03em; padding: 8px 6px; }
+.stamppics { display: flex; gap: 8px; flex-wrap: wrap; }
+.stamppic { display: inline-flex; align-items: flex-start; }
+.stamppic img { max-width: 96px; max-height: 64px; display: block; }

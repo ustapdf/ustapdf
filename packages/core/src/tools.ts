@@ -11,6 +11,7 @@ import { checkWorkflowName, placeholdersOf, resolveParams, substitute, type Work
 import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
 import * as annots from './ops/annotations.js';
+import * as markup from './ops/markup.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -943,6 +944,92 @@ export const tools: ToolDef[] = [
     run: (a, ctx) => change(ctx, a.doc, `text box on p${a.page}`, (b) => annots.addFreeTextAnnotation(b, { ...a, author: (a as { author?: string }).author ?? ctx.author })),
   }),
   tool({
+    name: 'add_shape_annotation', title: 'Draw as a comment', category: 'annotate',
+    description: `Draw rectangles, ellipses, lines, arrows, polylines, polygons, clouds, freehand ink or insertion carets as real annotations: unlike add_shapes they stay objects of their own, so they can be moved, resized, recoloured, answered and removed later (edit_annotation, remove_annotations) and are listed as comments. rectangle, ellipse, cloud and caret take x, y, width, height; line and arrow take x1, y1, x2, y2; polyline, polygon (and cloud) take points; ink takes strokes. ${COORDS}`,
+    input: z.object({
+      doc, page: pageNum,
+      shapes: z.array(z.object({
+        type: z.enum(['rectangle', 'ellipse', 'line', 'arrow', 'polyline', 'polygon', 'cloud', 'ink', 'caret']),
+        x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(),
+        x1: z.number().optional(), y1: z.number().optional(), x2: z.number().optional(), y2: z.number().optional(),
+        points: z.array(z.tuple([z.number(), z.number()])).optional(),
+        strokes: z.array(z.array(z.tuple([z.number(), z.number()]))).optional(),
+        stroke: z.string().optional(), fill: z.string().optional(), strokeWidth: z.number().positive().optional(), opacity: z.number().optional(), dash: z.array(z.number()).optional(),
+        text: z.string().optional().describe('Comment text carried by the shape'),
+      })).min(1),
+      author: z.string().optional(),
+    }),
+    run: (a, ctx) => change(ctx, a.doc, `${a.shapes.length} drawing comment(s) on p${a.page}`, (b) => markup.addShapeAnnotations(b, { ...a, author: a.author ?? ctx.author })),
+  }),
+  tool({
+    name: 'add_stamp_annotation', title: 'Stamp (movable)', category: 'annotate',
+    description: `Put a stamp on a page as an annotation: it can be moved, resized and removed later, unlike add_stamp and add_image which become part of the page. Either a picture (PNG or JPEG: a company stamp, a scanned signature) or a rubber-stamp label: a preset (${content.stampPresets.join(', ')}) or your own text, with a subtext such as a name and date. ${COORDS}`,
+    input: z.object({
+      doc, page: pageNum, x: z.number(), y: z.number(), width: z.number().positive().optional(), height: z.number().positive().optional(),
+      ...fileOrData('Picture'), preset: z.string().optional(), text: z.string().optional(), subtext: z.string().optional(), color,
+      opacity: z.number().optional(), note: z.string().optional().describe('Comment text carried by the stamp'), author: z.string().optional(),
+    }),
+    async run(a, ctx) {
+      const image = a.path || a.base64 ? await readInput(ctx, a, 'picture') : undefined;
+      return change(ctx, a.doc, `stamp ${image ? 'picture' : a.preset ?? a.text ?? ''} on p${a.page}`, (b) => markup.addStampAnnotation(b, ctx.fonts, { ...a, image, author: a.author ?? ctx.author }));
+    },
+  }),
+  tool({
+    name: 'edit_annotation', title: 'Move or change a comment', category: 'annotate',
+    description: `Change one annotation in place (page and index from list_annotations): move it (x, y or dx, dy), resize it (width, height), reword it (text), recolour it (color, fill), change its line width, opacity or author. Works on notes, markup, drawings, stamps and text boxes, also those made by other programs. ${COORDS}`,
+    input: z.object({
+      doc, page: pageNum, index: z.number().int().min(0).describe('Index on that page, from list_annotations'),
+      x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
+      dx: z.number().optional().describe('Move right by this many points'), dy: z.number().optional().describe('Move down by this many points'),
+      text: z.string().optional(), color, fill: z.string().optional().describe('Fill colour; "none" removes it'), strokeWidth: z.number().positive().optional(), opacity: z.number().optional(), author: z.string().optional(),
+    }),
+    async run(a, ctx) {
+      let type = '';
+      const r = await change(ctx, a.doc, `change comment #${a.index} on p${a.page}`, async (b) => { const x = await markup.editAnnotation(b, a); type = x.type; return x.bytes; });
+      r.text = r.text.replace('change comment', `changed ${type}`);
+      return r;
+    },
+  }),
+  tool({
+    name: 'reply_to_annotation', title: 'Reply to a comment / set its status', category: 'annotate',
+    description: 'Answer a comment (page and index from list_annotations) and/or set its review status: Accepted, Rejected, Cancelled, Completed, or None to clear it. Replies and status are stored the way Acrobat and other readers exchange them, and list_annotations shows them with replyTo and state.',
+    input: z.object({ doc, page: pageNum, index: z.number().int().min(0).describe('Index on that page, from list_annotations'), text: z.string().optional(), state: z.enum(markup.REVIEW_STATES).optional(), author: z.string().optional() }),
+    run: (a, ctx) => change(ctx, a.doc, `${a.text?.trim() ? 'reply' : 'status'}${a.text?.trim() && a.state ? ' and status' : ''} on comment #${a.index} of p${a.page}`, (b) => markup.replyToAnnotation(b, { ...a, author: a.author ?? ctx.author })),
+  }),
+  tool({
+    name: 'export_comments', title: 'Export comments', category: 'annotate', needsFiles: true, output: { param: 'path', extFrom: 'format' },
+    description: 'Write the comments of the document to a file: xfdf (the exchange format: import it into the same document in Acrobat or with import_comments), or a summary to read or print as md, txt or csv (page, type, author, date, status, text, replies under their comment).',
+    input: z.object({ doc, format: z.enum(['xfdf', 'md', 'txt', 'csv']).optional().describe('Default: xfdf'), path: z.string().optional(), pages: pagesSel() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const format = a.format ?? 'xfdf';
+      let body: string, count: number;
+      if (format === 'xfdf') ({ xfdf: body, count } = await markup.exportXfdf(d.bytes, { pages: a.pages, fileName: d.name }));
+      else {
+        const rows = (await annots.listAnnotations(d.bytes, a.pages)).filter((x) => !['Widget', 'Popup', 'Link'].includes(x.type));
+        count = rows.filter((x) => x.replyTo === undefined).length;
+        body = markup.commentSummary(rows, format === 'txt' ? 'text' : format, d.name);
+      }
+      if (!count) return { text: 'No comments to export.' };
+      const p = await needFiles(ctx).write(a.path ? withExtension(a.path, format) : `${baseName(d.name)}-comments.${format}`, new TextEncoder().encode(body));
+      return { text: `Wrote ${count} comment(s) → ${p}`, data: { path: p, count } };
+    },
+  }),
+  tool({
+    name: 'import_comments', title: 'Import comments (XFDF)', category: 'annotate',
+    description: 'Bring the comments of an XFDF file into the document (from export_comments, Acrobat or another PDF program): notes, markup, drawings, text boxes, replies and status. Comments the document already has are skipped. A stamp comes in as its place and name only: XFDF from this program does not carry its picture.',
+    input: z.object({ doc, ...fileOrData('XFDF') }),
+    async run(a, ctx) {
+      const xfdf = new TextDecoder().decode(await readInput(ctx, a, 'XFDF file'));
+      let res = { added: 0, skipped: 0, unknown: {} as Record<string, number> };
+      const r = await change(ctx, a.doc, 'import comments', async (b) => { const x = await markup.importXfdf(b, xfdf); res = x; return x.bytes; });
+      const other = Object.entries(res.unknown).map(([k, n]) => `${n} ${k}`).join(', ');
+      r.text = r.text.replace('import comments', `imported ${res.added} comment(s)${res.skipped ? `, ${res.skipped} skipped (already there or outside the document)` : ''}${other ? `; not brought in: ${other}` : ''}`);
+      return r;
+    },
+  }),
+  tool({
     name: 'add_link', title: 'Add link', category: 'annotate',
     description: `Make an area clickable: open a URL or jump to a page. Tip: use search_text to get the rect of a word. ${COORDS}`,
     input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), url: z.string().optional(), toPage: z.number().int().optional() }),
@@ -986,13 +1073,13 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'list_annotations', title: 'List annotations', category: 'annotate',
-    description: 'List comments, highlights, links etc. with page, index, type, rect, text and author.',
+    description: 'List comments, highlights, drawings, stamps, links etc. with page, index, type, rect, text, author, date and colour; a reply or a review status names the comment it belongs to (replyTo, state).',
     input: z.object({ doc, pages: pagesSel() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const list = await annots.listAnnotations(ctx.ws.get(a.doc).bytes, a.pages);
       const visible = list.filter((x) => x.type !== 'Widget' && x.type !== 'Popup');
-      return { text: visible.length ? visible.map((x) => `p${x.page} #${x.index} ${x.type}${x.author ? ` by ${x.author}` : ''}${x.contents ? `: ${x.contents}` : ''}${x.url ? ` → ${x.url}` : ''}`).join('\n') : 'No annotations (form widgets excluded).', data: { annotations: list } };
+      return { text: visible.length ? visible.map((x) => `p${x.page} #${x.index} ${x.replyTo !== undefined ? (x.state ? `status ${x.state} on #${x.replyTo}` : `reply to #${x.replyTo}`) : x.type}${x.author ? ` by ${x.author}` : ''}${x.contents && !x.state ? `: ${x.contents}` : ''}${x.url ? ` → ${x.url}` : ''}`).join('\n') : 'No annotations (form widgets excluded).', data: { annotations: list } };
     },
   }),
   tool({

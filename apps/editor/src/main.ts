@@ -31,6 +31,7 @@ import { initRecovery } from './recovery';
 import { findNext, mountFind, openFind } from './find';
 import { applyPrefs, showPrefs } from './prefs';
 import { mountContextMenus } from './context';
+import { mountAnnotSelect } from './annot-select';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -153,7 +154,7 @@ app.setTool = (tl) => {
   app.viewChanged();
   document.body.classList.toggle('mode-edittext', tl === 'edittext');
   document.body.classList.toggle('mode-hand', tl === 'hand');
-  if (['highlight', 'underline', 'strike'].includes(tl)) toast(lang === 'tr' ? 'İşaretlemek için metni seçin.' : 'Select text to mark it.');
+  if (['highlight', 'underline', 'strike', 'squiggly'].includes(tl)) toast(lang === 'tr' ? 'İşaretlemek için metni seçin.' : 'Select text to mark it.');
   if (tl === 'edittext') toast(t.editTextHint);
 };
 
@@ -312,6 +313,7 @@ function redo() {
 }
 
 mountFind(searchInput, viewwrap);
+mountAnnotSelect(viewer);
 mountContextMenus(viewer, thumbs, { print: () => { void printDocument(); }, find: () => openFind() });
 
 /* ------------------------------------------------------------------ keyboard */

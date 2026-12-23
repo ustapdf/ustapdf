@@ -154,10 +154,35 @@ export interface AnnotationInfo {
   modified?: string;
   url?: string;
   fieldName?: string;
+  /** its name in the file (NM): what replies and XFDF refer to */
+  id?: string;
+  /** colour as #rrggbb */
+  color?: string;
+  /** the index (same page) of the comment this one answers */
+  replyTo?: number;
+  /** review status this reply sets on its comment: Accepted, Rejected, Cancelled, Completed, None */
+  state?: string;
+  /** it has an interior colour (a filled shape) */
+  filled?: boolean;
 }
 
 function annotsOf(page: PDFPage): PDFArray | undefined {
   return page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+}
+
+function hexColor(c: unknown): string | undefined {
+  if (!(c instanceof PDFArray)) return undefined;
+  const v = c.asArray().map((n) => (n instanceof PDFNumber ? n.asNumber() : 0));
+  const rgb3 = v.length === 3 ? v : v.length === 1 ? [v[0], v[0], v[0]] : undefined;
+  return rgb3 && `#${rgb3.map((n) => Math.round(Math.min(1, Math.max(0, n)) * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Where in the page's list the comment stands that this one answers (IRT). */
+function replyIndex(arr: PDFArray, d: PDFDict): number | undefined {
+  const irt = d.get(PDFName.of('IRT'));
+  if (!irt) return undefined;
+  for (let k = 0; k < arr.size(); k++) if (arr.get(k) === irt || arr.lookup(k) === irt) return k;
+  return undefined;
 }
 
 export async function listAnnotations(bytes: Uint8Array, pages?: string): Promise<AnnotationInfo[]> {
@@ -188,6 +213,11 @@ export async function listAnnotations(bytes: Uint8Array, pages?: string): Promis
         author: decode(d.lookup(PDFName.of('T'))) || undefined,
         modified: isoDate(decode(d.lookup(PDFName.of('M'))) ?? decode(d.lookup(PDFName.of('CreationDate')))),
         url: action ? decode(action.lookup(PDFName.of('URI'))) : undefined,
+        id: decode(d.lookup(PDFName.of('NM'))) || undefined,
+        color: hexColor(d.lookup(PDFName.of('C'))),
+        replyTo: replyIndex(arr, d),
+        state: decode(d.lookup(PDFName.of('State'))) || undefined,
+        filled: d.lookup(PDFName.of('IC')) instanceof PDFArray ? true : undefined,
       });
     }
   }
@@ -203,16 +233,30 @@ export async function removeAnnotations(bytes: Uint8Array, o: { pages?: string; 
     const page = doc.getPage(i);
     const arr = annotsOf(page);
     if (!arr) continue;
-    for (let k = arr.size() - 1; k >= 0; k--) {
+    const gone = new Set<number>();
+    for (let k = 0; k < arr.size(); k++) {
       const d = arr.lookup(k);
       if (!(d instanceof PDFDict)) continue;
       const t = (decode(d.get(PDFName.of('Subtype'))) ?? '').toLowerCase();
       if (t === 'widget' && !o.includeWidgets) continue;
       if (types && !types.includes(t)) continue;
       if (o.indices && !o.indices.includes(k)) continue;
-      arr.remove(k);
-      removed++;
+      gone.add(k);
     }
+    // what hangs on a removed comment goes with it: its replies, its status and its pop-up window
+    for (let grew = true; grew;) {
+      grew = false;
+      for (let k = 0; k < arr.size(); k++) {
+        const d = arr.lookup(k);
+        if (gone.has(k) || !(d instanceof PDFDict)) continue;
+        const up = replyIndex(arr, d);
+        const parent = d.get(PDFName.of('Parent'));
+        const owner = decode(d.get(PDFName.of('Subtype'))) === 'Popup' && parent ? Array.from({ length: arr.size() }, (_, j) => j).find((j) => arr.get(j) === parent) : undefined;
+        if ((up !== undefined && gone.has(up)) || (owner !== undefined && gone.has(owner))) { gone.add(k); grew = true; }
+      }
+    }
+    removed += [...gone].filter((k) => { const d = arr.lookup(k); return !(d instanceof PDFDict && (d.has(PDFName.of('IRT')) || decode(d.get(PDFName.of('Subtype'))) === 'Popup')) || (o.indices?.includes(k) ?? false); }).length;
+    for (const k of [...gone].sort((a, b) => b - a)) arr.remove(k);
   }
   return { bytes: await save(doc), removed };
 }
@@ -288,7 +332,8 @@ export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string;
       if (!(d instanceof PDFDict)) continue;
       const t = decode(d.get(PDFName.of('Subtype'))) ?? '';
       if (t === 'Widget') continue;
-      if (t === 'Link' || t === 'Popup') { arr.remove(k); continue; }
+      // links, pop-up windows, and replies and status notes (never part of the page) are dropped
+      if (t === 'Link' || t === 'Popup' || d.has(PDFName.of('IRT'))) { arr.remove(k); continue; }
       const flags = d.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
       const hidden = (flags & 2) !== 0;
       const ap = d.lookupMaybe(PDFName.of('AP'), PDFDict);

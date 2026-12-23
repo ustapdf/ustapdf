@@ -1419,6 +1419,63 @@ async function main() {
   check(/Nothing to fix/.test((await call('fix_text_encoding', { ocr: false })).text), 'a fixed document is left alone');
   await call('close_document', {});
 
+  // drawings, stamps, replies and status as real annotations; comments out and in as XFDF
+  {
+    await call('create_pdf', { pages: 2, name: 'yorumlar.pdf' });
+    await call('add_shape_annotation', { page: 1, author: 'Zeynep', shapes: [
+      { type: 'rectangle', x: 60, y: 60, width: 120, height: 60, stroke: '#1565c0', strokeWidth: 2, text: 'Bu kutuya bakın' },
+      { type: 'ellipse', x: 220, y: 60, width: 100, height: 60, fill: '#fff59d' },
+      { type: 'arrow', x1: 60, y1: 180, x2: 200, y2: 220 },
+      { type: 'cloud', x: 60, y: 260, width: 160, height: 80, stroke: '#c62828' },
+      { type: 'polygon', points: [[300, 260], [380, 260], [340, 330]] },
+      { type: 'ink', strokes: [[[60, 400], [80, 420], [100, 400], [120, 420]]] },
+      { type: 'caret', x: 300, y: 400, width: 12, height: 12 },
+    ] });
+    const l1 = ((await call('list_annotations', {})).data as any).annotations as any[];
+    check(l1.map((x) => x.type).join(',') === 'Square,Circle,Line,Polygon,Polygon,Ink,Caret' && l1[0].author === 'Zeynep' && l1[0].color === '#1565c0' && l1[0].contents === 'Bu kutuya bakın' && Math.abs(l1[0].rect.x - 59) <= 1.5 && /^ustapdf-/.test(l1[0].id),
+      `drawings are annotations of their own kind, with author, colour and text: ${l1.map((x) => x.type).join(',')}`);
+    const before = (await call('render_page', { page: 1, dpi: 50 })).images?.[0]?.data?.length ?? 0;
+    await call('edit_annotation', { page: 1, index: 0, dx: 200, dy: 300, width: 60, color: 'green', text: 'Taşındı' });
+    const l2 = ((await call('list_annotations', {})).data as any).annotations as any[];
+    check(Math.abs(l2[0].rect.x - 259) <= 1.5 && Math.abs(l2[0].rect.y - 359) <= 1.5 && Math.abs(l2[0].rect.width - 60) <= 0.5 && Math.abs(l2[0].rect.height - 62) <= 1 && l2[0].color === '#2e7d32' && l2[0].contents === 'Taşındı',
+      `edit_annotation moves, resizes, recolours and rewords: ${JSON.stringify(l2[0].rect)} ${l2[0].color}`);
+    const after = (await call('render_page', { page: 1, dpi: 50 })).images?.[0]?.data?.length ?? 0;
+    check(before > 0 && after > 0 && before !== after, 'the page looks different after the move');
+    await call('edit_annotation', { page: 1, index: 99 }, true);
+    await call('reply_to_annotation', { page: 1, index: 0, text: 'Katılıyorum', state: 'Accepted', author: 'Mehmet' });
+    const l3 = ((await call('list_annotations', {})).data as any).annotations as any[];
+    const reply = l3.find((x) => x.replyTo === 0 && !x.state), status = l3.find((x) => x.replyTo === 0 && x.state);
+    check(reply?.contents === 'Katılıyorum' && reply.author === 'Mehmet' && status?.state === 'Accepted', 'a reply and a status hang on their comment');
+    await call('add_stamp_annotation', { page: 2, x: 100, y: 100, preset: 'onaylandi', subtext: 'Mehmet · 24.12.2026' });
+    await call('add_stamp_annotation', { page: 2, x: 100, y: 300, width: 80, path: 'logo.png', note: 'Şirket kaşesi' });
+    await call('add_stamp_annotation', { page: 2, x: 10, y: 10 }, true);
+    const l4 = ((await call('list_annotations', { pages: '2' })).data as any).annotations as any[];
+    check(l4.length === 2 && l4.every((x) => x.type === 'Stamp') && Math.abs(l4[1].rect.width - 80) < 0.5 && Math.abs(l4[1].rect.height - 80) < 0.5 && l4[0].rect.width > 100, `stamps are annotations: ${l4.map((x) => `${x.rect.width}x${x.rect.height}`).join(' ')}`);
+    const sum = await call('export_comments', { format: 'md', path: 'yorumlar-ozet.md' });
+    const md = await fs.readFile(path.join(out, 'yorumlar-ozet.md'), 'utf8');
+    check(/## Page 1/.test(md) && /\*\*Square\*\* Zeynep.*\(Accepted, Mehmet\): Taşındı/.test(md) && /    - Mehmet.*: Katılıyorum/.test(md) && /## Page 2/.test(md), `the summary lists comments with status and replies: ${sum.text}`);
+    await call('export_comments', { format: 'csv', path: 'yorumlar.csv' });
+    check(/"1","Square","Zeynep",".*","Accepted","Taşındı",""/.test(await fs.readFile(path.join(out, 'yorumlar.csv'), 'utf8')), 'the CSV has a row per comment');
+    const x = await call('export_comments', { path: 'yorumlar.xfdf' });
+    const xfdf = await fs.readFile(path.join(out, 'yorumlar.xfdf'), 'utf8');
+    check(/<square page="0"/.test(xfdf) && /<ink /.test(xfdf) && /<gesture>/.test(xfdf) && /inreplyto="ustapdf-/.test(xfdf) && /state="Accepted"/.test(xfdf) && /<contents>Taşındı<\/contents>/.test(xfdf), `XFDF carries shapes, replies and status: ${x.text}`);
+    check(/skipped/.test((await call('import_comments', { path: 'yorumlar.xfdf' })).text) && ((await call('list_annotations', {})).data as any).annotations.length === l3.length + 2, 'importing into the same document adds nothing twice');
+    await call('remove_annotations', { pages: '1', indices: [0] });
+    const l5 = ((await call('list_annotations', { pages: '1' })).data as any).annotations as any[];
+    check(l5.length === l1.length - 1 && !l5.some((a) => a.replyTo !== undefined), 'removing a comment removes its replies and status');
+    await call('close_document', {});
+    await call('create_pdf', { pages: 2, name: 'yorumlar-bos.pdf' });
+    const imp = await call('import_comments', { path: 'yorumlar.xfdf' });
+    const l6 = ((await call('list_annotations', {})).data as any).annotations as any[];
+    const sq = l6.find((a) => a.type === 'Square'), rp = l6.find((a) => a.replyTo !== undefined && !a.state);
+    check(l6.length === l3.length + 2 && sq?.contents === 'Taşındı' && sq.color === '#2e7d32' && Math.abs(sq.rect.x - 259) <= 1.5 && rp?.contents === 'Katılıyorum' && l6[rp.replyTo]?.type === 'Square', `XFDF comes back into an empty copy: ${imp.text.split('\n')[0]}`);
+    const fl = await call('flatten', {});
+    const l7 = ((await call('list_annotations', {})).data as any).annotations as any[];
+    check(l7.length === 2 && l7.every((a) => a.type === 'Stamp'), `drawn comments flatten into the page; stamps that came without their picture are left, not deleted: ${l7.map((a) => a.type).join(',')}`);
+    await call('import_comments', { base64: Buffer.from('<x/>').toString('base64') }, true);
+    await call('close_document', {});
+  }
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

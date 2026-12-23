@@ -4,6 +4,7 @@ import { t } from './i18n';
 import { deleteSelected, markCurrent, pagesArg } from './thumbs';
 import { ask, menu, run, type MenuItem } from './ui';
 import { pageAtPoint } from './viewer';
+import { commentActions, pickAt } from './annot-select';
 
 export function mountContextMenus(viewer: HTMLElement, thumbs: HTMLElement, hooks: { print(): void; find(): void }) {
   const pageItems = (pages: string, many: boolean): MenuItem[] => [
@@ -32,7 +33,10 @@ export function mountContextMenus(viewer: HTMLElement, thumbs: HTMLElement, hook
         { sep: true }, ...pageItems(String(page), false), { sep: true });
     }
     items.push({ label: `${t.print}…`, hint: 'Ctrl+P', onClick: hooks.print });
-    menu(e.clientX, e.clientY, items);
+    // a comment under the pointer (Select tool, no text selected): its own menu
+    const { clientX, clientY } = e;
+    if (app.tool === 'select' && !sel?.text.trim()) void pickAt(clientX, clientY).then((hit) => menu(clientX, clientY, hit ? commentActions(hit) : items));
+    else menu(clientX, clientY, items);
   });
 
   thumbs.addEventListener('contextmenu', (e) => {

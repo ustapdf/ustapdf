@@ -318,6 +318,36 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(mm.major === 20 && mm.parts === 10 && inch.major === 0.5 && inch.parts === 8 && tiny.major === 1000 && rulerSteps('pt', 1.33).major === 50 && UNITS.in.perPoint * 72 === 1, 'units: the ruler numbers stay readable at every zoom, and inches are divided in eighths');
 }
 
+/* ---- comments as objects: picking, resizing, threads */
+{
+  const { hitAnnotation, resizeBox, polygonCloses, movable, resizable } = await import('../src/annot-hit');
+  const { commentThreads, commentView, DEFAULT_VIEW } = await import('../src/comment-list');
+  const box = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+  const spots = [
+    { page: 1, index: 0, type: 'Square', rect: box(100, 100, 200, 100) },
+    { page: 1, index: 1, type: 'Highlight', rect: box(150, 130, 80, 12) },
+    { page: 1, index: 2, type: 'Square', rect: box(400, 100, 100, 100), filled: true },
+    { page: 1, index: 3, type: 'Text', rect: box(150, 130, 20, 20), replyTo: 1 },
+    { page: 1, index: 4, type: 'Link', rect: box(0, 0, 600, 800) },
+    { page: 2, index: 0, type: 'Circle', rect: box(100, 100, 200, 100) },
+  ];
+  check(hitAnnotation(spots, 1, 101, 150)?.index === 0 && hitAnnotation(spots, 1, 160, 135)?.index === 1 && hitAnnotation(spots, 1, 250, 180) === undefined && hitAnnotation(spots, 1, 450, 150)?.index === 2
+    && hitAnnotation(spots, 2, 300, 150)?.index === 0 && hitAnnotation(spots, 2, 200, 150) === undefined && hitAnnotation(spots, 1, 20, 700) === undefined,
+  'comments on the page: an outline is caught at its line, a filled shape anywhere, what lies inside an outline stays reachable; links and replies are never caught');
+  const r1 = resizeBox(box(100, 100, 200, 100), 'se', 50, 20), r2 = resizeBox(box(100, 100, 200, 100), 'nw', 50, 20), r3 = resizeBox(box(100, 100, 200, 100), 'nw', 500, 500), r4 = resizeBox(box(100, 100, 200, 100), 'se', 100, 0, true);
+  check(r1.width === 250 && r1.height === 120 && r1.x === 100 && r2.x === 150 && r2.y === 120 && r2.width === 150 && r2.height === 80 && r3.width === 6 && r3.x === 294 && r3.y === 194 && r4.width === 300 && r4.height === 150,
+    'comments on the page: dragging a corner keeps the opposite corner in place, never turns the frame inside out, and keeps proportions when asked');
+  check(!polygonCloses([[0, 0]], 0, 0) && polygonCloses([[0, 0], [50, 0], [50, 50]], 2, 2) && polygonCloses([[0, 0], [50, 0]], 51, 0) && !polygonCloses([[0, 0], [50, 0], [50, 50]], 20, 30)
+    && movable('Text') && !movable('Highlight') && resizable('Stamp') && !resizable('Text'), 'comments on the page: a polygon ends at its first corner or on a second click; notes move, markup does not');
+  const c = (index: number, o: Record<string, unknown> = {}) => ({ page: 1, index, type: 'Text', rect: box(0, index * 10, 20, 20), ...o });
+  const th = commentThreads([c(0, { contents: 'ana' }), c(1, { replyTo: 0, contents: 'ikinci', modified: '2026-02-01T00:00:00Z' }), c(2, { replyTo: 0, contents: 'ilk', modified: '2026-01-01T00:00:00Z' }),
+    c(3, { replyTo: 0, state: 'Accepted', author: 'A', modified: '2026-01-05T00:00:00Z' }), c(4, { replyTo: 0, state: 'Rejected', author: 'B', modified: '2026-03-01T00:00:00Z' }), c(5, { replyTo: 1, contents: 'yanıta yanıt', modified: '2026-04-01T00:00:00Z' }),
+    c(6, { replyTo: 99, contents: 'sahipsiz' }), c(7, { contents: 'başka' }), c(8, { replyTo: 7, state: 'Completed', modified: '2026-01-01T00:00:00Z' }), c(9, { replyTo: 7, state: 'None', modified: '2026-02-01T00:00:00Z' })] as any);
+  check(th.length === 3 && th[0].replies.map((r) => r.contents).join('|') === 'ilk|ikinci|yanıta yanıt' && th[0].status?.state === 'Rejected' && th[0].status.author === 'B' && th[1].contents === 'sahipsiz' && th[2].status === undefined,
+    'comments list: replies stand under their comment oldest first, the status set last counts, "None" clears it, an orphaned reply stands alone');
+  check(commentView(th, { ...DEFAULT_VIEW, text: 'yanıta' }, 'tr').length === 1 && commentView(th, { ...DEFAULT_VIEW, text: 'yok böyle' }, 'tr').length === 0, 'comments list: the text filter looks into the replies too');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

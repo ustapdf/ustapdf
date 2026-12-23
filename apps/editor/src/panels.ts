@@ -3,8 +3,9 @@ import { availableTools, document as docOps, forms, annotations, model3d as m3d,
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
-import { ask, fileBytes, h, menu, run, toast, type MenuItem } from './ui';
-import { commentFacets, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
+import { ask, fileBytes, h, menu, pickFiles, run, toast, type MenuItem } from './ui';
+import { commentFacets, commentThreads, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
+import { commentActions, commentsOf, dateText, pickComment, removeComment, replyTo, stateName } from './annot-select';
 import { markAdd, markAt, markCount, markIndent, markMove, markOutdent, markRemove, markRename, markStep, type Mark, type Path } from './outline-edit';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
@@ -447,24 +448,31 @@ export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLEle
       n ? tree(outline, []) : h('div', { class: 'desc' }, t.markNone));
   }
   if (kind === 'annotations') {
-    const all = (await annotations.listAnnotations(d.bytes).catch(() => [])).filter((a) => a.type !== 'Widget' && a.type !== 'Popup') as Comment[];
+    const all = commentThreads((await commentsOf()).filter((a) => a.type !== 'Widget' && a.type !== 'Popup'));
     const { types, authors } = commentFacets(all, lang);
     const view = commentPrefs();
     if (view.type && !types.includes(view.type)) view.type = '';
     if (view.author && !authors.includes(view.author)) view.author = '';
     const listEl = h('ul', { class: 'tree comments' });
     const shown = h('span', { class: 'desc' });
+    const who = (a: Comment) => [a.author, dateText(a.modified)].filter(Boolean).join(' · ');
     const draw = () => {
       localStorage.setItem('ustapdf.comments', JSON.stringify({ sort: view.sort }));
       const rows = commentView(all, view, lang);
       shown.textContent = rows.length === all.length ? '' : t.commentsShown.replace('{n}', String(rows.length)).replace('{total}', String(all.length));
       listEl.replaceChildren(...rows.slice(0, 2000).map((a) => h('li', { class: 'comment' },
         h('div', { class: 'chead' },
-          link(`${t.page} ${a.page} · ${annotationName(a.type)}`, () => app.goto(a.page, [a.rect])),
-          h('button', { class: 'link', title: t.del, 'aria-label': t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')),
-        a.author || a.modified ? h('small', {}, [a.author, a.modified ? new Date(a.modified).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }) : ''].filter(Boolean).join(' · ')) : null,
+          link(`${t.page} ${a.page} · ${annotationName(a.type)}`, () => { app.goto(a.page, [a.rect]); if (a.type !== 'Link') { app.setTool('select'); void pickComment(a.page, a.index); } }),
+          a.status ? h('span', { class: `cstatus st-${a.status.state.toLowerCase()}`, title: a.status.author ?? '' }, stateName(a.status.state)) : null,
+          a.type !== 'Link' ? h('button', { class: 'link', title: t.cmReply, 'aria-label': t.cmReply, onclick: () => replyTo(a) }, '↩') : null,
+          h('button', { class: 'link', title: t.more, 'aria-label': t.more, onclick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom, commentActions(a)); } }, '⋯'),
+          h('button', { class: 'link', title: t.del, 'aria-label': t.del, onclick: () => removeComment(a) }, '✕')),
+        who(a) ? h('small', {}, who(a)) : null,
         a.contents ? h('div', { class: 'ctext' }, a.contents.length > 300 ? `${a.contents.slice(0, 300)}…` : a.contents) : null,
-        a.url ? h('div', { class: 'ctext' }, `→ ${a.url}`) : null)));
+        a.url ? h('div', { class: 'ctext' }, `→ ${a.url}`) : null,
+        a.replies.length ? h('ul', { class: 'creplies' }, ...a.replies.map((r) => h('li', {},
+          h('div', { class: 'chead' }, h('small', {}, who(r) || '—'), h('button', { class: 'link', title: t.del, 'aria-label': t.del, onclick: () => removeComment(r) }, '✕')),
+          h('div', { class: 'ctext' }, r.contents ?? '')))) : null)));
       if (!rows.length) listEl.append(h('li', { class: 'desc' }, '—'));
     };
     const pick = <K extends 'sort' | 'type' | 'author'>(key: K, label: string, options: [string, string][]) => {
@@ -474,7 +482,17 @@ export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLEle
     };
     const filter = h('input', { type: 'search', placeholder: t.commentsFilter, 'aria-label': t.commentsFilter, oninput: () => { view.text = filter.value; draw(); } }) as HTMLInputElement;
     draw();
+    const out = (format: string) => () => run('export_comments', { format });
+    const bringIn = async () => {
+      const [f] = await pickFiles('.xfdf,.xml,application/vnd.adobe.xfdf');
+      if (!f) return;
+      files.add(f.name, await fileBytes(f));
+      await run('import_comments', { path: f.name });
+    };
     return h('section', {}, h('h4', {}, `${t.annotations} (${all.length})`),
+      h('div', { class: 'cbar' },
+        all.length ? h('button', { onclick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom, [{ label: t.expSummaryMd, onClick: out('md') }, { label: t.expSummaryTxt, onClick: out('txt') }, { label: t.expCsv, onClick: out('csv') }, { sep: true }, { label: t.expXfdf, onClick: out('xfdf') }]); } }, `${t.commentsExport} ▾`) : null,
+        h('button', { onclick: () => { void bringIn(); } }, t.commentsImport)),
       all.length ? h('div', { class: 'cfilters' },
         pick('sort', t.commentsSort, [['page', t.commentsByPage], ['date', t.commentsByDate], ['author', t.commentsByAuthor], ['type', t.commentsByType]]),
         types.length > 1 ? pick('type', t.commentsType, [['', t.commentsAllTypes], ...types.map((x) => [x, annotationName(x)] as [string, string])]) : null,

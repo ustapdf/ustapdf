@@ -385,6 +385,21 @@ const STAMP_PRESETS: Record<string, { text: string; color: string }> = {
 
 export const stampPresets = Object.keys(STAMP_PRESETS);
 
+/** A rubber-stamp label alone on a page of its own size (upright, opaque): what a stamp annotation shows. */
+export async function stampAsPdf(fonts: FontProvider, o: { preset?: string; text?: string; subtext?: string; color?: string; size?: number }): Promise<{ bytes: Uint8Array; width: number; height: number; name: string }> {
+  const preset = o.preset ? STAMP_PRESETS[o.preset.toLowerCase().replace(/[^a-z]/g, '')] : undefined;
+  const text = o.text ?? preset?.text;
+  if (!text) throw new PdfToolError(`Give a stamp text, a preset (${stampPresets.join(', ')}) or a picture`);
+  const doc = await PDFDocument.create();
+  const size = o.size ?? 28, sub = o.subtext ?? '', subSize = size * 0.4, pad = size * 0.4, line = Math.max(2, size / 9);
+  const font = await resolveFont(doc, fonts, { bold: true }, text + sub);
+  const w = Math.max(font.widthOfTextAtSize(text, size), sub ? font.widthOfTextAtSize(sub, subSize) : 0) + pad * 2;
+  const h = size * 1.15 + (sub ? subSize * 1.4 : 0) + pad;
+  doc.addPage([w + line * 2, h + line * 2]);
+  const bytes = await addStamp(await doc.save(), fonts, { ...o, pages: '1', x: line, y: line, angle: 0, opacity: 1 });
+  return { bytes, width: w + line * 2, height: h + line * 2, name: preset ? text[0] + text.slice(1).toLowerCase() : 'Stamp' };
+}
+
 export async function addStamp(bytes: Uint8Array, fonts: FontProvider, o: {
   pages?: string; preset?: string; text?: string; subtext?: string; color?: string;
   x?: number; y?: number; anchor?: Anchor; size?: number; angle?: number; opacity?: number;

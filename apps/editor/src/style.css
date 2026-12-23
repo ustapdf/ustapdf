@@ -243,6 +243,13 @@ ul.tree li > a:hover { color: var(--accent); }
 .msgb.tool.err { border-left-color: var(--danger); color: var(--danger); }
 .msgb.tool img { max-width: 120px; display: block; margin-top: 4px; border: 1px solid var(--line); }
 .msgb.note { font-size: 12px; color: var(--muted); text-align: center; }
+.msgb.plan { background: var(--bg); border: 1px solid var(--line); white-space: normal; }
+.msgb.plan .plantitle { font-weight: 600; margin-bottom: 4px; }
+.msgb.plan ol { margin: 6px 0; padding-left: 22px; display: grid; gap: 4px; }
+.msgb.plan .planmark { font-size: 11px; padding: 0 6px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.msgb.plan .planmark.final { border-color: var(--danger); color: var(--danger); }
+.msgb.plan .plannote { font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
+.msgb.plan .planstate { font-size: 12px; color: var(--muted); }
 .aihead { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; font-size: 12px; }
 .aiinput { border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
 .aiinput textarea { width: 100%; min-height: 64px; }

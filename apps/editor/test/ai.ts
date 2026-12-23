@@ -161,6 +161,20 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(t2.stop === 'done' && said === 'Bitti', 'claude: streamed text');
 }
 
+// plan first: nothing that changes runs before the user's yes, and afterwards only what was in the plan
+{
+  const { changes, readPlan, refusal, PLAN_TOOL } = await import('../src/ai-plan');
+  check(!changes('get_text') && !changes('render_page') && !changes('open_pdf') && !changes('undo') && !changes('show_page') && !changes(PLAN_TOOL), 'plan: looking and undo need no approval');
+  check(changes('delete_pages') && changes('save_pdf') && changes('redact') && changes('export_document') && changes('fill_form'), 'plan: changing, saving and exporting need approval');
+  check(/has not seen a plan/.test(refusal('delete_pages', { pages: '3' }, undefined) ?? '') && refusal('get_text', {}, undefined) === undefined, 'plan: a changing tool is refused before a plan, reading is not');
+  const plan = readPlan({ summary: 'Sayfa 3 silinir', steps: [{ tool: 'search_text', what: 'bakar' }, { tool: 'delete_pages', what: '3. sayfayı siler' }, { tool: 'add_page_numbers', what: 'numara ekler' }, { tool: 'save_pdf', what: 'kaydeder' }] }) as any;
+  check(plan.steps?.length === 3 && plan.steps[0].irreversible && !plan.steps[1].irreversible && plan.steps[2].writes && plan.summary === 'Sayfa 3 silinir', 'plan: steps that change are kept, irreversible and file-writing ones are marked');
+  const ok = new Set<string>(plan.steps.map((x: any) => x.tool));
+  check(refusal('delete_pages', {}, ok) === undefined && /not in the plan/.test(refusal('redact', {}, ok) ?? ''), 'plan: after a yes only the tools of the plan run');
+  check(refusal('run_pipeline', { steps: [{ tool: 'delete_pages' }, { tool: 'get_text' }, { tool: 'add_page_numbers' }] }, ok) === undefined && /redact/.test(refusal('run_pipeline', { steps: [{ tool: 'delete_pages' }, { tool: 'redact' }] }, ok) ?? ''), 'plan: a pipeline runs when every changing step in it was approved');
+  check('error' in readPlan({ steps: [] }) && 'error' in readPlan({ steps: [{ tool: 'no_such_tool', what: 'x' }] }) && 'error' in readPlan({ steps: [{ tool: 'get_text', what: 'x' }] }) && 'error' in readPlan({ steps: [{ tool: 'run_pipeline', what: 'x' }] }) && 'error' in readPlan(undefined), 'plan: an empty plan, an unknown tool, a plan of reading only and a bare pipeline are sent back');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

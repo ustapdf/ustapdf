@@ -8,6 +8,7 @@ import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { fileBytes, h, pickFiles } from './ui';
+import { PLAN_PROMPT, PLAN_SPEC, PLAN_TOOL, readPlan, refusal, type PlanStep } from './ai-plan';
 
 interface Provider {
   id: string;
@@ -64,6 +65,8 @@ const store = {
   // Claude keeps the setting names it always had
   name: (p: Provider, what: string) => (p.id === 'anthropic' ? `ustapdf.${what}` : `ustapdf.${what}.${p.id}`),
   basicTools: () => localStorage.getItem('ustapdf.aiBasicTools') !== 'off',
+  /** the assistant shows its steps and waits for a yes before it changes anything (ai-plan.ts) */
+  planFirst: () => localStorage.getItem('ustapdf.aiPlan') !== 'off',
 };
 
 const SYSTEM = `You are the assistant built into UstaPDF, a PDF editor. The user sees the open documents in the editor while you work; every change you make with the tools appears there immediately and can be undone by the user (Ctrl+Z) or with the undo tool.
@@ -148,12 +151,12 @@ function scopeControls(): HTMLElement {
       h('span', { class: 'muted', style: { fontSize: '12px' } }, tr ? 'Gönderilen her şey Günlük sekmesinde görünür.' : 'Everything that was sent is listed in the Log tab.')));
 }
 
-function toolSpecs(basic: boolean): ToolSpec[] {
+function toolSpecs(basic: boolean, plan = store.planFirst()): ToolSpec[] {
   const list = availableTools({ files: true, engine: true, ocr: true }).filter((tl) => !basic || BASIC_TOOLS.has(tl.name)).map((tl) => {
     const { $schema, ...schema } = toolJsonSchema(tl) as any;
     return { name: tl.name, description: tl.description, schema };
   });
-  return [...list, ...EDITOR_TOOLS];
+  return [...list, ...EDITOR_TOOLS, ...(plan ? [PLAN_SPEC] : [])];
 }
 
 export function mountAi(): HTMLElement {
@@ -194,7 +197,7 @@ export function mountAi(): HTMLElement {
     const base = p.base ?? baseInput?.value.trim() ?? '';
     let host = base;
     try { host = new URL(base).host; } catch { /* being typed */ }
-    hint.replaceChildren(t.aiHint.replace('{n}', String(toolSpecs(!p.base && store.basicTools()).length - EDITOR_TOOLS.length)), ' ',
+    hint.replaceChildren(t.aiHint.replace('{n}', String(toolSpecs(!p.base && store.basicTools(), false).length - EDITOR_TOOLS.length)), ' ',
       tr ? `İstedikleriniz ve asistanın okudukları doğrudan ${host} adresine gönderilir. ` : `What you ask and what the assistant reads goes directly to ${host}. `,
       p.id !== 'anthropic' ? '' : tr
         ? 'Model bir isteği güvenlik nedeniyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir (fallback açık).'
@@ -204,10 +207,14 @@ export function mountAi(): HTMLElement {
   providerSel.addEventListener('change', () => { localStorage.setItem('ustapdf.aiProvider', providerSel.value); drawSettings(); });
   drawSettings();
 
+  const planBox = h('label', { title: tr ? 'Asistan değişiklik yapan araçları çalıştırmadan önce adımlarını listeler; siz onaylamadan hiçbir şey değişmez.' : 'The assistant lists its steps before any tool that changes something runs; nothing changes until you approve.' },
+    h('input', { type: 'checkbox', checked: store.planFirst(), onchange: (e: Event) => localStorage.setItem('ustapdf.aiPlan', (e.target as HTMLInputElement).checked ? 'on' : 'off') }),
+    tr ? ' Değişiklikten önce planı göster ve onay iste' : ' Show the plan and ask before changing anything');
   const head = h('div', { class: 'aihead' },
     h('label', { class: 'row' }, tr ? 'Sağlayıcı' : 'Provider', providerSel),
     settings,
     scopeControls(),
+    planBox,
     hint);
   const chat = h('div', { class: 'chat' });
   const input = h('textarea', { placeholder: t.aiPlaceholder }) as HTMLTextAreaElement;
@@ -243,9 +250,44 @@ export function mountAi(): HTMLElement {
   }
   function note(text: string) { return bubble('note', text); }
 
+  /** an open plan card waiting for its answer; stopping answers it with no */
+  let answerPlan: ((yes: boolean) => void) | undefined;
   function stop() {
     stopRequested = true;
+    answerPlan?.(false);
     running?.abort();
+  }
+
+  /** Show the steps, mark what cannot be taken back, and wait for yes or no. */
+  function askPlan(steps: PlanStep[], summary: string): Promise<boolean> {
+    const final = steps.some((s) => s.irreversible), writes = steps.some((s) => s.writes);
+    const yes = h('button', { class: 'primary' }, tr ? 'Uygula' : 'Apply') as HTMLButtonElement;
+    const no = h('button', {}, tr ? 'Vazgeç' : 'Cancel') as HTMLButtonElement;
+    const state = h('span', { class: 'planstate' });
+    const card = h('div', { class: 'msgb plan' },
+      h('div', { class: 'plantitle' }, `📋 ${tr ? `Plan (${steps.length} adım)` : `Plan (${steps.length} step${steps.length === 1 ? '' : 's'})`}`),
+      ...(summary ? [h('div', {}, summary)] : []),
+      h('ol', {}, ...steps.map((s) => h('li', {},
+        h('b', {}, toolTitle(s.tool, s.tool)), s.what ? ` — ${s.what}` : '',
+        ...(s.irreversible ? [' ', h('span', { class: 'planmark final' }, tr ? 'geri alınamaz' : 'cannot be undone')] : []),
+        ...(s.writes ? [' ', h('span', { class: 'planmark' }, tr ? 'dosyaya yazar' : 'writes a file')] : [])))),
+      ...(final ? [h('div', { class: 'plannote' }, tr ? '"Geri alınamaz" adımlar içeriği kalıcı olarak siler: belge kaydedildikten sonra geri getirilemez (kaydedene kadar Ctrl+Z ile dönülebilir).' : 'Steps marked "cannot be undone" remove content for good: once the document is saved it cannot be brought back (until then Ctrl+Z still works).')] : []),
+      ...(writes && !final ? [h('div', { class: 'plannote' }, tr ? 'Dosyaya yazan adımlar dışındaki her şey Ctrl+Z ile geri alınabilir.' : 'Everything except the steps that write a file can be undone with Ctrl+Z.')] : []),
+      h('div', { class: 'row' }, yes, no, state));
+    chat.append(card);
+    chat.scrollTop = chat.scrollHeight;
+    return new Promise((done) => {
+      const answer = (ok: boolean) => {
+        answerPlan = undefined;
+        yes.remove();
+        no.remove();
+        state.textContent = ok ? (tr ? '✓ Onaylandı' : '✓ Approved') : (tr ? '✗ Vazgeçildi' : '✗ Cancelled');
+        done(ok);
+      };
+      answerPlan = answer;
+      yes.onclick = () => answer(true);
+      no.onclick = () => answer(false);
+    });
   }
 
   async function send() {
@@ -274,13 +316,16 @@ export function mountAi(): HTMLElement {
     running = abort;
     stopRequested = false;
     sendBtn.textContent = t.stop;
-    const tools = toolSpecs(!p.base && store.basicTools());
+    const planFirst = store.planFirst();
+    const tools = toolSpecs(!p.base && store.basicTools(), planFirst);
+    const system = planFirst ? SYSTEM + PLAN_PROMPT : SYSTEM;
+    let approved: Set<string> | undefined; // the tools of the plan the user said yes to, for this request
     const effort = effortSel?.value;
     try {
       for (let turn = 0; turn < 60 && !stopRequested; turn++) {
         let textBubble: HTMLElement | undefined;
         const { stop: why, calls } = await conv.turn({
-          model, effort, system: SYSTEM, tools, signal: abort.signal,
+          model, effort, system, tools, signal: abort.signal,
           onText: (delta) => {
             textBubble ??= bubble('assistant');
             textBubble.textContent += delta;
@@ -304,9 +349,21 @@ export function mountAi(): HTMLElement {
             results.push({ call: block, result: { text: 'Stopped by the user.', isError: true } });
             continue;
           }
+          if (block.name === PLAN_TOOL && planFirst && !block.invalid) {
+            const plan = readPlan(block.input);
+            if ('error' in plan) { results.push({ call: block, result: { text: plan.error, isError: true } }); continue; }
+            const ok = await askPlan(plan.steps, plan.summary);
+            if (ok) approved = new Set([...(approved ?? []), ...plan.steps.map((s) => s.tool)]);
+            results.push({ call: block, result: ok
+              ? { text: 'The user approved the plan. Carry it out now, step by step, exactly as listed, then report briefly what changed.' }
+              : { text: 'The user declined the plan. Change nothing. Ask briefly what they would like instead.', isError: true } });
+            continue;
+          }
           const tb = bubble('tool', `⚙ ${toolTitle(block.name, block.name)}…`);
           let r: ToolResult;
+          const held = planFirst && !block.invalid ? refusal(block.name, block.input, approved) : undefined;
           if (block.invalid) r = { text: block.invalid, isError: true };
+          else if (held) r = { text: held, isError: true };
           else if (block.name === 'show_page') {
             const a = block.input as any;
             try {

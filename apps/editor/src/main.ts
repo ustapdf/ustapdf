@@ -1,4 +1,5 @@
 import { isAndroid } from './android'; // first: sets window.ustapdfDesktop before ./app reads it
+import './raf'; // before anything draws: frames keep coming while the window is covered
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
 import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, restrictionsOf } from '@ustapdf/core';
@@ -6,7 +7,7 @@ import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, logoSvg, modal, pickFiles, run, toast, unlock } from './ui';
-import { applyFit, clearMarks, fitWidth, flash, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
+import { applyFit, clearMarks, fitWidth, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
 import { percent, pageBox, setPercent } from './controls';
 import { mountLeft, refreshLeft, syncLeft } from './leftbar';
 import { mountRulers, redraw as redrawRulers } from './rulers';
@@ -27,6 +28,7 @@ import { canPrint, printDocument } from './print';
 import { initDefaultApp } from './default-app';
 import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
 import { initRecovery } from './recovery';
+import { findNext, mountFind, openFind } from './find';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -199,7 +201,6 @@ function scheduleRefresh() {
 
 ws.on((e) => {
   if (e.type === 'closed') dropPdf(e.id);
-  if (e.type !== 'saved') lastQuery = ''; // positions may have changed: search again on Enter
   if ((e.type === 'opened' && e.doc.id === ws.activeId) || e.type === 'activated') { app.page = 1; app.selPages.clear(); app.selection = undefined; clearMarks(); }
   scheduleRefresh();
 });
@@ -307,33 +308,7 @@ function redo() {
   if (d?.future.length) { ws.redo(d.id, 1, 'ui'); toast(`${t.redo}`); }
 }
 
-let hits: { page: number; rects: any[] }[] = [];
-let hitIdx = -1;
-let lastQuery = '';
-searchInput.addEventListener('keydown', async (e) => {
-  e.stopPropagation();
-  if (e.key === 'Escape') { searchInput.value = ''; clearMarks(); hits = []; lastQuery = ''; return; }
-  if (e.key !== 'Enter') return;
-  const q = searchInput.value.trim();
-  if (!q || !activeDoc()) return;
-  if (q !== lastQuery) {
-    lastQuery = q;
-    clearMarks();
-    const r = await callTool('search_text', { query: q, limit: 2000 }, ctx);
-    hits = ((r.data as any)?.hits ?? []) as any[];
-    hitIdx = -1;
-    if (!hits.length) return toast(lang === 'tr' ? 'Bulunamadı' : 'No matches');
-    toast(`${hits.length} ${lang === 'tr' ? 'sonuç' : 'matches'}`);
-  }
-  if (!hits.length) return;
-  hitIdx = (hitIdx + (e.shiftKey ? -1 : 1) + hits.length) % hits.length;
-  const hit = hits[hitIdx];
-  app.goto(hit.page, hit.rects);
-  setTimeout(() => {
-    clearMarks();
-    for (const x of hits) flash(x.page, x.rects, true);
-  }, 400);
-});
+mountFind(searchInput, viewwrap);
 
 /* ------------------------------------------------------------------ keyboard */
 
@@ -348,7 +323,9 @@ document.addEventListener('keydown', (e) => {
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
-  if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); searchInput.focus(); return; }
+  if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); return; }
+  if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); openFind(true); return; }
+  if (e.key === 'F3') { e.preventDefault(); findNext(e.shiftKey); return; }
   if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); setZoom(app.zoom * 1.2); return; }
   if (mod && e.key === '-') { e.preventDefault(); setZoom(app.zoom / 1.2); return; }
   if (mod && e.key === '0') { e.preventDefault(); applyFit('page'); return; }

@@ -553,3 +553,20 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .recent-item { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; text-align: start; padding: 7px 10px; }
 .recent-item strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-item small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2; }
+
+/* find and replace */
+.viewwrap { position: relative; }
+.findbar { position: absolute; top: 8px; inset-inline-end: 22px; z-index: 30; width: min(380px, calc(100% - 44px)); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 8px; display: grid; gap: 6px; }
+.findbar[hidden], .findrow[hidden] { display: none; }
+.findrow { display: flex; gap: 4px; align-items: center; }
+.findrow input { flex: 1; min-width: 0; }
+.findrow button { padding: 3px 8px; }
+.findopt[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.findcount { font-size: 12px; color: var(--muted); margin-inline-start: 6px; white-space: nowrap; }
+.findlist { display: none; max-height: 42vh; overflow-y: auto; gap: 2px; }
+.findbar.has-hits .findlist { display: grid; }
+.findhit { display: grid; grid-template-columns: 58px 1fr; gap: 6px; text-align: start; border: 0; background: none; padding: 4px 6px; border-radius: 6px; font-size: 12px; align-items: baseline; }
+.findhit:hover, .findhit.on { background: rgba(128, 128, 128, .16); }
+.findhit small { color: var(--muted); white-space: nowrap; }
+.findhit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.findhit mark { background: #ffe066; color: #000; border-radius: 2px; }

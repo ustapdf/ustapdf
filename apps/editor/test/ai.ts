@@ -268,6 +268,23 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(recoverable(all, { clean: true, alive: {}, now: 100000, session: 'me' }).length === 0 && recoverable(all, { clean: false, alive: { other: 1000 }, now: 100000, session: 'me' }).length === 3, 'recovery: nothing after a proper exit; a window silent for long counts as gone');
 }
 
+/* ---- frames keep coming in a covered window */
+{
+  const { steadyFrames } = await import('../src/raf');
+  const frames = new Map<number, FrameRequestCallback>(), timers = new Map<number, () => void>(); let n = 0;
+  const host = { requestAnimationFrame: (cb: FrameRequestCallback) => { frames.set(++n, cb); return n; }, cancelAnimationFrame: (id: number) => { frames.delete(id); }, setTimeout: (fn: () => void) => { timers.set(++n, fn); return n; }, clearTimeout: (id: number) => { timers.delete(id); }, now: () => 42 };
+  const s = steadyFrames(host); const got: number[] = [];
+  s.requestAnimationFrame((time) => got.push(time));
+  [...frames.values()][0](7);
+  check(got.length === 1 && got[0] === 7 && timers.size === 0, 'frames: a frame that comes is used once and its timer is dropped');
+  s.requestAnimationFrame((time) => got.push(time));
+  [...timers.values()][0]();
+  check(got.length === 2 && got[1] === 42 && frames.size === 1, 'frames: a frame that does not come is given by the timer, and the real one is cancelled');
+  const id = s.requestAnimationFrame(() => got.push(-1));
+  s.cancelAnimationFrame(id);
+  check(got.length === 2 && timers.size === 0, 'frames: a cancelled frame never runs');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

@@ -32,6 +32,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // watched folders and long tools run in the page: they must not slow to a crawl while the window is minimised or covered
+      backgroundThrottling: false,
     },
   });
   win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));

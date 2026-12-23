@@ -2,6 +2,7 @@ import { lang } from './i18n';
 import { h, modal } from './ui';
 import { desktop } from './app';
 import { checkForUpdates } from './update';
+import { defaultAppLine } from './default-app';
 
 declare const __APP_VERSION__: string;
 export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
@@ -86,5 +87,7 @@ export function showAbout() {
       h('button', { onclick: () => void checkForUpdates(true) }, tr ? 'Güncellemeleri denetle' : 'Check for updates'), ' ',
       h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: localStorage.getItem('ustapdf.updates') === 'on', onchange: (e: Event) => localStorage.setItem('ustapdf.updates', (e.target as HTMLInputElement).checked ? 'on' : 'off') }), tr ? ' Yeni sürümü haber ver' : ' Tell me about new versions')) : '',
   );
+  const def = defaultAppLine();
+  if (def) body.append(def);
   void modal(tr ? 'Hakkında' : 'About', body, [{ label: tr ? 'Kapat' : 'Close', primary: true }]);
 }

@@ -218,6 +218,17 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(poster < 200 / 72 && 2384 * 3370 * poster * poster <= 16e6 + 1, 'print: a poster-sized page stays within the picture limit');
 }
 
+/* ---- the offer to become the default PDF program */
+{
+  const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');
+  const base = { launches: 2, never: false, lastAsked: 0, now: 1e12, docOpen: false, windowOpen: false };
+  check(mayAsk(base) && !mayAsk({ ...base, launches: 1 }) && !mayAsk({ ...base, never: true }), 'default: asked from the second start on, never after "do not ask again"');
+  check(!mayAsk({ ...base, docOpen: true }) && !mayAsk({ ...base, windowOpen: true }), 'default: not while a document or a window is open');
+  check(!mayAsk({ ...base, lastAsked: base.now - ASK_AGAIN_AFTER + 1 }) && mayAsk({ ...base, lastAsked: base.now - ASK_AGAIN_AFTER }), 'default: after "not now", not again for 30 days');
+  const st = { kind: 'win-setup', supported: true, isDefault: false as boolean | null, how: 'settings' as const };
+  check(shouldOffer(st) && !shouldOffer({ ...st, isDefault: true }) && !shouldOffer({ ...st, isDefault: null }) && !shouldOffer({ ...st, supported: false }) && !shouldOffer(undefined), 'default: offered only when another program is known to be the default');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

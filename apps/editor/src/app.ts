@@ -86,6 +86,9 @@ export interface DesktopApi {
   tsaGet?(): Promise<TsaInfo | null>;
   /** Claude Desktop installed? extension bundled with this app? */
   claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  /** is UstaPDF the program that opens PDF files? make: sets it (Linux) or opens the system's page for it (Windows) */
+  defaultStatus?(): Promise<{ kind: string; supported: boolean; isDefault: boolean | null; how: 'settings' | 'direct' }>;
+  defaultMake?(): Promise<{ done: boolean; opened: boolean }>;
   /** Windows certificate store / smart cards (#9) */
   certStoreList?(): Promise<{ id: string; subject: string; issuer: string; notAfter: string; der: string }[]>;
   certStoreChain?(id: string): Promise<string[]>;

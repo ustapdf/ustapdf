@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   onUpdateProgress: (fn) => { ipcRenderer.removeAllListeners('ustapdf:update-progress'); ipcRenderer.on('ustapdf:update-progress', (_e, p) => fn(p)); },
   defaultStatus: () => ipcRenderer.invoke('ustapdf:default-status'),
   defaultMake: () => ipcRenderer.invoke('ustapdf:default-make'),
+  recentAdd: (p) => ipcRenderer.invoke('ustapdf:recent-add', p),
+  recentClear: () => ipcRenderer.invoke('ustapdf:recent-clear'),
   printers: () => ipcRenderer.invoke('ustapdf:printers'),
   print: (o) => ipcRenderer.invoke('ustapdf:print', o),
   certStoreList: () => ipcRenderer.invoke('ustapdf:certstore-list'),

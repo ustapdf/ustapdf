@@ -73,7 +73,7 @@ const CATS: Record<Cat, Group[]> = {
   edit: [
     pointers,
     { title: t.g_text, items: [{ mode: 'text', big: true }, { mode: 'edittext', big: true }, { tool: 'replace_text' }, { mode: 'whiteout' }] },
-    { title: t.g_insert, items: [{ mode: 'image', big: true }, { mode: 'signature', big: true }, { tool: 'add_qr_code' }, { tool: 'add_attachment' }] },
+    { title: t.g_insert, items: [{ mode: 'image', big: true }, { mode: 'signature', big: true }, { mode: 'initials' }, { tool: 'add_qr_code' }, { tool: 'add_attachment' }] },
     { title: t.g_links, items: [{ mode: 'link' }, { tool: 'link_toc' }] },
     { title: t.g_marks, items: [{ tool: 'add_watermark' }, { tool: 'add_header_footer' }, { tool: 'add_page_numbers' }] },
   ],
@@ -110,6 +110,7 @@ const CATS: Record<Cat, Group[]> = {
   ],
   forms: [
     { title: t.g_fill, items: [{ act: 'fill', label: t.fillForm, icon: 'form', big: true, run: () => { showPanel('form'); onShowTools(); } }] },
+    { title: t.g_fillSign, items: [{ mode: 'check', big: true }, { mode: 'cross' }, { mode: 'dot' }, { mode: 'text' }, { mode: 'signature' }, { mode: 'initials' }] },
     { title: t.g_fields, items: [{ mode: 'field', big: true }, { tool: 'detect_form_fields', big: true }, { tool: 'create_form_field' }, { tool: 'list_form_fields' }, { tool: 'flatten' }] },
   ],
   protect: [

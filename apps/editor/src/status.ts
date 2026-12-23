@@ -3,11 +3,12 @@ import { app, activeDoc, type Layout } from './app';
 import { pageBox, syncControls, zoomSelect, zoomSlider } from './controls';
 import { t } from './i18n';
 import { h, icon } from './ui';
+import { unit } from './prefs';
+import { lengthText, UNITS } from './units';
 import { applyFit, canGo, goView, pageAtPoint, setLayout, setZoom, stepPage, viewSize } from './viewer';
 
-const MM = 25.4 / 72;
-const fmt = new Intl.NumberFormat(document.documentElement.lang || undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-export const mm = (pt: number) => fmt.format(pt * MM);
+/** A length in points, in the unit chosen in Preferences. */
+export const mm = (pt: number) => lengthText(pt, unit(), document.documentElement.lang);
 
 export const LAYOUTS: [Layout, string, string][] = [
   ['single', 'lSingle', t.lSingle], ['continuous', 'lCont', t.lCont], ['two', 'lTwo', t.lTwo], ['twoContinuous', 'lTwoCont', t.lTwoCont],
@@ -32,12 +33,12 @@ export function mountStatus(el: HTMLElement, viewer: HTMLElement) {
       btn('zoomOut', t.zoomOut, () => setZoom(app.zoom / 1.2)), zoomSlider(), btn('zoomIn', t.zoomIn, () => setZoom(app.zoom * 1.2))));
   viewer.addEventListener('pointermove', (e) => {
     const p = pageAtPoint(e.clientX, e.clientY);
-    pos.textContent = p ? `X ${mm(p.x)}  Y ${mm(p.y)} mm` : '';
+    pos.textContent = p ? `X ${mm(p.x)}  Y ${mm(p.y)} ${UNITS[unit()].label}` : '';
   }, { passive: true });
   viewer.addEventListener('pointerleave', () => { pos.textContent = ''; });
   sync = () => {
     const d = activeDoc(), s = d && viewSize();
-    size.textContent = s ? `${mm(s.w)} × ${mm(s.h)} mm` : '';
+    size.textContent = s ? `${mm(s.w)} × ${mm(s.h)} ${UNITS[unit()].label}` : '';
     if (!d) pos.textContent = '';
     const off = (b: HTMLElement, v: boolean) => { (b as HTMLButtonElement).disabled = v; };
     const n = d?.pageCount ?? 0;

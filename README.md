@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 106 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 108 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -206,7 +206,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **109 araç** (106 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **111 araç** (108 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi

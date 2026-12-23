@@ -4,6 +4,9 @@ import { app, activeDoc } from './app';
 import { t } from './i18n';
 import { h, toast } from './ui';
 import { currentView, eachView, fromView, pageAtPoint, toView } from './viewer';
+import { unit } from './prefs';
+import { rulerSteps, UNITS } from './units';
+let corner: HTMLElement | undefined;
 
 type Aid = 'ruler' | 'grid' | 'guides' | 'snap';
 const PT = 72 / 25.4; // points per millimetre
@@ -30,7 +33,7 @@ export function mountRulers(wrapEl: HTMLElement, viewerEl: HTMLElement) {
   wrap = wrapEl; viewer = viewerEl;
   top = h('canvas', { class: 'ruler top', title: t.rulerTip }) as HTMLCanvasElement;
   left = h('canvas', { class: 'ruler left', title: t.rulerTip }) as HTMLCanvasElement;
-  wrap.append(top, left, h('div', { class: 'rulercorner' }, 'mm'));
+  wrap.append(top, left, corner = h('div', { class: 'rulercorner' }, UNITS[unit()].label));
   top.addEventListener('pointerdown', (e) => dragGuide(e, 'h'));
   left.addEventListener('pointerdown', (e) => dragGuide(e, 'v'));
   viewer.addEventListener('scroll', redraw, { passive: true });
@@ -88,9 +91,10 @@ function draw(c: HTMLCanvasElement, horizontal: boolean) {
     const size = horizontal ? p.width : p.height;
     g.fillStyle = col('--panel');
     g.fillRect(Math.min(at(o), at(o + size)), 0, size, SIZE);
-    const px = app.zoom * PT; // pixels per millimetre
-    const major = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => s * px >= 45) ?? 1000;
-    const parts = (major * px) / 10 >= 4 ? 10 : (major * px) / 5 >= 4 ? 5 : 2;
+    const u = unit();
+    if (corner && corner.textContent !== UNITS[u].label) corner.textContent = UNITS[u].label;
+    const px = (app.zoom * PT * 25.4) / 72 / UNITS[u].perPoint; // pixels per unit
+    const { major, parts } = rulerSteps(u, px);
     g.strokeStyle = g.fillStyle = col('--muted');
     g.font = '9px "Segoe UI", system-ui, sans-serif';
     g.beginPath();
@@ -99,7 +103,7 @@ function draw(c: HTMLCanvasElement, horizontal: boolean) {
       const x = Math.round(at(o + i * step * px)) + 0.5;
       const big = i % parts === 0;
       g.moveTo(x, SIZE); g.lineTo(x, big ? 4 : i % (parts / 2) === 0 ? 12 : 15);
-      if (big) g.fillText(String(i * step), x + 2, 10);
+      if (big) g.fillText(String(Math.round(i * step * 1000) / 1000), x + 2, 10);
     }
     g.stroke();
   }

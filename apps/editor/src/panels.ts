@@ -3,7 +3,9 @@ import { availableTools, document as docOps, forms, annotations, model3d as m3d,
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
-import { fileBytes, h, run, toast } from './ui';
+import { ask, fileBytes, h, menu, run, toast, type MenuItem } from './ui';
+import { commentFacets, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
+import { markAdd, markAt, markCount, markIndent, markMove, markOutdent, markRemove, markRename, markStep, type Mark, type Path } from './outline-edit';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
@@ -384,6 +386,17 @@ async function docPanel() {
   body.replaceChildren(wrap);
 }
 
+/** Annotation types as people call them. */
+const ANNOTATION_NAMES: Record<string, [string, string]> = {
+  Text: ['Note', 'Not'], Highlight: ['Highlight', 'Vurgu'], Underline: ['Underline', 'Altı çizili'], StrikeOut: ['Strikethrough', 'Üstü çizili'], Squiggly: ['Squiggly underline', 'Dalgalı alt çizgi'],
+  FreeText: ['Text box', 'Metin kutusu'], Link: ['Link', 'Bağlantı'], Stamp: ['Stamp', 'Damga'], Ink: ['Drawing', 'Çizim'], Square: ['Rectangle', 'Dikdörtgen'], Circle: ['Ellipse', 'Elips'], Line: ['Line', 'Çizgi'],
+  Polygon: ['Polygon', 'Çokgen'], PolyLine: ['Polyline', 'Çoklu çizgi'], Caret: ['Insertion mark', 'Ekleme işareti'], FileAttachment: ['Attached file', 'Dosya eki'], Redact: ['Redaction mark', 'Karartma işareti'], '3D': ['3D model', '3B model'],
+};
+export const annotationName = (type: string) => ANNOTATION_NAMES[type]?.[lang === 'tr' ? 1 : 0] ?? type;
+function commentPrefs(): CommentView {
+  try { const o = JSON.parse(localStorage.getItem('ustapdf.comments') ?? '{}'); return { ...DEFAULT_VIEW, sort: ['page', 'date', 'author', 'type'].includes(o.sort) ? o.sort : 'page' }; } catch { return { ...DEFAULT_VIEW }; }
+}
+
 export type DocSection = 'outline' | 'annotations' | 'attachments' | 'models';
 
 /** One list of the document: bookmarks, comments, attachments or 3D models. */
@@ -392,17 +405,82 @@ export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLEle
     h('section', id ? { id } : {}, h('h4', {}, `${title} (${n})`), n ? list() : h('div', { class: 'desc' }, '—'));
   const link = (text: string, fn: () => unknown) => h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void fn(); } }, text);
   if (kind === 'outline') {
-    const outline = await docOps.getOutline(d.bytes).catch(() => []);
-    const count = (items: docOps.OutlineItem[]): number => items.reduce((a, i) => a + 1 + count(i.children ?? []), 0);
-    const tree = (items: docOps.OutlineItem[]): HTMLElement => h('ul', { class: 'tree' }, ...items.map((i) => h('li', {},
-      link(i.title, () => { if (i.page) app.goto(i.page); }), i.children?.length ? tree(i.children) : null)));
-    return section(t.outline, count(outline), () => tree(outline));
+    const outline = await docOps.getOutline(d.bytes).catch(() => []) as Mark[];
+    const save = (items: Mark[]) => { if (items !== outline) void run('set_outline', { items }, { quiet: true }); };
+    const selected = () => { const s = app.selection?.text.replace(/\s+/g, ' ').trim(); return s && s.length <= 80 ? s : ''; };
+    const add = async (after?: Path) => {
+      const title = await ask(t.markAdd, t.markTitle, selected() || `${t.page} ${app.page}`);
+      if (title?.trim()) save(markAdd(outline, { title: title.trim(), page: app.page }, after));
+    };
+    const rename = async (p: Path) => { const m = markAt(outline, p); const title = m && await ask(t.markRename, t.markTitle, m.title); if (m && title?.trim()) save(markRename(outline, p, title)); };
+    const actions = (p: Path, m: Mark): MenuItem[] => [
+      { label: t.markRename, onClick: () => rename(p) },
+      { label: t.markHere.replace('{page}', String(app.page)), disabled: m.page === app.page, onClick: () => { const out = markRename(outline, p, m.title); markAt(out, p)!.page = app.page; save(out); } },
+      { label: t.markAddAfter, onClick: () => add(p) },
+      { sep: true },
+      { label: t.markUp, disabled: p[p.length - 1] === 0, onClick: () => save(markStep(outline, p, -1)) },
+      { label: t.markDown, onClick: () => save(markStep(outline, p, 1)) },
+      { label: t.markIndent, disabled: p[p.length - 1] === 0, onClick: () => save(markIndent(outline, p)) },
+      { label: t.markOutdent, disabled: p.length < 2, onClick: () => save(markOutdent(outline, p)) },
+      { sep: true },
+      { label: t.del, onClick: () => save(markRemove(outline, p)) },
+    ];
+    let dragged: Path | undefined;
+    const where = (e: DragEvent, row: HTMLElement) => { const r = row.getBoundingClientRect(), y = (e.clientY - r.top) / r.height; return y < 0.3 ? 'before' : y > 0.7 ? 'after' : 'child'; };
+    const tree = (items: Mark[], at: Path): HTMLElement => h('ul', { class: 'tree marks' }, ...items.map((i, n) => {
+      const p = [...at, n];
+      const row = h('div', { class: 'markrow', draggable: 'true',
+        ondragstart: (e: DragEvent) => { dragged = p; e.dataTransfer?.setData('text/plain', i.title); },
+        ondragover: (e: DragEvent) => { if (!dragged) return; e.preventDefault(); row.dataset.drop = where(e, row); },
+        ondragleave: () => { delete row.dataset.drop; },
+        ondrop: (e: DragEvent) => { e.preventDefault(); const w = where(e, row); delete row.dataset.drop; if (dragged) save(markMove(outline, dragged, p, w)); dragged = undefined; },
+        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); menu(e.clientX, e.clientY, actions(p, i)); },
+        ondblclick: () => { void rename(p); } },
+      link(i.title, () => { if (i.page) app.goto(i.page); }),
+      i.page ? h('small', {}, String(i.page)) : null,
+      h('button', { class: 'link markmore', title: t.more, 'aria-label': t.more, onclick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom, actions(p, i)); } }, '⋯'));
+      return h('li', {}, row, i.children?.length ? tree(i.children, p) : null);
+    }));
+    const n = markCount(outline);
+    return h('section', {}, h('h4', {}, `${t.outline} (${n})`),
+      h('button', { class: 'markadd', onclick: () => { void add(); } }, `+ ${t.markAdd}`),
+      n ? tree(outline, []) : h('div', { class: 'desc' }, t.markNone));
   }
   if (kind === 'annotations') {
-    const list = (await annotations.listAnnotations(d.bytes).catch(() => [])).filter((a) => a.type !== 'Widget' && a.type !== 'Popup');
-    return section(t.annotations, list.length, () => h('ul', { class: 'tree' }, ...list.slice(0, 200).map((a) => h('li', {},
-      link(`p${a.page} ${a.type}${a.contents ? `: ${a.contents.slice(0, 60)}` : ''}${a.url ? ` → ${a.url}` : ''}`, () => app.goto(a.page, [a.rect])),
-      ' ', h('button', { class: 'link', title: t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')))));
+    const all = (await annotations.listAnnotations(d.bytes).catch(() => [])).filter((a) => a.type !== 'Widget' && a.type !== 'Popup') as Comment[];
+    const { types, authors } = commentFacets(all, lang);
+    const view = commentPrefs();
+    if (view.type && !types.includes(view.type)) view.type = '';
+    if (view.author && !authors.includes(view.author)) view.author = '';
+    const listEl = h('ul', { class: 'tree comments' });
+    const shown = h('span', { class: 'desc' });
+    const draw = () => {
+      localStorage.setItem('ustapdf.comments', JSON.stringify({ sort: view.sort }));
+      const rows = commentView(all, view, lang);
+      shown.textContent = rows.length === all.length ? '' : t.commentsShown.replace('{n}', String(rows.length)).replace('{total}', String(all.length));
+      listEl.replaceChildren(...rows.slice(0, 2000).map((a) => h('li', { class: 'comment' },
+        h('div', { class: 'chead' },
+          link(`${t.page} ${a.page} · ${annotationName(a.type)}`, () => app.goto(a.page, [a.rect])),
+          h('button', { class: 'link', title: t.del, 'aria-label': t.del, onclick: () => run('remove_annotations', { pages: String(a.page), indices: [a.index] }, { quiet: true }) }, '✕')),
+        a.author || a.modified ? h('small', {}, [a.author, a.modified ? new Date(a.modified).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }) : ''].filter(Boolean).join(' · ')) : null,
+        a.contents ? h('div', { class: 'ctext' }, a.contents.length > 300 ? `${a.contents.slice(0, 300)}…` : a.contents) : null,
+        a.url ? h('div', { class: 'ctext' }, `→ ${a.url}`) : null)));
+      if (!rows.length) listEl.append(h('li', { class: 'desc' }, '—'));
+    };
+    const pick = <K extends 'sort' | 'type' | 'author'>(key: K, label: string, options: [string, string][]) => {
+      const el = h('select', { title: label, 'aria-label': label, onchange: () => { (view as any)[key] = options[el.selectedIndex][0]; draw(); } }, ...options.map(([, text]) => h('option', {}, text)));
+      el.selectedIndex = Math.max(0, options.findIndex(([v]) => v === view[key]));
+      return el;
+    };
+    const filter = h('input', { type: 'search', placeholder: t.commentsFilter, 'aria-label': t.commentsFilter, oninput: () => { view.text = filter.value; draw(); } }) as HTMLInputElement;
+    draw();
+    return h('section', {}, h('h4', {}, `${t.annotations} (${all.length})`),
+      all.length ? h('div', { class: 'cfilters' },
+        pick('sort', t.commentsSort, [['page', t.commentsByPage], ['date', t.commentsByDate], ['author', t.commentsByAuthor], ['type', t.commentsByType]]),
+        types.length > 1 ? pick('type', t.commentsType, [['', t.commentsAllTypes], ...types.map((x) => [x, annotationName(x)] as [string, string])]) : null,
+        authors.length > 1 ? pick('author', t.commentsAuthor, [['', t.commentsAllAuthors], ...authors.map((x) => [x, x] as [string, string])]) : null,
+        filter, shown) : null,
+      all.length ? listEl : h('div', { class: 'desc' }, '—'));
   }
   if (kind === 'attachments') {
     const atts = await docOps.listAttachments(d.bytes).catch(() => []);

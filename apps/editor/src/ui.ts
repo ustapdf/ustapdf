@@ -158,6 +158,10 @@ export const ICONS: Record<string, string> = {
   line: '<path d="M5 19L19 5"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 8"/>',
   signature: '<path d="M3 17c3-6 5-9 6-6s-2 7 1 6 3-5 5-3 2 3 6 1"/><path d="M3 21h18"/>',
+  initials: '<path d="M5 17c2-5 4-8 5-5s-1 5 2 4 3-4 6-2"/><path d="M7 21h10"/>',
+  check: '<path d="M4 12.5l5 5L20 6"/>',
+  cross: '<path d="M6 6l12 12M18 6L6 18"/>',
+  dot: '<circle cx="12" cy="12" r="4" fill="currentColor"/>',
   whiteout: '<rect x="4" y="7" width="16" height="10" rx="1" fill="currentColor" fill-opacity=".15"/><path d="M8 12h8"/>',
   redact: '<rect x="4" y="8" width="16" height="8" fill="currentColor"/>',
   link: '<path d="M10 14a4 4 0 006 0l3-3a4 4 0 00-6-6l-1 1M14 10a4 4 0 00-6 0l-3 3a4 4 0 006 6l1-1"/>',
@@ -233,3 +237,25 @@ export function icon(name: string) {
 
 /** The UstaPDF logo (the same drawing as the program icon, build/icon.svg). */
 export const logoSvg = (size?: number) => `<svg viewBox="0 0 512 512"${size ? ` width="${size}" height="${size}"` : ''}><defs><linearGradient id="ulg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E53935"/><stop offset="1" stop-color="#B71C1C"/></linearGradient></defs><rect x="16" y="16" width="480" height="480" rx="104" fill="url(#ulg)"/><path d="M146 92H300L370 162V408Q370 420 358 420H146Q134 420 134 408V104Q134 92 146 92Z" fill="#fff"/><path d="M300 92V150Q300 162 312 162H370Z" fill="#FFCDD2"/><path d="M190 200V300Q190 362 252 362Q314 362 314 300V200" fill="none" stroke="#C62828" stroke-width="40" stroke-linecap="round"/></svg>`;
+
+export interface MenuItem { label?: string; onClick?: () => unknown; disabled?: boolean; /** a dividing line instead of an entry */ sep?: boolean; /** small grey text after the label (a shortcut, a folder) */ hint?: string }
+/** A pop-up menu at a point of the window (right-click menus, the recent files list). One at a time. */
+export function menu(x: number, y: number, items: MenuItem[]) {
+  document.querySelector('.popmenu')?.remove();
+  const shown = items.filter((i, n, all) => !i.sep || (n > 0 && n < all.length - 1 && !all[n - 1].sep));
+  if (!shown.some((i) => !i.sep)) return;
+  const close = () => { el.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', keys, true); window.removeEventListener('blur', close); };
+  const away = (e: Event) => { if (!el.contains(e.target as Node)) close(); };
+  const keys = (e: KeyboardEvent) => {
+    const all = [...el.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')], at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); all[(at + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus(); }
+  };
+  const el = h('div', { class: 'popmenu', role: 'menu' }, ...shown.map((i) => i.sep ? h('hr', {}) : h('button', { role: 'menuitem', disabled: !!i.disabled, onclick: () => { close(); void i.onClick?.(); } },
+    h('span', {}, i.label ?? ''), i.hint ? h('small', {}, i.hint) : null)));
+  document.body.append(el);
+  const r = el.getBoundingClientRect();
+  el.style.left = `${Math.max(4, Math.min(x, window.innerWidth - r.width - 4))}px`;
+  el.style.top = `${Math.max(4, Math.min(y, window.innerHeight - r.height - 4))}px`;
+  setTimeout(() => { document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', keys, true); window.addEventListener('blur', close); });
+}

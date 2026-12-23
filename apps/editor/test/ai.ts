@@ -251,6 +251,73 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(c.printer === '' && c.copies === 999 && c.paper === 'A4' && c.perSheet === 1 && c.margin === 0 && c.quality === 200 && c.gray === false && c.duplex === 'long' && c.scale === 'actual' && eq(cleanSettings(null), DEFAULT_SETTINGS), 'print: saved settings that make no sense fall back to the defaults');
 }
 
+/* ---- recent files, and what is offered after a crash */
+{
+  const { recentAdd, recentRemove, recentClean, folderOf, recoverable } = await import('../src/recent-list');
+  const r = (name: string, path: string, at = 1) => ({ name, path, at });
+  let list = recentAdd(recentAdd(recentAdd([], r('a.pdf', 'C:\\x\\a.pdf')), r('b.pdf', 'C:\\x\\b.pdf')), r('a.pdf', 'c:/x/A.pdf', 5));
+  check(list.length === 2 && list[0].at === 5 && list[1].name === 'b.pdf', 'recent: a file opened again moves to the top and is listed once');
+  list = Array.from({ length: 20 }, (_, i) => r(`f${i}.pdf`, `C:\\f${i}.pdf`)).reduce((l, e) => recentAdd(l, e), [] as ReturnType<typeof recentAdd>);
+  check(list.length === 12 && list[0].name === 'f19.pdf' && recentRemove(list, 'c:/F19.pdf').length === 11, 'recent: the list keeps its newest twelve, and a file can be taken off');
+  check(recentClean([r('a', 'p'), null, { name: 'x' }, 'y', r('b', '')]).length === 1 && recentClean('x').length === 0, 'recent: a saved list that is damaged is read as far as it makes sense');
+  check(folderOf('C:\\Users\\me\\a.pdf') === 'C:\\Users\\me' && folderOf(`C:\\${'long\\'.repeat(20)}a.pdf`).length <= 47 && folderOf(`C:\\${'long\\'.repeat(20)}a.pdf`).includes('…'), 'recent: a long folder is shortened in the middle');
+  const u = (id: string, session: string, at: number) => ({ id, session, name: id, at, bytes: new Uint8Array(1) });
+  const all = [u('1', 'old', 10), u('2', 'old', 30), u('3', 'other', 20), u('4', 'me', 40)];
+  const got = recoverable(all, { clean: false, alive: { other: 99000 }, now: 100000, session: 'me' });
+  check(got.length === 2 && got[0].id === '2' && got[1].id === '1', 'recovery: work of a window that is gone is offered, newest first; a running window keeps its own');
+  check(recoverable(all, { clean: true, alive: {}, now: 100000, session: 'me' }).length === 0 && recoverable(all, { clean: false, alive: { other: 1000 }, now: 100000, session: 'me' }).length === 3, 'recovery: nothing after a proper exit; a window silent for long counts as gone');
+}
+
+/* ---- frames keep coming in a covered window */
+{
+  const { steadyFrames } = await import('../src/raf');
+  const frames = new Map<number, FrameRequestCallback>(), timers = new Map<number, () => void>(); let n = 0;
+  const host = { requestAnimationFrame: (cb: FrameRequestCallback) => { frames.set(++n, cb); return n; }, cancelAnimationFrame: (id: number) => { frames.delete(id); }, setTimeout: (fn: () => void) => { timers.set(++n, fn); return n; }, clearTimeout: (id: number) => { timers.delete(id); }, now: () => 42 };
+  const s = steadyFrames(host); const got: number[] = [];
+  s.requestAnimationFrame((time) => got.push(time));
+  [...frames.values()][0](7);
+  check(got.length === 1 && got[0] === 7 && timers.size === 0, 'frames: a frame that comes is used once and its timer is dropped');
+  s.requestAnimationFrame((time) => got.push(time));
+  [...timers.values()][0]();
+  check(got.length === 2 && got[1] === 42 && frames.size === 1, 'frames: a frame that does not come is given by the timer, and the real one is cancelled');
+  const id = s.requestAnimationFrame(() => got.push(-1));
+  s.cancelAnimationFrame(id);
+  check(got.length === 2 && timers.size === 0, 'frames: a cancelled frame never runs');
+}
+
+/* ---- editing the bookmark tree */
+{
+  const o = await import('../src/outline-edit');
+  const names = (items: any[]): string => items.map((i) => i.title + (i.children ? `(${names(i.children)})` : '')).join(' ');
+  const base = [{ title: 'A', page: 1 }, { title: 'B', page: 2, children: [{ title: 'B1', page: 3 }, { title: 'B2', page: 4 }] }, { title: 'C', page: 5 }];
+  check(names(o.markAdd(base, { title: 'N', page: 9 })) === 'A B(B1 B2) C N' && names(o.markAdd(base, { title: 'N', page: 9 }, [1, 0])) === 'A B(B1 N B2) C' && names(base) === 'A B(B1 B2) C', 'bookmarks: a new one goes to the end or after another, and the tree given is not touched');
+  check(names(o.markRename(base, [1, 1], ' X ')) === 'A B(B1 X) C' && names(o.markRename(base, [0], '  ')) === 'A B(B1 B2) C' && names(o.markRemove(base, [1])) === 'A C' && names(o.markRemove(base, [1, 0])) === 'A B(B2) C', 'bookmarks: rename and delete, a sub-tree goes with its bookmark');
+  check(names(o.markMove(base, [0], [2], 'after')) === 'B(B1 B2) C A' && names(o.markMove(base, [2], [0], 'before')) === 'C A B(B1 B2)' && names(o.markMove(base, [0], [1, 0], 'child')) === 'B(B1(A) B2) C' && names(o.markMove(base, [1, 1], [0], 'before')) === 'B2 A B(B1) C', 'bookmarks: moving before, after and into another keeps the rest in order');
+  check(o.markMove(base, [1], [1, 0], 'child') === base && o.markMove(base, [1], [1], 'after') === base && o.markMove(base, [7], [0], 'after') === base, 'bookmarks: a bookmark cannot be moved into itself, and a missing one changes nothing');
+  check(names(o.markStep(base, [0], 1)) === 'B(B1 B2) A C' && names(o.markStep(base, [2], -1)) === 'A C B(B1 B2)' && o.markStep(base, [0], -1) === base && o.markStep(base, [2], 1) === base, 'bookmarks: up and down stop at the ends');
+  check(names(o.markIndent(base, [2])) === 'A B(B1 B2 C)' && o.markIndent(base, [0]) === base && names(o.markOutdent(base, [1, 0])) === 'A B(B2) B1 C' && o.markOutdent(base, [0]) === base && o.markCount(base) === 5, 'bookmarks: one level deeper goes under the one above, one level up comes after its parent');
+}
+
+/* ---- the comments list: order and filters */
+{
+  const { commentView, commentFacets, DEFAULT_VIEW } = await import('../src/comment-list');
+  const c = (page: number, index: number, type: string, author?: string, modified?: string, contents?: string, y = 0) => ({ page, index, type, author, modified, contents, rect: { x: 0, y, width: 1, height: 1 } });
+  const list = [c(2, 0, 'Text', 'Zeynep', '2026-03-01T10:00:00.000Z', 'İkinci sayfa notu'), c(1, 1, 'Highlight', 'Ali', '2026-05-01T10:00:00.000Z', 'önemli', 300), c(1, 0, 'Text', undefined, undefined, 'tarihsiz', 100), c(3, 0, 'Highlight', 'Çağrı', '2026-04-01T10:00:00.000Z')];
+  const ids = (v: object) => commentView(list, { ...DEFAULT_VIEW, ...v } as any, 'tr').map((x) => `${x.page}.${x.index}`).join(' ');
+  check(ids({}) === '1.0 1.1 2.0 3.0' && ids({ sort: 'date' }) === '1.1 3.0 2.0 1.0' && ids({ sort: 'author' }) === '1.1 3.0 2.0 1.0' && ids({ sort: 'type' }) === '1.1 3.0 1.0 2.0', 'comments: by page as read, newest first with undated last, by author in Turkish order, by kind');
+  check(ids({ type: 'Text' }) === '1.0 2.0' && ids({ author: 'Ali' }) === '1.1' && ids({ text: 'İKİNCİ' }) === '2.0' && ids({ text: 'zeynep' }) === '2.0' && ids({ type: 'Text', text: 'yok' }) === '', 'comments: kind, author and text filters work together, case folded the Turkish way');
+  const f = commentFacets(list, 'tr');
+  check(f.types.join() === 'Highlight,Text' && f.authors.join() === 'Ali,Çağrı,Zeynep' && list[0].page === 2, 'comments: the kinds and authors to choose from are listed once, and the list given is left as it was');
+}
+
+/* ---- units of length */
+{
+  const { lengthText, rulerSteps, unitOf, UNITS } = await import('../src/units');
+  check(lengthText(595.28, 'mm', 'tr') === '210,0' && lengthText(595.28, 'in', 'en') === '8.27' && lengthText(595.28, 'pt', 'en') === '595' && unitOf('in') === 'in' && unitOf('furlong') === 'mm' && unitOf(null) === 'mm', 'units: a length is shown in millimetres, inches or points, in the language\'s number format');
+  const mm = rulerSteps('mm', 4), inch = rulerSteps('in', 96), tiny = rulerSteps('mm', 0.01);
+  check(mm.major === 20 && mm.parts === 10 && inch.major === 0.5 && inch.parts === 8 && tiny.major === 1000 && rulerSteps('pt', 1.33).major === 50 && UNITS.in.perPoint * 72 === 1, 'units: the ruler numbers stay readable at every zoom, and inches are divided in eighths');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

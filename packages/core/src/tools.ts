@@ -57,6 +57,8 @@ export interface ToolContext {
   fonts: FontProvider;
   engine?: Engine;
   files?: FileHost;
+  /** the user's name for the comments they add, when a call gives none (default: "UstaPDF") */
+  author?: string;
   /** tag passed with workspace events, so a view can ignore its own changes */
   origin?: string;
   /** optional external Office converter (LibreOffice) supplied by the host */
@@ -923,7 +925,7 @@ export const tools: ToolDef[] = [
       else throw new PdfToolError('Give query, or page + rects');
       if (!groups.length) return { text: `No matches for "${a.query}" — nothing highlighted.` };
       return change(ctx, a.doc, `${(a.kind ?? 'highlight').toLowerCase()} ${a.query ? `"${a.query}"` : `${a.rects!.length} area(s)`}`, async (b) => {
-        for (const g of groups) b = await annots.addTextMarkup(b, { ...g, kind: a.kind, color: a.color, opacity: a.opacity, note: a.note, author: a.author });
+        for (const g of groups) b = await annots.addTextMarkup(b, { ...g, kind: a.kind, color: a.color, opacity: a.opacity, note: a.note, author: a.author ?? ctx.author });
         return b;
       }, `${groups.length} mark(s)`);
     },
@@ -932,13 +934,13 @@ export const tools: ToolDef[] = [
     name: 'add_note', title: 'Sticky note', category: 'annotate',
     description: `Add a sticky-note comment at a point. ${COORDS}`,
     input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), text: z.string(), author: z.string().optional(), color, icon: z.enum(['Comment', 'Note', 'Help', 'Insert', 'Key', 'NewParagraph', 'Paragraph']).optional(), open: z.boolean().optional() }),
-    run: (a, ctx) => change(ctx, a.doc, `note on p${a.page}`, (b) => annots.addNote(b, a)),
+    run: (a, ctx) => change(ctx, a.doc, `note on p${a.page}`, (b) => annots.addNote(b, { ...a, author: a.author ?? ctx.author })),
   }),
   tool({
     name: 'add_text_box_annotation', title: 'Text box (editable)', category: 'annotate',
     description: `Add an editable FreeText annotation (typewriter box readers can edit later). For permanent text use add_text. ${COORDS}`,
     input: z.object({ doc, page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), text: z.string(), size: z.number().optional(), color, border: z.string().optional(), background: z.string().optional() }),
-    run: (a, ctx) => change(ctx, a.doc, `text box on p${a.page}`, (b) => annots.addFreeTextAnnotation(b, a)),
+    run: (a, ctx) => change(ctx, a.doc, `text box on p${a.page}`, (b) => annots.addFreeTextAnnotation(b, { ...a, author: (a as { author?: string }).author ?? ctx.author })),
   }),
   tool({
     name: 'add_link', title: 'Add link', category: 'annotate',

@@ -1,5 +1,5 @@
 // Copy runtime assets (pdf.js fonts/cmaps/wasm, Noto Sans) into public/ so they ship with the app.
-import { cpSync, mkdirSync, existsSync } from 'node:fs';
+import { cpSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
@@ -8,6 +8,12 @@ const pdfjs = path.dirname(require.resolve('pdfjs-dist/package.json'));
 for (const d of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
   const src = path.join(pdfjs, d);
   if (existsSync(src)) cpSync(src, path.join(pub, 'pdfjs', d), { recursive: true });
+}
+// the icons of note comments (pdf.js draws them as pictures): without them a note shows as a broken image
+const icons = path.join(pdfjs, 'web', 'images');
+if (existsSync(icons)) {
+  mkdirSync(path.join(pub, 'pdfjs', 'images'), { recursive: true });
+  for (const f of readdirSync(icons)) if (/^annotation-.*\.svg$/.test(f)) cpSync(path.join(icons, f), path.join(pub, 'pdfjs', 'images', f));
 }
 const coreReq = createRequire(require.resolve('@ustapdf/core'));
 const noto = path.dirname(coreReq.resolve('@expo-google-fonts/noto-sans/package.json'));

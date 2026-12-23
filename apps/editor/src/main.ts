@@ -1,4 +1,5 @@
 import { isAndroid } from './android'; // first: sets window.ustapdfDesktop before ./app reads it
+import './raf'; // before anything draws: frames keep coming while the window is covered
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
 import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, restrictionsOf } from '@ustapdf/core';
@@ -6,7 +7,7 @@ import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, logoSvg, modal, pickFiles, run, toast, unlock } from './ui';
-import { applyFit, clearMarks, fitWidth, flash, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
+import { applyFit, clearMarks, fitWidth, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
 import { percent, pageBox, setPercent } from './controls';
 import { mountLeft, refreshLeft, syncLeft } from './leftbar';
 import { mountRulers, redraw as redrawRulers } from './rulers';
@@ -25,6 +26,12 @@ import { initUpdates } from './update';
 import { initTasks, offerScan } from './tasks';
 import { canPrint, printDocument } from './print';
 import { initDefaultApp } from './default-app';
+import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
+import { initRecovery } from './recovery';
+import { findNext, mountFind, openFind } from './find';
+import { applyPrefs, showPrefs } from './prefs';
+import { mountContextMenus } from './context';
+import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -91,6 +98,7 @@ const tr = lang === 'tr';
 const topbar = h('div', { class: 'topbar' },
   h('div', { class: 'brand', html: `${logoSvg()}UstaPDF` }),
   h('button', { class: 'top-action open-action', title: `${t.open} (Ctrl+O)`, 'aria-label': t.open, onclick: () => openDialog() }, icon('folder'), h('span', {}, t.open)),
+  ...(canRecent ? [h('button', { class: 'tbicon recent-action', title: t.recentTitle, 'aria-label': t.recentTitle, 'aria-haspopup': 'menu', onclick: (e: Event) => recentMenu(e.currentTarget as HTMLElement) }, '▾')] : []),
   h('button', { class: 'top-action new-action', title: t.newDoc, 'aria-label': t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, icon('plus'), h('span', {}, t.newDoc)),
   h('button', { class: 'top-action save-action', title: `${t.save} (Ctrl+S)`, 'aria-label': t.save, onclick: () => app.save() }, icon('save'), h('span', {}, t.save)),
   h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
@@ -104,6 +112,7 @@ const topbar = h('div', { class: 'topbar' },
   h('span', { class: 'spacer' }),
   searchInput,
   bridgePill,
+  h('button', { class: 'prefs-action', title: `${t.prefTitle} (Ctrl+,)`, 'aria-label': t.prefTitle, onclick: () => showPrefs() }, '⚙'),
   h('button', { title: lang === 'tr' ? 'Yardım ve Hakkında (F1)' : 'Help and About (F1)', 'aria-label': lang === 'tr' ? 'Yardım' : 'Help', onclick: () => showHelp() }, '?'),
   h('select', { class: 'langsel', title: tr ? 'Dil' : 'Language', 'aria-label': tr ? 'Dil' : 'Language', onchange: (e: Event) => setLanguage((e.target as HTMLSelectElement).value) },
     ...Object.entries(languages).sort((a, b) => a[1].meta.name.localeCompare(b[1].meta.name)).map(([code, l]) => h('option', { value: code, selected: code === lang }, l.meta.name))),
@@ -195,7 +204,6 @@ function scheduleRefresh() {
 
 ws.on((e) => {
   if (e.type === 'closed') dropPdf(e.id);
-  if (e.type !== 'saved') lastQuery = ''; // positions may have changed: search again on Enter
   if ((e.type === 'opened' && e.doc.id === ws.activeId) || e.type === 'activated') { app.page = 1; app.selPages.clear(); app.selection = undefined; clearMarks(); }
   scheduleRefresh();
 });
@@ -209,7 +217,7 @@ function closeDoc(id: string) {
 /* ------------------------------------------------------------------ open / save */
 
 /** Opens a PDF as the active document; resolves to open_pdf's data. offers=false: the caller decides what to suggest. */
-async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean } = {}): Promise<Record<string, any> | undefined> {
+async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean; unsaved?: boolean } = {}): Promise<Record<string, any> | undefined> {
   if (!isPdf(bytes)) {
     files.add(name, bytes);
     toast(`📎 ${name}`);
@@ -227,7 +235,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
-  if (d) { if (path) d.path = path; d.dirty = false; renderTabs(); }
+  if (d) { if (path) d.path = path; d.dirty = !!o.unsaved; renderTabs(); }
+  noteRecent(name, path);
   const lim = (r.data as { restricted?: Record<string, boolean> } | undefined)?.restricted;
   if (lim) {
     // what the author allows works without the owner password, and the document stays protected
@@ -259,6 +268,14 @@ async function openDialog() {
   for (const f of await pickFiles('application/pdf,.pdf', true)) await openBytes(await fileBytes(f), f.name);
 }
 document.addEventListener('ustapdf:open', () => void openDialog());
+/** Open a file by its place on disk (recent files, the last session); a file already open is shown instead. */
+async function openPath(path: string, name = path.replace(/^.*[\\/]/, '')) {
+  const have = ws.list().find((d) => d.path === path);
+  if (have) return void ws.activate(have.id, 'ui');
+  const bytes = await readRecent({ name, path, at: 0 });
+  if (bytes) await openBytes(bytes, name, path);
+}
+document.addEventListener('ustapdf:open-recent', (e) => { const r = (e as CustomEvent<Recent>).detail; void openPath(r.path, r.name); });
 
 app.save = async (saveAs = false) => {
   const d = activeDoc();
@@ -267,7 +284,7 @@ app.save = async (saveAs = false) => {
     const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
-    if (p) { ws.markSaved(d, p, 'ui'); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
+    if (p) { ws.markSaved(d, p, 'ui'); noteRecent(d.name, p); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -294,35 +311,12 @@ function redo() {
   if (d?.future.length) { ws.redo(d.id, 1, 'ui'); toast(`${t.redo}`); }
 }
 
-let hits: { page: number; rects: any[] }[] = [];
-let hitIdx = -1;
-let lastQuery = '';
-searchInput.addEventListener('keydown', async (e) => {
-  e.stopPropagation();
-  if (e.key === 'Escape') { searchInput.value = ''; clearMarks(); hits = []; lastQuery = ''; return; }
-  if (e.key !== 'Enter') return;
-  const q = searchInput.value.trim();
-  if (!q || !activeDoc()) return;
-  if (q !== lastQuery) {
-    lastQuery = q;
-    clearMarks();
-    const r = await callTool('search_text', { query: q, limit: 2000 }, ctx);
-    hits = ((r.data as any)?.hits ?? []) as any[];
-    hitIdx = -1;
-    if (!hits.length) return toast(lang === 'tr' ? 'Bulunamadı' : 'No matches');
-    toast(`${hits.length} ${lang === 'tr' ? 'sonuç' : 'matches'}`);
-  }
-  if (!hits.length) return;
-  hitIdx = (hitIdx + (e.shiftKey ? -1 : 1) + hits.length) % hits.length;
-  const hit = hits[hitIdx];
-  app.goto(hit.page, hit.rects);
-  setTimeout(() => {
-    clearMarks();
-    for (const x of hits) flash(x.page, x.rects, true);
-  }, 400);
-});
+mountFind(searchInput, viewwrap);
+mountContextMenus(viewer, thumbs, { print: () => { void printDocument(); }, find: () => openFind() });
 
 /* ------------------------------------------------------------------ keyboard */
+
+const TOOL_KEYS: Record<string, ToolName> = { v: 'select', t: 'text', e: 'edittext', u: 'highlight', n: 'note', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', i: 'image', s: 'signature', k: 'link', x: 'eraser' };
 
 document.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement).tagName;
@@ -332,10 +326,15 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void app.save(e.shiftKey); return; }
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); void openDialog(); return; }
   if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); void printDocument(); return; }
+  if (mod && e.key === ',') { e.preventDefault(); showPrefs(); return; }
+  if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); if (ws.activeId) closeDoc(ws.activeId); return; }
+  if (mod && e.key === 'Tab' && ws.list().length > 1) { e.preventDefault(); const l = ws.list(), i = l.findIndex((d) => d.id === ws.activeId); ws.activate(l[(i + (e.shiftKey ? -1 : 1) + l.length) % l.length].id, 'ui'); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
-  if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); searchInput.focus(); return; }
+  if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); return; }
+  if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); openFind(true); return; }
+  if (e.key === 'F3') { e.preventDefault(); findNext(e.shiftKey); return; }
   if (mod && (e.key === '+' || e.key === '=')) { e.preventDefault(); setZoom(app.zoom * 1.2); return; }
   if (mod && e.key === '-') { e.preventDefault(); setZoom(app.zoom / 1.2); return; }
   if (mod && e.key === '0') { e.preventDefault(); applyFit('page'); return; }
@@ -346,6 +345,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Delete' && app.selPages.size) { void deleteSelected(); return; }
   if (e.key === 'Escape') { app.setTool('select'); return; }
   if (!mod && !e.altKey && e.key.toLowerCase() === 'h') { app.setTool(app.tool === 'hand' ? 'select' : 'hand'); return; }
+  // one key for the tools used most; restricted documents refuse what their author does not allow, as with the buttons
+  const quick = !mod && !e.altKey && !e.shiftKey && activeDoc() ? TOOL_KEYS[e.key.toLowerCase()] : undefined;
+  if (quick) { e.preventDefault(); app.setTool(app.tool === quick ? 'select' : quick); return; }
   if (e.key === ' ' && !e.repeat) { e.preventDefault(); document.body.classList.add('space-pan'); return; }
   if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { e.preventDefault(); stepPage(1); return; }
   if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { e.preventDefault(); stepPage(-1); return; }
@@ -386,10 +388,12 @@ window.addEventListener('beforeunload', (e) => {
 
 /* ------------------------------------------------------------------ start */
 
+applyPrefs();
 initWatchedFolders();
 watchBridge();
 initUpdates();
 initDefaultApp();
+initRecovery({ open: openBytes, openPath });
 // the MCP bridge talks to a local UstaPDF MCP server; a phone has none
 if (isAndroid) bridgePill.remove();
 else startBridge((on, v) => {

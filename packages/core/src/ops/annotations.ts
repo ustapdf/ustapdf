@@ -14,6 +14,15 @@ const pdfDate = (d = new Date()) => {
   return `D:${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
 };
 
+/** A PDF date (D:YYYYMMDDHHmmSS+HH'mm') as ISO 8601; undefined when it is not one. */
+export function isoDate(s: string | undefined): string | undefined {
+  const m = /^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?\s*(Z|[+-]\d{2}(?:'?\d{2})?)?/.exec(s?.trim() ?? '');
+  if (!m) return undefined;
+  const z = !m[7] || m[7] === 'Z' ? 'Z' : `${m[7].slice(0, 3)}:${m[7].replace(/'/g, '').slice(3, 5) || '00'}`;
+  const d = new Date(`${m[1]}-${m[2] ?? '01'}-${m[3] ?? '01'}T${m[4] ?? '00'}:${m[5] ?? '00'}:${m[6] ?? '00'}${z}`);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
 function text(s: string) {
   return PDFHexString.fromText(s);
 }
@@ -101,14 +110,14 @@ export async function addNote(bytes: Uint8Array, o: { page: number; x: number; y
 }
 
 /** Free-text (typewriter) annotation, editable in any PDF reader. */
-export async function addFreeTextAnnotation(bytes: Uint8Array, o: Rect & { page: number; text: string; size?: number; color?: string; border?: string; background?: string }): Promise<Uint8Array> {
+export async function addFreeTextAnnotation(bytes: Uint8Array, o: Rect & { page: number; text: string; size?: number; color?: string; border?: string; background?: string; author?: string }): Promise<Uint8Array> {
   const doc = await load(bytes);
   const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
   const f = pageFrame(page);
   const rect = f.rectToUser(o.x, o.y, o.width, o.height);
   const [r, g, b] = colorToArray(parseColor(o.color ?? '#000000'));
   const dict: Record<string, any> = {
-    Type: 'Annot', Subtype: 'FreeText', Rect: rect, Contents: text(o.text), F: 4, M: PDFString.of(pdfDate()),
+    Type: 'Annot', Subtype: 'FreeText', Rect: rect, Contents: text(o.text), T: text(o.author ?? 'UstaPDF'), F: 4, M: PDFString.of(pdfDate()),
     DA: PDFString.of(`/Helv ${o.size ?? 12} Tf ${r} ${g} ${b} rg`), Rotate: f.rotation,
   };
   if (o.border) dict.C = colorToArray(parseColor(o.border));
@@ -141,6 +150,8 @@ export interface AnnotationInfo {
   rect: Rect;
   contents?: string;
   author?: string;
+  /** when it was last changed (ISO 8601), when the file says so */
+  modified?: string;
   url?: string;
   fieldName?: string;
 }
@@ -175,6 +186,7 @@ export async function listAnnotations(bytes: Uint8Array, pages?: string): Promis
         rect,
         contents: decode(d.lookup(PDFName.of('Contents'))) || undefined,
         author: decode(d.lookup(PDFName.of('T'))) || undefined,
+        modified: isoDate(decode(d.lookup(PDFName.of('M'))) ?? decode(d.lookup(PDFName.of('CreationDate')))),
         url: action ? decode(action.lookup(PDFName.of('URI'))) : undefined,
       });
     }

@@ -130,7 +130,8 @@ function pagesBox(q: ConversionQuality): HTMLElement | null {
   if (!q.pages || q.pages.length < 2) return null;
   const check = pagesToCheck(q);
   if (!check.length) return h('div', { class: 'qrow q-kept' }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK.kept), h('span', {}, t.convPages), h('strong', {}, fill(t.convPagesAll, { n: q.pages.length })));
-  const go = (page: number, e: MouseEvent) => { ((e.currentTarget as HTMLElement).closest('.modal')?.querySelector('button.primary') as HTMLElement | null)?.click(); app.goto(page); };
+  // the window the report stands in is closed by its own Close button (the report window, or the form of the tool), then the page is shown
+  const go = (page: number, e: MouseEvent) => { [...((e.currentTarget as HTMLElement).closest('.modal')?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === t.close)?.click(); app.goto(page); };
   return h('div', { class: 'qpages' },
     h('div', { class: 'qrow q-partly' }, h('span', { class: 'qmark', 'aria-hidden': 'true' }, MARK.partly), h('span', {}, t.convPages), h('strong', {}, fill(t.convPagesCheck, { n: check.length, total: q.pages.length }))),
     h('div', { class: 'qpagelist' }, ...check.slice(0, 40).map((p) => h('button', { type: 'button', title: t.convPageGo, onclick: (e: MouseEvent) => go(p.page, e) },

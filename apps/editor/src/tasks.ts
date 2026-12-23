@@ -9,6 +9,8 @@ import { ctx, engine, files, ws } from './host';
 import { t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { showPanel, showResult } from './panels';
+import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
+export type { Scanned } from './scan-offer';
 
 export type TaskName = 'edit' | 'merge' | 'ocr' | 'form' | 'word' | 'compare';
 interface Picked { name: string; data: Uint8Array; path?: string }
@@ -41,16 +43,16 @@ async function openOne(): Promise<Record<string, any> | undefined> {
 
 /* ------------------------------------------------------------------ scanned documents */
 
-/** A scanned document was opened: offer to read its text. */
-export function offerOcr(s?: Scanned) {
-  if (s && !s.pages.length) return;
-  const some = !!s && s.pages.length < s.total;
-  const list = s ? ranges(s.pages) : '';
-  // one picture page in a long document is more often a cover or a figure than a scan: say it, do not interrupt
-  if (s && some && s.pages.length === 1 && s.total > 3) return toast(fill(t.scannedOne, { pages: list }), false, 9000);
+/** Scanned pages were found: offer to read their text. */
+export function offerOcr(s: Scanned | undefined) {
+  const offer = scanOffer(s);
+  if (!s || offer.kind === 'none') return;
+  const some = offer.some;
+  const list = ranges(s.pages);
+  if (offer.kind === 'note') return toast(fill(t.scannedOne, { pages: list }), false, 9000);
   // only the scanned pages are read
-  const pages = s && some ? list : undefined;
-  const lead = s && some ? fill(t.scannedSome, { n: s.pages.length, total: s.total, pages: list.length > 60 ? `${list.slice(0, 60)}…` : list }) : '';
+  const pages = some ? list : undefined;
+  const lead = some ? fill(t.scannedSome, { n: s.pages.length, total: s.total, pages: list.length > 60 ? `${list.slice(0, 60)}…` : list }) : '';
   void modal(some ? t.scannedSomeTitle : t.scannedTitle, h('div', { style: { maxWidth: '460px' } }, lead ? h('p', {}, h('strong', {}, lead)) : null, h('p', {}, t.scannedText)), [
     { label: t.notNow },
     { label: t.makeEditable, onClick: () => { void readScan('editable', pages); } },
@@ -79,8 +81,6 @@ export async function offerScan(data: Record<string, any>): Promise<boolean> {
   return pages.length > 0;
 }
 const SCAN_PART = 100;
-/** What open_pdf says about pages that are only a picture. */
-export interface Scanned { pages: number[]; checked: number; total: number }
 function ranges(p: number[]): string {
   const out: string[] = [];
   for (let i = 0; i < p.length; i++) { let j = i; while (p[j + 1] === p[j] + 1) j++; out.push(j > i ? `${p[i]}-${p[j]}` : String(p[i])); i = j; }
@@ -91,10 +91,13 @@ async function readScan(mode: 'searchable' | 'editable', pages?: string) {
   toast(t.ocrWorking, false, 900000);
   const r = await run('ocr', { ...(mode === 'editable' ? { mode } : {}), ...(pages ? { pages } : {}) }, { quiet: true });
   if (r.isError) return;
-  const read = [...r.text.matchAll(/^p\d+: (\d+) words/gm)];
-  const words = read.reduce((n, m) => n + Number(m[1]), 0);
-  if (!words) return toast(t.ocrNothing, true, 6000);
-  toast(fill(mode === 'editable' ? t.ocrDoneEditable : t.ocrDoneSearchable, { pages: read.length, words }), false, 10000);
+  const o = ocrOutcome((r.data as { pages?: { words: number; skipped?: string }[] } | undefined)?.pages);
+  if (!o.words) {
+    // pages that have their text already are not read again: that is not "nothing found"
+    if (o.hadText && !o.read) { toast(t.ocrHasText, false, 9000); if (mode === 'editable') app.setTool('edittext'); return; }
+    return toast(t.ocrNothing, true, 6000);
+  }
+  toast(fill(mode === 'editable' ? t.ocrDoneEditable : t.ocrDoneSearchable, { pages: o.read, words: o.words }) + (o.hadText ? ` ${fill(t.ocrSomeHadText, { n: o.hadText })}` : ''), false, 10000);
   if (mode === 'editable') app.setTool('edittext');
 }
 

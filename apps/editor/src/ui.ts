@@ -117,6 +117,7 @@ export const ICONS: Record<string, string> = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   save: '<path d="M5 3h12l4 4v14H3V3z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/>',
   select: '<path d="M5 3l14 8-6 2-3 6z"/>',
+  print: '<path d="M7 9V3h10v6"/><path d="M7 17H4V9h16v8h-3"/><path d="M7 14h10v7H7z"/>',
   saveAs: '<path d="M12 21H5V3h11l4 4v5"/><path d="M8 3v5h7V3"/><path d="M14 21l.7-2.8 5.6-5.6 2.1 2.1-5.6 5.6z"/>',
   hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11V4a1.5 1.5 0 0 1 3 0v7"/><path d="M14 11V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.6-2.2L4.6 15.6a1.6 1.6 0 0 1 2.4-2.1L8 14.5"/>',
   first: '<path d="M18 5l-8 7 8 7M6 5v14"/>',

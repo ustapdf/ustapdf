@@ -193,6 +193,31 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(looksTurkish('Bu belge şirketin yıllık raporudur ve çok önemlidir.') && !looksTurkish('This is the annual report of the company and it is very important.'), 'speak: Turkish is told from English');
 }
 
+/* ---- the offer to read a scanned document */
+{
+  const { scanOffer, ocrOutcome } = await import('../src/scan-offer');
+  check(scanOffer(undefined).kind === 'none' && scanOffer({ pages: [], checked: 2, total: 2 }).kind === 'none', 'scan: a document without scanned pages gets no offer to read it');
+  check(scanOffer({ pages: [1, 2], checked: 2, total: 2 }).kind === 'ask' && scanOffer({ pages: [3], checked: 9, total: 9 }).kind === 'note' && scanOffer({ pages: [1], checked: 2, total: 2 }).kind === 'ask', 'scan: scanned pages are offered; one picture page in a long document is a note');
+  const had = ocrOutcome([{ words: 0, skipped: 'page already has text (use force)' }, { words: 0, skipped: 'page already has text (use force)' }]);
+  check(had.words === 0 && had.read === 0 && had.hadText === 2, 'scan: pages left because they have text are not "nothing found"');
+  const mix = ocrOutcome([{ words: 120 }, { words: 0, skipped: 'page already has text (use force)' }, { words: 0 }]);
+  check(mix.words === 120 && mix.read === 2 && mix.hadText === 1 && ocrOutcome(undefined).words === 0, 'scan: pages read and pages left are counted apart');
+}
+
+/* ---- printing: one printed page per PDF page, in the page's own size */
+{
+  const { printPlan } = await import('../src/print-plan');
+  const a4 = { width: 595.28, height: 841.89 }, wide = { width: 841.89, height: 595.28 };
+  const p = printPlan([a4, wide, a4]);
+  check(p.pages.length === 3 && p.pages[0].cls === p.pages[2].cls && p.pages[0].cls !== p.pages[1].cls, 'print: pages of one size share a printed page size, another size gets its own');
+  check(p.css.includes('size: 595.28pt 841.89pt') && p.css.includes('size: 841.89pt 595.28pt') && p.css.includes('margin: 0') && p.css.includes('body > :not(#printroot) { display: none'), 'print: each size is a page size without margins, and only the pages are printed');
+  check(p.dpi === 200 && !p.jpeg && Math.abs(p.pages[0].scale - 200 / 72) < 1e-9, 'print: a short document is drawn at 200 dpi');
+  const long = printPlan(Array.from({ length: 61 }, () => a4));
+  check(long.dpi === 150 && long.jpeg, 'print: a long document is drawn coarser, to fit in memory');
+  const poster = printPlan([{ width: 2384, height: 3370 }]).pages[0].scale;
+  check(poster < 200 / 72 && 2384 * 3370 * poster * poster <= 16e6 + 1, 'print: a poster-sized page stays within the picture limit');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

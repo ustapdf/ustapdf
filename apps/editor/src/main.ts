@@ -23,6 +23,7 @@ import { watchBridge } from './activity';
 import { connectDialog } from './connect';
 import { initUpdates } from './update';
 import { initTasks, offerScan } from './tasks';
+import { canPrint, printDocument } from './print';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -92,6 +93,7 @@ const topbar = h('div', { class: 'topbar' },
   h('button', { class: 'top-action new-action', title: t.newDoc, 'aria-label': t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, icon('plus'), h('span', {}, t.newDoc)),
   h('button', { class: 'top-action save-action', title: `${t.save} (Ctrl+S)`, 'aria-label': t.save, onclick: () => app.save() }, icon('save'), h('span', {}, t.save)),
   h('button', { class: 'tbicon', title: t.saveAs, 'aria-label': t.saveAs, onclick: () => app.save(true) }, icon('saveAs'), h('span', { class: 'tblabel' }, t.saveAs)),
+  ...(canPrint ? [h('button', { class: 'tbicon print-action', title: `${t.print} (Ctrl+P)`, 'aria-label': t.print, onclick: () => { void printDocument(); } }, icon('print'), h('span', { class: 'tblabel' }, t.print))] : []),
   ...(isAndroid ? [h('button', {
     title: lang === 'tr' ? 'Paylaş' : 'Share',
     onclick: () => { const d = activeDoc(); if (d) void (window as any).ustapdfDesktop.share(d.name, d.bytes).catch((e: Error) => toast(e.message, true)); },
@@ -328,6 +330,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F1') { e.preventDefault(); if (!document.querySelector('.modal-bg')) showHelp(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void app.save(e.shiftKey); return; }
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); void openDialog(); return; }
+  if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); void printDocument(); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }

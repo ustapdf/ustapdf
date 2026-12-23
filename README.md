@@ -314,6 +314,7 @@ Sonuç:
 
 Bunlar bilinçli olarak yapılmadı ya da henüz yapılmadı:
 
+- **Kurum sistemlerinde kabul:** PDF/A çıktısı veraPDF ile denetlenir; UYAP, e-Devlet, KEP ve e-Arşiv sistemlerinin bu dosyaları kabul edip etmediği henüz denenmedi. Deneme belgeleri ve nasıl bildirileceği: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - **İmza güveni:** sertifika zinciri, güvenilir kök listelerine (AATL, AB güvenilir listeleri) karşı denetlenmez. Doğrulama yalnızca imzanın bütünlüğünü, zaman damgasını ve LTV verisinin varlığını raporlar. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
 - **PDF/A dönüştürme:** gömülemeyen CID fontları kullanan sayfalar resme çevrilir.
 - **Otomatik etiketleme** sezgisel çalışır. Okuma sırası ve tablo yapısı sayfa düzeninden çıkarılır. Karmaşık sayfa düzenlerinde sonucu bir insanın gözden geçirmesi önerilir. Resimlere yer tutucu alternatif metin konur ve gerçek açıklamanın `set_alt_text` ile yazılması gerekir. Belgenin kendi fontlarından kaynaklanan PDF/UA hataları düzeltilmez; örneğin sembolik TrueType fontta `/Encoding` bulunması.

@@ -3,6 +3,7 @@ import type { DocEntry, Rect } from '@ustapdf/core';
 import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { ASSET_BASE, engine, pdfjs, ws } from './host';
+import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-tools';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -431,7 +432,8 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   // links, comment pop-ups and form fields (filled right on the page)
   if (v.key !== key) return;
   try {
-    const annotations = await v.proxy.getAnnotations({ intent: 'display' });
+    // replies and status notes belong to the comments list, not to the page
+    const annotations = (await v.proxy.getAnnotations({ intent: 'display' })).filter((a: any) => !a.inReplyTo);
     if (v.key !== key || !annotations.length) return;
     v.el.querySelector('.annotationLayer')?.remove();
     const div = h('div', { class: 'annotationLayer' });
@@ -640,7 +642,7 @@ function readSelection() {
   const rects = selectionRects(range, pageEl);
   app.selection = { page, text: sel.toString().slice(0, 4000), rects };
   app.viewChanged();
-  if (['highlight', 'underline', 'strike'].includes(app.tool) && rects.length) void markSelection();
+  if (['highlight', 'underline', 'strike', 'squiggly'].includes(app.tool) && rects.length) void markSelection();
   if (app.tool === 'edittext' && rects.length && !pageEl.querySelector('.edit-text')) {
     const v = views[page - 1];
     const lines = textLines(range, pageEl);
@@ -674,7 +676,7 @@ let marking = false;
 async function markSelection() {
   if (marking || !app.selection) return;
   marking = true;
-  const kind = app.tool === 'underline' ? 'Underline' : app.tool === 'strike' ? 'StrikeOut' : 'Highlight';
+  const kind = app.tool === 'underline' ? 'Underline' : app.tool === 'strike' ? 'StrikeOut' : app.tool === 'squiggly' ? 'Squiggly' : 'Highlight';
   const color = kind === 'Highlight' ? (app.color === '#e53935' ? '#ffd400' : app.color) : app.color;
   const { page, rects } = app.selection;
   document.getSelection()?.removeAllRanges();
@@ -687,12 +689,13 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field']);
-const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field', 'cloud', 'textbox']);
+const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot', 'caret', 'polygon']);
 
 export function updateOverlays() {
   // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
   if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
+  if (app.tool !== 'polygon') cancelPolygon();
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
   document.body.classList.toggle('drawing', !passive);
   viewerEl?.querySelectorAll('.overlay').forEach((o) => {
@@ -786,16 +789,25 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
   switch (tool) {
     case 'pen':
       if (pts.length < 2) return;
-      return void run('add_shapes', { pages, shapes: [{ type: 'ink', strokes: [simplify(pts)], stroke, strokeWidth: app.strokeWidth }] }, { quiet: true });
+      return void drawShapes(page, [{ type: 'ink', strokes: [simplify(pts)], stroke, strokeWidth: app.strokeWidth }]);
     case 'rect':
     case 'ellipse':
       if (tiny(r)) return;
-      return void run('add_shapes', { pages, shapes: [{ type: tool === 'rect' ? 'rectangle' : 'ellipse', ...r, stroke, strokeWidth: app.strokeWidth }] }, { quiet: true });
+      return void drawShapes(page, [{ type: tool === 'rect' ? 'rectangle' : 'ellipse', ...r, stroke, strokeWidth: app.strokeWidth }]);
+    case 'cloud':
+      if (tiny(r)) return;
+      return void run('add_shape_annotation', { page, shapes: [{ type: 'cloud', ...r, stroke, strokeWidth: app.strokeWidth }] }, { quiet: true });
+    case 'textbox': {
+      const text = await ask(t.textBoxText, '', '', true);
+      if (!text?.trim()) return;
+      const box = tiny(r) ? { x: r.x, y: r.y, width: 180, height: 48 } : r;
+      return void run('add_text_box_annotation', { page, ...box, text: text.trim(), size: app.fontSize, color: app.color === '#e53935' ? '#000000' : app.color, border: app.color }, { quiet: true });
+    }
     case 'line':
     case 'arrow': {
       const [x1, y1, x2, y2] = line;
       if (Math.hypot(x2 - x1, y2 - y1) < 4) return;
-      return void run('add_shapes', { pages, shapes: [{ type: tool, x1, y1, x2, y2, stroke, strokeWidth: app.strokeWidth }] }, { quiet: true });
+      return void drawShapes(page, [{ type: tool, x1, y1, x2, y2, stroke, strokeWidth: app.strokeWidth }]);
     }
     case 'whiteout':
       if (tiny(r)) return;
@@ -953,13 +965,17 @@ async function clickTool(tool: string, v: PageView, x: number, y: number) {
       if (text) await run('add_note', { page, x, y, text, color: app.color === '#e53935' ? '#ffd400' : app.color }, { quiet: true });
       return;
     }
-    case 'stamp': {
-      const s = await ask(t.stampText, 'onaylandi');
-      if (!s) return;
-      const key = s.trim().toLocaleLowerCase('tr').replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ç/g, 'c');
-      await run('add_stamp', { pages: String(page), x, y, ...(content.stampPresets.includes(key) ? { preset: key } : { text: s.trim(), color: app.color }) }, { quiet: true });
+    case 'stamp':
+      return stampDialog(page, x, y);
+    case 'caret': {
+      // an insertion mark under the line, its tip at the place clicked; what is to be inserted is its comment
+      const text = await ask(t.caretText, '', '', true);
+      if (text === null) return;
+      await run('add_shape_annotation', { page, shapes: [{ type: 'caret', x: x - 5, y, width: 10, height: 11, stroke: app.color, text: text.trim() }] }, { quiet: true });
       return;
     }
+    case 'polygon':
+      return polygonClick(page, v.el, v.w, v.h, x, y);
     case 'eraser': {
       const d = activeDoc();
       if (!d) return;

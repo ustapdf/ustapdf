@@ -29,6 +29,7 @@ export function showPrefs() {
   const themeSel = select(theme(), [['system', t.prefThemeSystem], ['light', t.prefThemeLight], ['dark', t.prefThemeDark]]);
   const unitSel = select(unit(), [['mm', t.prefUnitMm], ['in', t.prefUnitIn], ['pt', t.prefUnitPt]]);
   const name = h('input', { type: 'text', value: author(), placeholder: 'UstaPDF', maxLength: 80 }) as HTMLInputElement;
+  const drawAs = select(localStorage.getItem('ustapdf.drawAs') === 'page' ? 'page' : 'annot', [['annot', t.prefDrawAnnot], ['page', t.prefDrawPage]]);
   const embed = check(localStorage.getItem('ustapdf.embedFonts') === '1');
   const backup = check(localStorage.getItem('ustapdf.backup') !== '0');
   const restore = check(localStorage.getItem('ustapdf.restore') === '1');
@@ -42,6 +43,7 @@ export function showPrefs() {
     row(t.prefUnit, unitSel, t.prefUnitHint),
     h('h4', {}, t.prefEditing),
     row(t.prefAuthor, name, t.prefAuthorHint),
+    row(t.prefDrawAs, drawAs, t.prefDrawHint),
     row(t.prefEmbed, embed, t.prefEmbedHint),
     ...(desktop ? [
       h('h4', {}, t.prefFiles),
@@ -56,6 +58,7 @@ export function showPrefs() {
       set('ustapdf.theme', themeSel.value === 'system' ? null : themeSel.value);
       set('ustapdf.unit', unitSel.value === 'mm' ? null : unitSel.value);
       set('ustapdf.author', name.value.trim() || null);
+      set('ustapdf.drawAs', drawAs.value === 'page' ? 'page' : null);
       const embedWas = localStorage.getItem('ustapdf.embedFonts') === '1';
       set('ustapdf.embedFonts', embed.checked ? '1' : null);
       if (desktop) {

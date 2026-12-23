@@ -79,9 +79,9 @@ const CATS: Record<Cat, Group[]> = {
   ],
   comment: [
     pointers,
-    { title: t.g_markup, items: [{ mode: 'highlight', big: true }, { mode: 'underline' }, { mode: 'strike' }] },
-    { title: t.g_notes, items: [{ mode: 'note', big: true }, { mode: 'stamp', big: true }] },
-    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }] },
+    { title: t.g_markup, items: [{ mode: 'highlight', big: true }, { mode: 'underline' }, { mode: 'strike' }, { mode: 'squiggly' }] },
+    { title: t.g_notes, items: [{ mode: 'note', big: true }, { mode: 'stamp', big: true }, { mode: 'textbox' }, { mode: 'caret' }] },
+    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'cloud' }, { mode: 'polygon' }] },
     { title: t.g_manage, items: [{ tool: 'remove_annotations' }, { tool: 'flatten' }] },
   ],
   pages: [
@@ -155,8 +155,8 @@ const SHORT: Record<string, [string, string]> = {
   list_3d_models: ['3B modeller', '3D models'], extract_3d_model: ['3B modeli çıkar', 'Extract 3D model'],
 };
 
-const COLOR_TOOLS = new Set<ToolName>(['text', 'highlight', 'underline', 'strike', 'note', 'pen', 'rect', 'ellipse', 'arrow', 'line', 'stamp']);
-const WIDTH_TOOLS = new Set<ToolName>(['pen', 'rect', 'ellipse', 'arrow', 'line']);
+const COLOR_TOOLS = new Set<ToolName>(['text', 'highlight', 'underline', 'strike', 'note', 'pen', 'rect', 'ellipse', 'arrow', 'line', 'stamp', 'squiggly', 'cloud', 'polygon', 'caret', 'textbox']);
+const WIDTH_TOOLS = new Set<ToolName>(['pen', 'rect', 'ellipse', 'arrow', 'line', 'cloud', 'polygon']);
 const SIZE_TOOLS = new Set<ToolName>(['text']);
 
 let current: Cat = (localStorage.getItem('ustapdf.ribbon') as Cat) in CATS ? localStorage.getItem('ustapdf.ribbon') as Cat : 'edit';

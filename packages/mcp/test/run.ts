@@ -562,6 +562,65 @@ async function main() {
     check(/No system certificate store/.test(ls.text), 'no store outside Windows: the tool says how to sign instead');
   }
 
+  // ---------------------------------------------------------------- a card through its PKCS#11 library (#9)
+  // A software token (SoftHSM) stands in for the card; OpenSC's pkcs11-tool does the work, as with a real one.
+  {
+    const { execFileSync } = await import('node:child_process');
+    const { existsSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const sh = (c: string, a: string[]) => execFileSync(c, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const has = (c: string, a: string[]) => { try { sh(c, a); return true; } catch (e: any) { return e?.code !== 'ENOENT'; } };
+    const mod = ['/usr/lib/softhsm/libsofthsm2.so', '/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so', '/usr/local/lib/softhsm/libsofthsm2.so', '/opt/homebrew/lib/softhsm/libsofthsm2.so'].find((f) => existsSync(f));
+    const ready = process.platform !== 'win32' && !!mod && has('softhsm2-util', ['--version']) && has('pkcs11-tool', ['--help']) && has('openssl', ['version']);
+    if (!ready) {
+      // where the tools are asked for (CI on Linux), their absence is a failure, not a silent skip
+      check(!process.env.USTAPDF_REQUIRE_PKCS11_TEST, 'SoftHSM, OpenSC and OpenSSL are there for the PKCS#11 test');
+      console.log('SKIP PKCS#11 signing: needs softhsm2, opensc and openssl (Linux or macOS)');
+    } else {
+      const { pkcs11CertStore } = await import('../src/pkcs11.js');
+      const d = path.join(out, 'p11');
+      mkdirSync(path.join(d, 'tokens'), { recursive: true });
+      writeFileSync(path.join(d, 'softhsm2.conf'), `directories.tokendir = ${d}/tokens\nobjectstore.backend = file\nlog.level = ERROR\n`);
+      const conf0 = process.env.SOFTHSM2_CONF, pin0 = process.env.USTAPDF_PKCS11_PIN;
+      process.env.SOFTHSM2_CONF = path.join(d, 'softhsm2.conf');
+      sh('softhsm2-util', ['--init-token', '--free', '--label', 'ustapdf', '--pin', '1234', '--so-pin', '5678']);
+      // an authority, and a person's certificate issued by it; the key goes into the token
+      sh('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${d}/ca.key`, '-out', `${d}/ca.pem`, '-subj', '/CN=Deneme Kok/O=UstaPDF Test', '-days', '30', '-addext', 'basicConstraints=critical,CA:TRUE']);
+      sh('openssl', ['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${d}/k.key`, '-out', `${d}/k.csr`, '-subj', '/CN=Kart PKCS11 Testi/C=TR']);
+      writeFileSync(`${d}/ext.cnf`, 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,nonRepudiation\n');
+      sh('openssl', ['x509', '-req', '-in', `${d}/k.csr`, '-CA', `${d}/ca.pem`, '-CAkey', `${d}/ca.key`, '-CAcreateserial', '-out', `${d}/k.pem`, '-days', '30', '-extfile', `${d}/ext.cnf`]);
+      sh('openssl', ['pkcs8', '-topk8', '-nocrypt', '-in', `${d}/k.key`, '-out', `${d}/k8.pem`]);
+      sh('softhsm2-util', ['--import', `${d}/k8.pem`, '--token', 'ustapdf', '--label', 'imza', '--id', '01', '--pin', '1234']);
+      for (const [f, id, label] of [['k', '01', 'imza'], ['ca', '02', 'kok']]) {
+        sh('openssl', ['x509', '-in', `${d}/${f}.pem`, '-outform', 'DER', '-out', `${d}/${f}.der`]);
+        sh('pkcs11-tool', ['--module', mod!, '--login', '--pin', '1234', '--write-object', `${d}/${f}.der`, '--type', 'cert', '--id', id, '--label', label]);
+      }
+      const store0 = ctx.certStore;
+      const store = pkcs11CertStore({ module: mod! });
+      ctx.certStore = store;
+      process.env.USTAPDF_PKCS11_PIN = '1234';
+      const ls = await call('list_signing_certificates');
+      check(/Kart PKCS11 Testi/.test(ls.text) && (ls.data as any).certificates.length === 1 && (ls.data as any).certificates[0].id === '01', 'PKCS#11: the person\'s certificate on the token is listed, the authority\'s is not');
+      check((await store.chain('01')).length === 1, 'PKCS#11: the issuer certificate on the token is the chain');
+      await call('text_to_pdf', { text: 'PKCS#11 ile imza', name: 'p11.pdf' });
+      const sg = await callTool('sign_pdf', { storeCertificate: 'pkcs11 testi', reason: 'Onay' }, ctx);
+      check(!sg.isError && /Signed by/.test(sg.text), `PKCS#11: signs on the token through pkcs11-tool${sg.isError ? `: ${sg.text}` : ''}`);
+      const vf = await callTool('verify_signatures', {}, ctx);
+      check(/1 intact/.test(vf.text) && /Kart PKCS11 Testi/.test(vf.text) && /Deneme Kok/.test(vf.text), 'PKCS#11: the signature verifies and carries the chain');
+      process.env.USTAPDF_PKCS11_PIN = '9999';
+      const bad = await callTool('sign_pdf', { storeCertificate: '01' }, ctx);
+      check(bad.isError && /refused the PIN/.test(bad.text) && /not tried again/.test(bad.text), 'PKCS#11: a wrong PIN is refused in words and not tried again');
+      delete process.env.USTAPDF_PKCS11_PIN;
+      const none = await callTool('sign_pdf', { storeCertificate: '01' }, ctx);
+      check(none.isError && /USTAPDF_PKCS11_PIN/.test(none.text), 'PKCS#11: without a PIN the tool says where to give it');
+      check(await pkcs11CertStore({ module: mod!, tool: '/nonexistent/pkcs11-tool' }).list().then(() => false, (e) => /install OpenSC/.test(e.message)), 'PKCS#11: a missing pkcs11-tool is named');
+      check(await pkcs11CertStore({ module: '/nonexistent/lib.so' }).list().then(() => false, (e) => /could not be loaded|pkcs11-tool:/.test(e.message)), 'PKCS#11: a wrong module path is named');
+      ctx.certStore = store0;
+      if (conf0 === undefined) delete process.env.SOFTHSM2_CONF; else process.env.SOFTHSM2_CONF = conf0;
+      if (pin0 !== undefined) process.env.USTAPDF_PKCS11_PIN = pin0;
+      await call('close_document');
+    }
+  }
+
   // ---------------------------------------------------------------- trust chain (#10)
   {
     const pki = forge.pki;

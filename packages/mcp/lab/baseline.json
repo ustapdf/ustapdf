@@ -1,0 +1,1678 @@
+{
+ "edit-add_text-courier": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-add_text-helvetica": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-add_text-noto-mono": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-add_text-noto-sans": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-add_text-noto-serif": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-add_text-times": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-courier": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-helvetica": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-noto-mono": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-noto-sans": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-noto-serif": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-highlight-times": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-courier": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-helvetica": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-noto-mono": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-noto-sans": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-noto-serif": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-numbers-times": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-redact-courier": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-redact-helvetica": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-redact-noto-mono": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-redact-noto-sans": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-redact-noto-serif": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-redact-times": {
+  "score": 0,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 0,
+   "removed": 1
+  }
+ },
+ "edit-replace-courier": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-replace-helvetica": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-replace-noto-mono": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-replace-noto-sans": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-replace-noto-serif": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-replace-times": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-courier": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-helvetica": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-noto-mono": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-noto-sans": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-noto-serif": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "edit-whiteout-times": {
+  "score": 1,
+  "parts": {
+   "changed": 1,
+   "elsewhere": 1
+  }
+ },
+ "form-dark-helvetica-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-dark-helvetica-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-dark-noto-sans-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-dark-noto-sans-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-dark-times-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-dark-times-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-helvetica-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-helvetica-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-noto-sans-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-noto-sans-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-times-4-0": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "form-pale-times-8-3": {
+  "score": 1,
+  "parts": {
+   "boxes": 1
+  }
+ },
+ "ocr-helvetica-1": {
+  "score": 0.99,
+  "parts": {
+   "words": 0.99
+  }
+ },
+ "ocr-helvetica-2": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "ocr-noto-sans-1": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "ocr-noto-sans-2": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "ocr-noto-serif-1": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "ocr-noto-serif-2": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "ocr-times-1": {
+  "score": 0.996,
+  "parts": {
+   "words": 0.996
+  }
+ },
+ "ocr-times-2": {
+  "score": 1,
+  "parts": {
+   "words": 1
+  }
+ },
+ "order-1col-helvetica-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-helvetica-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-helvetica-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-helvetica-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-sans-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-sans-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-sans-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-sans-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-serif-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-serif-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-serif-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-noto-serif-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-times-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-times-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-times-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-1col-times-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-helvetica-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-helvetica-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-helvetica-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-helvetica-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-sans-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-sans-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-sans-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-sans-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-serif-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-serif-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-serif-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-noto-serif-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-times-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-times-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-times-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-2col-times-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-helvetica-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-helvetica-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-helvetica-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-helvetica-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-sans-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-sans-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-sans-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-sans-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-serif-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-serif-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-serif-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-noto-serif-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-times-h-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-times-h-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-times-p-1": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-3col-times-p-2": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-helvetica-h": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-helvetica-p": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-noto-sans-h": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-noto-sans-p": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-noto-serif-h": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-noto-serif-p": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-times-h": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "order-side-times-p": {
+  "score": 1,
+  "parts": {
+   "md": 1,
+   "paragraphs": 1,
+   "headings": 1,
+   "docx": 1,
+   "html": 1
+  }
+ },
+ "rotated-page-180-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-page-180-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-page-270-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-page-270-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-page-90-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-page-90-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-180-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-180-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-270-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-270-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-90-helvetica": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "rotated-text-90-noto-sans": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1,
+   "where": 1
+  }
+ },
+ "scan-all-6": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-all-60": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-blank-among-24": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-fewwords-12": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-fewwords-80": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-half-30": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-none-50": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-none-blank-20": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-end-1000": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-end-40": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-end-400": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-middle-1000": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-middle-40": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-middle-400": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-start-1000": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-start-40": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-one-start-400": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-pale-12": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-pale-80": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-stamped-12": {
+  "score": 0,
+  "parts": {
+   "pages": 0
+  }
+ },
+ "scan-stamped-80": {
+  "score": 0,
+  "parts": {
+   "pages": 0
+  }
+ },
+ "scan-twenty-1000": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "scan-twenty-400": {
+  "score": 1,
+  "parts": {
+   "pages": 1
+  }
+ },
+ "table-open-2w-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-2w-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-2w-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-2w-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-2w-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-2w-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-2w-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-span-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-open-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-2w-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-2w-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-helvetica-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-helvetica-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-noto-sans-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-noto-sans-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-span-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-times-3x5": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "table-ruled-times-5x9": {
+  "score": 1,
+  "parts": {
+   "rows": 1,
+   "tables": 1
+  }
+ },
+ "text-courier-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-courier-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-courier-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-courier-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-helvetica-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-helvetica-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-helvetica-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-helvetica-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-mono-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-mono-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-mono-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-mono-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-sans-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-sans-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-sans-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-sans-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-serif-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-serif-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-serif-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-noto-serif-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-times-11": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-times-14": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-times-7": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ },
+ "text-times-9": {
+  "score": 1,
+  "parts": {
+   "words": 1,
+   "search": 1
+  }
+ }
+}

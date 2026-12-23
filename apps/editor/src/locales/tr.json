@@ -238,7 +238,7 @@
     "notKept": "korunmadı",
     "notKnown": "bilinmiyor",
     "convOrder": "⚠ Sıra: yan yana duran kelimelerin yalnızca %{p} kadarı sonuçta da yan yana. Metin başka bir sırayla yazılmış olabilir (tablolar ya da sütunlar).",
-    "convMoved": "⚠ Yer değiştirme: {n} bölüm, metnin %{p} kadarı, kaynaktakinden başka bir yerde duruyor (paragraflar, sütunlar ya da sayfalar başka sırada).",
+    "convMoved": "Sıra: {n} bölüm, metnin %{p} kadarı, PDF'in metni sakladığı sıradan başka bir sırada duruyor. Sütunlar ve kenar notları çoğu zaman okunduğu sıradan başka bir sırayla saklanır; bu bir hata olmayabilir, sırayı kontrol edin.",
     "convLost": "Aktarılmayanlar",
     "convNotes": "Ayrıntılar ({n})",
     "convEngine": "Dönüştüren: {engine}",

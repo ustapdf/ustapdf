@@ -1,7 +1,7 @@
 {
   "name": "ustapdf",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "UstaPDF - AI-native, open-source PDF editor with an advanced MCP server",
   "license": "MIT",
   "type": "module",
@@ -20,7 +20,9 @@
     "mcpb": "node packaging/mcpb/build.mjs",
     "docs": "node scripts/tools-doc.mjs",
     "android": "npm run apk -w @ustapdf/mobile",
-    "bench": "npm run bench -w @ustapdf/mcp --"
+    "bench": "npm run bench -w @ustapdf/mcp --",
+    "lab": "npm run lab -w @ustapdf/mcp --",
+    "lab:min": "npm run lab:min -w @ustapdf/mcp --"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",

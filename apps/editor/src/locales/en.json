@@ -238,7 +238,7 @@
     "notKept": "not kept",
     "notKnown": "not known",
     "convOrder": "⚠ Order: only {p}% of neighbouring words are still next to each other. The text may have been written in another order (tables or columns).",
-    "convMoved": "⚠ Moved: {n} part(s), {p}% of the text, stand in another place than in the source (paragraphs, columns or pages in another order).",
+    "convMoved": "Order: {n} part(s), {p}% of the text, stand in another order than the PDF stores its text in. Columns and side notes are often stored in another order than they are read, so this need not be a mistake: check the order.",
     "convLost": "Not carried over",
     "convNotes": "Details ({n})",
     "convEngine": "Converted by: {engine}",

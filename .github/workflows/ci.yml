@@ -37,6 +37,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: node scripts/tools-doc.mjs --check
       - run: npm test
+      # documents with a written answer: a change that makes one of them come out worse fails here (docs/LAB.md)
+      - name: Document lab
+        run: npm run lab -- --quick
 
   android:
     runs-on: ubuntu-latest

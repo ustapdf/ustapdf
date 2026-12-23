@@ -24,6 +24,8 @@ export * as measure from './ops/measure.js';
 export * as scan from './ops/scan.js';
 export * as layout from './ops/layout.js';
 export * as textedit from './ops/textedit.js';
+export * as glyphs from './ops/glyphs.js';
+export * as contentstream from './ops/contentstream.js';
 export * as sign from './ops/sign.js';
 export * as pades from './ops/pades.js';
 export * as chart from './ops/chart.js';

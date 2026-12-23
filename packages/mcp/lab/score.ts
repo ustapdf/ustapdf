@@ -93,6 +93,8 @@ async function table(ctx: ToolContext, doc: LabDoc): Promise<Score> {
     if (best < 1) notes.push(`${Math.round(best * t.rows.length)} of ${t.rows.length} rows right${shape ? ` (read as ${shape}, written ${t.rows.length}×${t.rows[0].length})` : ' (no table found)'}`);
   }
   if (found.length > want.length) notes.push(`${found.length - want.length} table(s) too many`);
+  // a page without a table: any table found there is wrong
+  if (!want.length) return finish({ tables: found.length ? 0 : 1 }, found.length ? `${found.length} table(s) where there is none: ${found[0].rows.slice(0, 2).map((x) => x.join(' | ')).join(' // ').slice(0, 100)}` : '');
   return finish({ rows: rows / want.length, tables: found.length <= want.length ? 1 : want.length / found.length }, notes.join('; '));
 }
 
@@ -171,7 +173,7 @@ async function form(ctx: ToolContext, doc: LabDoc): Promise<Score> {
 }
 
 async function ocr(ctx: ToolContext, doc: LabDoc): Promise<Score> {
-  await must(ctx, 'ocr', {});
+  await must(ctx, 'ocr', process.env.LAB_OCR_LANG ? { lang: process.env.LAB_OCR_LANG } : {});
   const pages = await pageTexts(ctx);
   const words = recall(doc.truth.words![0].flatMap(tokens), tokens(pages[0] ?? ''));
   return finish({ words }, words < 1 ? `${Math.round(words * 100)}% of the words recognised` : '');

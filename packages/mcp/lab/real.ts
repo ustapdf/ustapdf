@@ -99,7 +99,7 @@ export async function realDocs(ctx: ToolContext, dir: string, out: string): Prom
 
 interface Ann { id_box: number; box: number[]; text: string; category: string }
 
-export async function docLayNet(ctx: ToolContext, dir: string, limit: number): Promise<string> {
+export async function docLayNet(ctx: ToolContext, dir: string, limit: number, detailFile?: string): Promise<string> {
   const root = (await fs.readdir(dir)).includes('small_dataset') ? path.join(dir, 'small_dataset') : dir;
   const pages: { pdf: string; ann: string }[] = [];
   for (const split of ['test', 'val', 'train']) {
@@ -113,6 +113,7 @@ export async function docLayNet(ctx: ToolContext, dir: string, limit: number): P
   const c = { pages: 0, errors: 0, headWant: 0, headHit: 0, headFound: 0, headRight: 0, tabPages: 0, tabPagesHit: 0, tabFoundPages: 0, tabFoundRight: 0, words: 0, wordsKept: 0, scanned: 0 };
   const byType: Record<string, { want: number; hit: number }> = {};
   const errors: string[] = [];
+  const detail: unknown[] = [];
   for (const [i, pg] of todo.entries()) {
     if (i % 50 === 0) console.error(`${i} of ${todo.length}`);
     let ann: { metadata: any; form: Ann[] };
@@ -141,6 +142,17 @@ export async function docLayNet(ctx: ToolContext, dir: string, limit: number): P
       const tables = ((await callTool('extract_tables', {}, ctx)).data as any)?.tables ?? [];
       if (hasTable) { c.tabPages++; if (tables.length) c.tabPagesHit++; }
       if (tables.length) { c.tabFoundPages++; if (hasTable) c.tabFoundRight++; }
+      // what was taken for something it is not, by what people marked it as: where the work is
+      const kindOf = (words: string[]) => {
+        const n: Record<string, number> = {};
+        for (const a of ann.form) { const t = new Set(tokens(a.text)); const hit = words.filter((w) => t.has(w)).length; if (hit) n[a.category] = (n[a.category] ?? 0) + hit; }
+        return Object.entries(n).sort((x, y) => y[1] - x[1])[0]?.[0] ?? 'nothing marked';
+      };
+      const d = { pdf: path.basename(pg.pdf), kind: cat, falseTables: [] as { as: string; rows: string[][] }[], wrongHeadings: [] as { as: string; text: string }[], missedHeadings: [] as string[] };
+      if (!hasTable) for (const t of tables) d.falseTables.push({ as: kindOf(tokens((t.rows as string[][]).flat().join(' '))), rows: (t.rows as string[][]).slice(0, 4).map((r) => r.map((x) => String(x).slice(0, 40))) });
+      for (const m of mine) if (!heads.some((h) => match(m, h))) d.wrongHeadings.push({ as: kindOf(m.split(' ')), text: m.slice(0, 80) });
+      for (const h of heads) if (!mine.some((m) => match(m, h))) d.missedHeadings.push(h.slice(0, 80));
+      if (d.falseTables.length || d.wrongHeadings.length || d.missedHeadings.length) detail.push(d);
       // every marked line of text should be in the Markdown
       const source = ann.form.filter((a) => a.category !== 'Picture').map((a) => a.text).join(' ');
       const k = measure.textKept(source, text);
@@ -151,6 +163,10 @@ export async function docLayNet(ctx: ToolContext, dir: string, limit: number): P
       for (const d of ctx.ws.list()) await callTool('close_document', { doc: d.id }, ctx);
     }
   }
+  const tally = (list: string[]) => { const n: Record<string, number> = {}; for (const x of list) n[x] = (n[x] ?? 0) + 1; return Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', '); };
+  const D = detail as { falseTables: { as: string }[]; wrongHeadings: { as: string }[] }[];
+  if (detailFile) await fs.writeFile(detailFile, JSON.stringify(detail, null, 1));
+  const causes = ['', '### What was taken for something else', '', `- Tables where none is marked, by what the words are marked as: ${tally(D.flatMap((x) => x.falseTables.map((t) => t.as)))}`, `- Headings that are not marked as headings, by what they are marked as: ${tally(D.flatMap((x) => x.wrongHeadings.map((t) => t.as)))}`];
   return [`DocLayNet: ${c.pages} page(s) read, ${c.errors} error(s)\n`,
     '| Measure | Result | Counted |', '|---|---:|---|',
     `| Marked headings that UstaPDF made headings | ${pct(c.headHit, c.headWant)} | ${c.headHit} of ${c.headWant} |`,
@@ -161,5 +177,6 @@ export async function docLayNet(ctx: ToolContext, dir: string, limit: number): P
     `| Pages named as scanned | ${c.scanned} | of ${c.pages} |`,
     '', '### Headings by kind of document', '', '| Kind | Found | Counted |', '|---|---:|---|',
     ...Object.entries(byType).sort().map(([k, v]) => `| ${k} | ${pct(v.hit, v.want)} | ${v.hit} of ${v.want} |`),
+    ...causes,
     ...(errors.length ? ['', `### Errors (${errors.length})`, '', ...errors.slice(0, 30).map((e) => `- ${e}`)] : [])].join('\n');
 }

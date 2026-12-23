@@ -15,7 +15,8 @@ export type DocBlock =
   | { type: 'table'; rows: string[][]; page: number }
   | { type: 'pagebreak'; page: number };
 
-const BOLD = /bold|black|heavy|semibold|demibold|-bd\b|,bold/i;
+// (CMBX, CMSSBX: the bold faces of Computer Modern, the type of most scientific articles)
+const BOLD = /bold|black|heavy|semibold|demibold|-bd\b|,bold|cmbx|cmssbx|-demi\b|ultra/i;
 const ITALIC = /italic|oblique|-it\b|,italic/i;
 
 const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height;
@@ -33,7 +34,9 @@ function lineOf(ln: TextItem[]): Line {
     }
     text += it.str;
   });
-  const fonts = ln.map((i) => i.fontName ?? '');
+  // the type of the words: a bullet or a sign set in a symbol font does not make a bold line less bold
+  const worded = ln.filter((i) => /[\p{L}\p{N}]/u.test(i.str));
+  const fonts = (worded.length ? worded : ln).map((i) => i.fontName ?? '');
   return {
     y: Math.min(...ln.map((i) => i.y)), height: Math.max(...ln.map((i) => i.y + i.height)) - Math.min(...ln.map((i) => i.y)), fontSize,
     items: ln, x0: ln[0].x, x1: Math.max(...ln.map((i) => i.x + i.width)), text: text.replace(/ +/g, ' ').trim(),
@@ -100,8 +103,11 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
       const widths: number[] = [];
       const sides: [number[], number[]] = [[], []];
       let shared = 0; // lines with writing on both sides of the gutter, on one baseline
+      const tops: [number[], number[]] = [[], []]; // where the writing of each side stands, piece by piece
       for (const sj of run) {
         const left = sj.filter((x) => x.x1 <= g[0] + 1 && x.x0 >= from - 1), right = sj.filter((x) => x.x0 >= g[1] - 1 && x.x1 <= to + 1);
+        for (const x of left) for (const it of x.items ?? []) tops[0].push(it.y + it.height);
+        for (const x of right) for (const it of x.items ?? []) tops[1].push(it.y + it.height);
         if (left.length) { sides[0].push(left.map((x) => x.text).join(' ').length); widths.push(left[left.length - 1].x1 - left[0].x0); }
         if (right.length) sides[1].push(right.map((x) => x.text).join(' ').length);
         if (left.length && right.length) shared++;
@@ -112,12 +118,33 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
       // running text when their lines are long enough to be sentences, not cells, and the left column is
       // filled: its lines end near the same place, as set text does (table cells end anywhere).
       const filled = widths.length > 0 && median(widths) >= Math.max(...widths) * 0.8;
-      const apart = shared < Math.min(sides[0].length, sides[1].length) / 2;
+      // …or the two sides are set with different line spacing: where lines happen to meet, the distance from one
+      // line of a side to its next still tells (rows of a table are the same rows on both sides)
+      // (set text keeps one spacing line after line; a column of cells, some of them of two lines, does not, and says nothing)
+      const pitch = (v: number[]) => {
+        const u = [...new Set(v.map((q) => Math.round(q * 2) / 2))].sort((a, b) => a - b);
+        const d = u.slice(1).map((q, n) => q - u[n]).filter((q) => q > size * 0.6);
+        const m = median(d);
+        return d.length >= 6 && d.filter((q) => Math.abs(q - m) <= m * 0.08).length >= d.length * 0.7 ? m : 0;
+      };
+      const pl = pitch(tops[0]), pr = pitch(tops[1]);
+      const apart = shared < Math.min(sides[0].length, sides[1].length) / 2 || (pl > 0 && pr > 0 && Math.abs(pl - pr) > Math.max(pl, pr) * 0.12);
       const count = sides[0].length + sides[1].length;
       if (sides[0].length >= 4 && sides[1].length >= 4 && (apart || (filled && median(sides[0]) >= 20 && median(sides[1]) >= 20)) && (!best || count > best.both)) best = { from: i, to: j, g, both: count };
     }
   }
   if (!best) return [lines];
+  // The columns end before notes at the foot of the page: lines in smaller type under both columns. A short
+  // note does not reach across the gutter and looks like more of the left column, but the column's text is
+  // set in the columns' type, and the right column has ended above it.
+  {
+    const run = lines.slice(best.from, best.to);
+    const body = median(run.map((l) => l.fontSize));
+    const rightEnd = Math.max(...run.filter((l) => l.x1 > best!.g[1]).map((l) => l.y + l.height));
+    let t = best.to;
+    while (t - 1 > best.from + 4 && lines[t - 1].x1 <= best.g[0] + 1 && lines[t - 1].fontSize < body * 0.9 && lines[t - 1].y > rightEnd) t--;
+    best.to = t;
+  }
   const mid = (best.g[0] + best.g[1]) / 2;
   const inRun = lines.slice(best.from, best.to).flatMap((l) => l.items);
   return [
@@ -170,7 +197,7 @@ export function segmentsOf(line: Line): Segment[] {
   for (const s of segs) s.text = s.text.replace(/\s+/g, ' ').trim();
   // a list marker drawn apart from its text is not a column
   for (let i = segs.length - 2; i >= 0; i--) {
-    if (/^([•▪◦●○■□\-–*]|\d{1,3}[.)]|[a-z][.)])$/.test(segs[i].text)) {
+    if (/^([•▪◦●○■□\-–*]|\d{1,3}[.)]|[a-z][.)]|\[\d{1,5}\]|\(\d{1,3}\)|\([a-z]{1,3}\))$/.test(segs[i].text)) {
       segs[i] = { x0: segs[i].x0, x1: segs[i + 1].x1, text: `${segs[i].text} ${segs[i + 1].text}`, items: [...(segs[i].items ?? []), ...(segs[i + 1].items ?? [])] };
       segs.splice(i + 1, 1);
     }
@@ -182,7 +209,7 @@ export function segmentsOf(line: Line): Segment[] {
  * Find tables: runs of consecutive lines with several cells whose columns line up.
  * Column boundaries are the vertical "rivers" of white space shared by all rows.
  */
-export function detectTables(pt: PageText, lines = buildLines(pt)): Table[] {
+export function detectTables(pt: PageText, lines = buildLines(pt), why?: (reason: string, rows: string[][]) => void): Table[] {
   const segs = lines.map(segmentsOf);
   const tables: Table[] = [];
   let i = 0;
@@ -197,16 +224,25 @@ export function detectTables(pt: PageText, lines = buildLines(pt)): Table[] {
       if (segs[j].length >= 2) { block.push(j); j++; continue; }
       // a one-cell line inside a table (e.g. wrapped text) is kept when another table row follows
       if (segs[j].length === 1 && j + 1 < lines.length && segs[j + 1].length >= 2 && block.length >= 1) { block.push(j); j++; continue; }
+      // …and so is the second line of a cell in the last row: right under a cell of the row above, begun where
+      // that cell begins and ended before the next cell begins (the text after a table begins lower and runs wide)
+      if (segs[j].length === 1 && gap < lines[j].fontSize * 0.6) {
+        const s = segs[j][0], up = segs[j - 1];
+        const c = up.findIndex((x) => Math.abs(x.x0 - s.x0) < 2);
+        // …and no wider than the cells of that column are
+        const widest = Math.max(...block.flatMap((b) => segs[b].filter((x) => Math.abs(x.x0 - s.x0) < 2).map((x) => x.x1)));
+        if (c >= 0 && up.length >= 2 && s.x1 <= widest + 2 && s.x1 < (c + 1 < up.length ? up[c + 1].x0 - 3 : Infinity)) { block.push(j); j++; continue; }
+      }
       break;
     }
-    const t = blockToTable(pt.page, lines, segs, block);
+    const t = blockToTable(pt.page, lines, segs, block, why);
     if (t) tables.push(t);
     i = Math.max(j, i + 1);
   }
   return tables;
 }
 
-function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: number[]): Table | undefined {
+function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: number[], why?: (reason: string, rows: string[][]) => void): Table | undefined {
   const multi = idx.filter((k) => segs[k].length >= 2);
   if (multi.length < 2) return undefined;
   // Columns are the stretches of x that cells cover, separated by white space the rows share. A cell that
@@ -279,12 +315,54 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
     cols.splice(c, 2, [cols[c][0], cols[c + 1][1]]);
   }
   if (cols.length < 2) return undefined;
-  const filled = rows.map((r) => r.filter(Boolean).length);
-  const avgFilled = filled.reduce((a, b) => a + b, 0) / rows.length;
-  if (avgFilled < 1.6) return undefined;
+  // What makes aligned pieces of text a table is that they are cells: rows fill the same columns with words
+  // or numbers set in one size. Pieces that only line up are something else, and each kind shows in a measure:
+  //   a list            one column holds nothing but markers (bullets, numbers in brackets)
+  //   a formula         pieces scattered over many columns, most of them signs or single letters, and set
+  //                     in several sizes on one line (indices and exponents)
+  const no = (reason: string) => { why?.(reason, rows); return undefined; };
+  const says = (c: string) => /[\p{L}\p{N}]/u.test(c); // a cell that says something; a bullet or a bracket does not
+  const cells = rows.flat().filter(Boolean);
+  const telling = rows.map((r) => r.filter(says).length);
+  if (telling.reduce((a, b) => a + b, 0) / rows.length < 1.6) return no('rows fill fewer than two columns');
+  // rows of a table fill the same columns: some pair of columns is filled together by a good part of the rows
+  // (a label and its figure). Pieces of a formula each stand where they stand; no two columns keep company.
+  if (cols.length >= 3) {
+    let pair = 0;
+    for (let a = 0; a < cols.length; a++) for (let b = a + 1; b < cols.length; b++) pair = Math.max(pair, rows.filter((r) => says(r[a]) && says(r[b])).length);
+    if (pair < Math.max(2, rows.length * 0.4)) return no('no two columns are filled together');
+  }
+  const MARK = /^([\[(]?\d{1,4}[\])][.:]?|\d{1,3}[.:)]|[a-zA-Z][.)]|[ivxIVX]{1,5}[.)]|[^\p{L}\p{N}]+)$/u;
+  if (cols.some((_, c) => { const col = rows.map((r) => r[c]).filter(Boolean); return col.length >= Math.max(2, rows.length * 0.6) && col.every((x) => MARK.test(x)); }) && cols.length === 2) return no('one column holds only markers: a list');
+  if (cells.filter((c) => !says(c) || [...c].length === 1).length > cells.length * 0.5) return no('most cells are signs or single letters');
+  // lines of text and rows of a table stand a line apart; the indices and exponents of a formula stand
+  // between the lines, closer to them than a line of the same type could
+  // (cells centred beside a cell of two lines also interleave, but they hold words and figures: an index is a letter or two)
+  const index = (k: number) => segs[k].every((x) => [...x.text.replace(/\s/g, '')].length <= 3);
+  const near = (a: number, b: number) => Math.abs(lines[a].y - lines[b].y) < Math.max(lines[a].fontSize, lines[b].fontSize) * 0.75;
+  const tight = idx.filter((k, n) => index(k) && ((n > 0 && near(k, idx[n - 1])) || (n + 1 < idx.length && near(k, idx[n + 1])))).length;
+  // a third of the lines or more: one footnote mark above a row of figures does not make a table a formula
+  if (tight >= Math.max(1, idx.length * 0.34)) return no('lines stand closer than lines of text can: a formula');
+  // two columns whose lines run to the column's edge are columns of running text set side by side
+  if (cols.length === 2 && multi.length >= 3) {
+    const full = cols.map(([a, b]) => { const w = multi.flatMap((k) => segs[k].filter((x) => x.x0 >= a - 1 && x.x1 <= b + 1).map((x) => (x.x1 - x.x0) / Math.max(1, b - a))); return w.length ? w.filter((v) => v >= 0.8).length / w.length : 0; });
+    const long = cells.reduce((n, c) => n + c.length, 0) / Math.max(1, cells.length) > 25;
+    if (long && full[0] >= 0.5 && full[1] >= 0.5) return no('two columns of running text');
+  }
+  // indices and exponents: smaller type that does not stand on the line's baseline (cells of a row may differ in size, but share it)
+  const mixed = multi.filter((k) => {
+    const z = segs[k].flatMap((x) => x.items ?? []).filter((it) => it.str.trim());
+    const big = Math.max(...z.map((it) => it.fontSize));
+    const base = median(z.filter((it) => it.fontSize >= big * 0.85).map((it) => it.y + it.height));
+    return z.some((it) => it.fontSize < big * 0.85 && Math.abs(it.y + it.height - base) > big * 0.12);
+  }).length;
+  if (mixed > multi.length * 0.5) return no('lines set in several sizes: a formula');
   // two long text columns = a two-column page layout, not a table
-  const avgLen = rows.flat().filter(Boolean).reduce((n, s) => n + s.length, 0) / Math.max(1, rows.flat().filter(Boolean).length);
-  if (cols.length === 2 && avgLen > 45) return undefined;
+  // (the dots that lead to a page number in a list of contents are not text)
+  const avgLen = rows.flat().filter(Boolean).reduce((n, s) => n + s.replace(/[.\s]{4,}/g, ' ').length, 0) / Math.max(1, rows.flat().filter(Boolean).length);
+  // …and both columns hold it: a short term beside its long description is a table of two columns
+  const lens = [0, 1].map((c) => median(rows.map((r) => (r[c] ?? '').replace(/[.\s]{4,}/g, ' ').length).filter(Boolean)));
+  if (cols.length === 2 && avgLen > 45 && Math.min(...lens) > 25) return no('two columns of running text');
   const ls = idx.map((k) => lines[k]);
   const y0 = Math.min(...ls.map((l) => l.y)), y1 = Math.max(...ls.map((l) => l.y + l.height));
   const x0 = Math.min(...cols.map((c) => c[0])), x1 = Math.max(...cols.map((c) => c[1]));
@@ -347,6 +425,51 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
     out.push({ type: 'paragraph', lines: para, list: LIST_START.test(txt) });
     para = undefined;
   };
+  // Is line k a heading, and of which level? Its type says so first (larger, or bold: headingLevel), and then
+  // the line is looked at where it stands, because type alone also marks what is not a heading:
+  //   the running head and foot of the page        in the outer 7% of the page
+  //   lettering inside a figure, axis values       no word in it (three letters together), unless letter-spaced capitals
+  //   a sentence that goes on in larger or bold     begins with a small letter
+  //   a row of a table set bold                     several cells on the line (a section number before the title is one)
+  // And a line of the text's own type is a heading when it is numbered as one ("3.2 Opening of tenders",
+  // "II. METHODS") or stands alone in capitals, and what follows is not the next item of a list.
+  const SECTION = /^(\d{1,3}(\.\d{1,3}){1,4}\.?|\d{1,3}\.|[IVXLC]{1,6}\.|[A-Z]\.)$/;
+  const numbered = (t: string) => { const m = /^(\S+)\s+(.*)$/.exec(t); return !!m && SECTION.test(m[1]) && /^[\p{Lu}\d]/u.test(m[2]); };
+  const base = Math.max(1, headingLevel({ ...lines[0], fontSize: 0, bold: true, text: 'x' } as Line) || 1);
+  const headingAt = (k: number): number => {
+    const l = lines[k], t = l.text.trim();
+    const cells = segmentsOf(l);
+    // one cell, or a short label and its title ("5   Investments in associates", "Item 7.   Management's discussion"):
+    // a row of a table has a figure in its second cell, or more cells
+    const one = cells.length === 1 || (cells.length === 2 && cells[0].text.length <= 12 && /^\p{L}/u.test(cells[1].text) && !/\t|\s{3,}/.test(cells[1].text));
+    const word = /\p{L}{3,}/u.test(t) || /(?:\p{Lu}\s){4,}\p{Lu}/u.test(t);
+    // the running head stands apart from the text below it; a heading at the top of a page has its text right under it
+    const below = lines[k + 1];
+    const edge = l.y > pt.height * 0.93 || (l.y + l.height < pt.height * 0.07 && !(below && below.region === l.region && below.y - (l.y + l.height) < l.fontSize * 1.6));
+    const lv = headingLevel(l);
+    if (lv) return edge || !word || !one ? 0 : lv;
+    if (edge || !one || !word || inTable.has(k)) return 0;
+    // bold lines that stand by themselves over text that is not bold: a heading, also when it is a whole sentence
+    if (l.bold && !inTable.has(k)) {
+      const joins = (a: number, b: number) => lines[a] && lines[b] && lines[a].bold && lines[b].bold && lines[a].region === lines[b].region && Math.abs(lines[a].fontSize - lines[b].fontSize) < 0.6 && lines[b].y - (lines[a].y + lines[a].height) < lines[b].fontSize * 0.6 && lines[b].y > lines[a].y;
+      let a = k, b = k;
+      while (joins(a - 1, a)) a--;
+      while (joins(b, b + 1)) b++;
+      const after = lines[b + 1], whole = lines.slice(a, b + 1).map((x) => x.text.trim());
+      if (b - a < 3 && after && !after.bold && after.region === l.region && whole.join(' ').length <= 250 && !/[,;:]$/.test(whole[whole.length - 1]) && /^[\p{Lu}\d(]/u.test(whole[0])) return base;
+    }
+    if (t.length > 90 || /[.,;:]$/.test(t)) return 0;
+    // a numbered sentence that runs to the edge of its column goes on in the next line: an item of a list, not a heading
+    const mates = lines.filter((x) => x.region === l.region);
+    const left = Math.min(...mates.map((x) => x.x0)), right = Math.max(...mates.map((x) => x.x1));
+    if (mates.length > 2 && l.x1 > right - (right - left) * 0.08) return 0;
+    const next = lines[k + 1], prev = lines[k - 1];
+    const alone = (o: Line | undefined, test: (x: string) => boolean) => !o || o.region !== l.region || !test(o.text.trim());
+    if (numbered(t) && !/[.\s]{3,}\d+$/.test(t) && alone(next, numbered) && alone(prev, numbered) && t.split(/\s+/).length <= 12) return base;
+    const caps = (x: string) => /\p{Lu}{2,}/u.test(x) && !/\p{Ll}/u.test(x);
+    if (caps(t) && t.length >= 4 && t.length <= 60 && t.split(/\s+/).length >= 2 && alone(next, caps) && alone(prev, caps)) return base;
+    return 0;
+  };
   // page furniture: lone page numbers at the very top/bottom
   const furniture = (l: Line) => (l.y < pt.height * 0.06 || l.y > pt.height * 0.93) && /^(\d+|sayfa \d+( ?\/ ?\d+)?|page \d+( of \d+)?|\d+ ?\/ ?\d+)$/i.test(l.text);
   lines.forEach((l, k) => {
@@ -357,7 +480,7 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
       return;
     }
     if (furniture(l)) { flush(); out.push({ type: 'furniture', lines: [k] }); return; }
-    const lv = headingLevel(l);
+    const lv = headingAt(k);
     if (lv) {
       flush();
       // a heading set over two or more lines is one heading: same level and size, directly below, same part of the page
@@ -384,7 +507,12 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
   // as a sentence does (a full stop from two lines on, any sentence end from three; five lines however they
   // end) is text set large: an opening paragraph, a quotation pulled out beside the text. It stays a paragraph.
   return out.map((b) => {
-    if (b.type !== 'heading' || b.lines.length < 2) return b;
+    if (b.type !== 'heading') return b;
+    // a sentence that goes on in larger or bold type: it begins with a small letter and the line before it, right
+    // above, has not ended (the name of a command as a heading also begins small, but stands after a gap or a full stop)
+    const first = lines[b.lines[0]], before = lines[b.lines[0] - 1];
+    if (/^\p{Ll}/u.test(first.text.trim()) && before && before.region === first.region && first.y - (before.y + before.height) < first.fontSize * 1.2 && !/[.!?:;]$/.test(before.text.trim())) return { type: 'paragraph' as const, lines: b.lines, list: false };
+    if (b.lines.length < 2 || (b.lines.length <= 3 && b.lines.every((q) => lines[q].bold))) return b;
     const end = lines[b.lines[b.lines.length - 1]].text, n = b.lines.length;
     return n >= 5 || (n >= 3 ? /[.!?…]["”’')]?$/ : /\p{L}{2,}\.["”’')]?$/u).test(end) ? { type: 'paragraph' as const, lines: b.lines, list: false } : b;
   });

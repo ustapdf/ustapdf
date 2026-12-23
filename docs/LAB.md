@@ -5,8 +5,8 @@ documents whose right answer is known, runs UstaPDF on them, and compares. A cha
 document come out worse than before fails the build.
 
 ```
-npm run lab                       every document (220; about a minute)
-npm run lab -- --quick            what runs on every change (108 documents, 20 seconds)
+npm run lab                       every document (368; about a minute)
+npm run lab -- --quick            what runs on every change (265 documents, 30 seconds)
 npm run lab -- --only table,order
 npm run lab -- --id scan-pale     documents whose id contains this
 npm run lab -- --update-baseline  keep the scores as the new baseline
@@ -39,8 +39,10 @@ A document that does not come out right is written to `packages/mcp/lab/out/fail
 **Known limits.** Some documents ask for something UstaPDF cannot do yet. They are marked in the
 generator with the limit in words, they score what they score, and they stay in the table: a limit
 that is written down and measured is a task, not a surprise. The first two were solved in 0.5.1
-(scans with a page number written on them; redaction that turned the whole page into a picture);
-none is open today.
+(scans with a page number written on them; redaction that turned the whole page into a picture).
+One is open: read with the default languages (Turkish and English together), the recogniser takes
+"qu" for "gu" in a word or two of an English page ("guarter"; 99.0% and 99.6% of the words on two
+documents). That is the recognition engine's; with `lang: "eng"` every word is read right.
 
 **The baseline.** `packages/mcp/lab/baseline.json` holds every document's score. A run fails when a
 document scores lower than its baseline. When a change makes documents better, `--update-baseline`
@@ -63,18 +65,33 @@ scientific articles on which people marked titles, section headings and tables
 [DocLayNet-small](https://huggingface.co/datasets/pierreguillou/DocLayNet-small) (380 MB) is enough;
 unpack it and give its folder. It is not part of the repository. Measured on 23 December 2026:
 
-| Measure | 0.4.1 | now |
-|---|---:|---:|
-| Marked headings that UstaPDF made headings | 61.9% | 62.4% |
-| UstaPDF's headings that are marked as headings | 53.9% | 52.6% |
-| Pages with a marked table where a table was found | 91.3% | 91.3% |
-| Pages where a table was found that have a marked table | 46.4% | 47.7% |
-| Marked words that are in the Markdown | 96.5% | 96.5% |
+| Measure | 0.4.1 | 0.5.1 | 0.5.2 | Aim |
+|---|---:|---:|---:|---:|
+| Marked headings that UstaPDF made headings | 61.9% | 62.4% | 66.9% | 75% |
+| UstaPDF's headings that are marked as headings | 53.9% | 52.6% | 66.6% | 70% |
+| Pages with a marked table where a table was found | 91.3% | 91.3% | 89.7% | 91% |
+| Pages where a table was found that have a marked table | 46.4% | 47.7% | 61.9% | 70% |
+| Marked words that are in the Markdown | 96.5% | 96.5% | 96.5% | |
 
-These figures are far below the made documents', and that is their use: headings in patents and
-scientific articles are mostly missed (10% and 15%), and on every second page where UstaPDF finds
-a table there is none (formulas, lists with their markers set apart, columns of a form). DocLayNet
-has no reading order, so the gain in reading columns and side notes does not show in it.
+None of the four aims is reached, and the measure was not bent to reach them. What is left, from
+`lab/out/doclaynet.json` (every false table and every wrong or missed heading, with what people
+marked there):
+
+- **False tables (108 pages).** Half are running text whose lines happen to break at the same
+  places, a fifth are the lettering of a figure (axis values, labels): telling these needs to know
+  where the pictures and the drawn lines of a page are, which the table finder does not look at yet.
+  The rest are lists, captions and formulas that the rules for those do not catch.
+- **Tables not found (20 pages).** Mostly tables of one column beside a label, or of two rows, and
+  tables of contents with dot leaders, which DocLayNet marks as tables and UstaPDF reads as text.
+  Three pages were lost to the stricter rules (89.7% from 91.3%).
+- **Wrong headings (519).** Bold or larger lines inside running text and in table rows that the
+  finder took for text; lettering in figures; running heads that stand close to the text.
+- **Missed headings (503).** Half are in annual reports, and most of them have the text's own
+  size and weight (a name over a paragraph, a line in another colour or in italics): the type alone
+  does not tell them, and colour is not read yet. Patents (25% found) set their headings in the
+  text's type between numbered fields.
+
+DocLayNet has no reading order, so the gain in reading columns and side notes does not show in it.
 
 [OmniDocBench](https://github.com/opendatalab/OmniDocBench) has reading order and table structure,
 but its licence allows research only (CC BY-NC); it is not used here.

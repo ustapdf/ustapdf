@@ -175,6 +175,24 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check('error' in readPlan({ steps: [] }) && 'error' in readPlan({ steps: [{ tool: 'no_such_tool', what: 'x' }] }) && 'error' in readPlan({ steps: [{ tool: 'get_text', what: 'x' }] }) && 'error' in readPlan({ steps: [{ tool: 'run_pipeline', what: 'x' }] }) && 'error' in readPlan(undefined), 'plan: an empty plan, an unknown tool, a plan of reading only and a bare pipeline are sent back');
 }
 
+// reading aloud: the page as sentences in reading order, each with its place
+{
+  const { sentencesOf, looksTurkish } = await import('../src/speak-text');
+  const item = (str: string, x: number, y: number, size = 10) => ({ str, x, y, width: str.length * size * 0.5, height: size, fontSize: size, fontName: 'F1' });
+  const pt = { page: 1, width: 595, height: 842, text: '', items: [
+    item('Rapor Başlığı', 56, 60, 18),
+    item('Dr. Ayşe geldi. Toplantı 3.5 saat sürdü ve herkes ka-', 56, 100), item('tıldı. Sonra "Bitti!" dedi. Madde 3. bölümde yazılı', 56, 113), item('olan uygulanır.', 56, 126),
+    item('İkinci paragraf burada başlar ve tek cümledir.', 56, 160),
+    item('7', 290, 810),
+  ] };
+  const s = sentencesOf(pt as any);
+  const texts = s.map((x) => x.text);
+  check(JSON.stringify(texts) === JSON.stringify(['Rapor Başlığı', 'Dr. Ayşe geldi.', 'Toplantı 3.5 saat sürdü ve herkes katıldı.', 'Sonra "Bitti!" dedi.', 'Madde 3. bölümde yazılı olan uygulanır.', 'İkinci paragraf burada başlar ve tek cümledir.']), `speak: sentences (${JSON.stringify(texts)})`);
+  const two = s[2]?.rects ?? [];
+  check(two.length === 2 && two[0].y === 100 && two[1].y === 113 && two[0].x > 100 && two[1].x === 56 && two[1].width < 60, 'speak: a sentence over two lines has its part of each line');
+  check(looksTurkish('Bu belge şirketin yıllık raporudur ve çok önemlidir.') && !looksTurkish('This is the annual report of the company and it is very important.'), 'speak: Turkish is told from English');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

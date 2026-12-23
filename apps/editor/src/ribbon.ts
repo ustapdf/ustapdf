@@ -12,6 +12,7 @@ import { LAYOUTS } from './status';
 import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
+import { canRead, reading, toggleReading } from './speak';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -62,6 +63,9 @@ const CATS: Record<Cat, Group[]> = {
       { act: 'snap', label: t.snap, tip: t.snapTip, icon: 'snap', run: () => toggleAid('snap'), on: () => aids.snap },
       { act: 'noguides', label: t.clearGuides, icon: 'trash', run: () => clearGuides(), off: () => !hasGuides() },
     ] },
+    ...(canRead() ? [{ title: t.g_read, items: [
+      { act: 'read', label: t.readAloud, tip: t.readTip, icon: 'speak', big: true, run: () => toggleReading(), on: () => reading(), off: none },
+    ] } as Group] : []),
     { title: t.g_window, items: [
       { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
     ] },

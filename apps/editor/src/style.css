@@ -232,6 +232,10 @@ h4 { font-size: 12px; margin: 10px 0 6px; text-transform: uppercase; letter-spac
 button.link { border: none; background: none; padding: 0 3px; color: var(--muted); }
 button.link:hover { color: var(--danger); }
 .page .hl.search { background: rgba(255, 200, 0, .3); outline: none; }
+.page .hl.speak { background: rgba(30, 99, 214, .22); outline: none; border-radius: 2px; }
+.readbar { position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+.readbar button { min-width: 32px; }
+.readbar select { max-width: 190px; }
 ul.tree li > a:hover { color: var(--accent); }
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 

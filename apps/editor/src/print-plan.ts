@@ -37,3 +37,119 @@ export function printPlan(pages: PrintPage[]): PrintPlan {
   ].join('\n');
   return { dpi, jpeg: long, css, pages: out };
 }
+
+/* ---- the print window: which pages, on what paper, how large ---- */
+
+export type Paper = 'own' | 'A4' | 'A3' | 'A5' | 'Letter' | 'Legal';
+/** Paper sizes in millimetres, upright. */
+export const PAPERS: Record<Exclude<Paper, 'own'>, [number, number]> = { A4: [210, 297], A3: [297, 420], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
+export const PER_SHEET = [1, 2, 4, 6, 9, 16] as const;
+const MM = 72 / 25.4;
+
+export interface PrintSettings {
+  printer: string;
+  copies: number; collate: boolean; duplex: 'simplex' | 'long' | 'short';
+  range: 'all' | 'current' | 'custom'; custom: string; subset: 'all' | 'odd' | 'even'; reverse: boolean;
+  /** 'own': every page on paper of its own size (PDF printers); otherwise the pages are placed on this paper */
+  paper: Paper; orientation: 'auto' | 'portrait' | 'landscape';
+  scale: 'fit' | 'shrink' | 'actual' | 'custom'; percent: number;
+  perSheet: number; /** unprinted edge, mm */ margin: number;
+  gray: boolean; quality: 150 | 200 | 300;
+}
+export const DEFAULT_SETTINGS: PrintSettings = { printer: '', copies: 1, collate: true, duplex: 'simplex', range: 'all', custom: '', subset: 'all', reverse: false, paper: 'A4', orientation: 'auto', scale: 'fit', percent: 100, perSheet: 1, margin: 5, gray: false, quality: 200 };
+
+/** Settings as they were saved, with anything unknown or out of range put back to the default. */
+export function cleanSettings(x: unknown): PrintSettings {
+  const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>, d = DEFAULT_SETTINGS;
+  const one = <T>(v: unknown, of: readonly T[], or: T) => (of.includes(v as T) ? (v as T) : or);
+  const num = (v: unknown, lo: number, hi: number, or: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : or);
+  return {
+    printer: typeof o.printer === 'string' ? o.printer : '',
+    copies: Math.round(num(o.copies, 1, 999, 1)), collate: o.collate !== false, duplex: one(o.duplex, ['simplex', 'long', 'short'] as const, d.duplex),
+    range: one(o.range, ['all', 'current', 'custom'] as const, d.range), custom: typeof o.custom === 'string' ? o.custom : '', subset: one(o.subset, ['all', 'odd', 'even'] as const, d.subset), reverse: o.reverse === true,
+    paper: one(o.paper, ['own', 'A4', 'A3', 'A5', 'Letter', 'Legal'] as const, d.paper), orientation: one(o.orientation, ['auto', 'portrait', 'landscape'] as const, d.orientation),
+    scale: one(o.scale, ['fit', 'shrink', 'actual', 'custom'] as const, d.scale), percent: Math.round(num(o.percent, 10, 400, 100)),
+    perSheet: one(o.perSheet, PER_SHEET as readonly number[], 1), margin: num(o.margin, 0, 30, d.margin),
+    gray: o.gray === true, quality: one(o.quality, [150, 200, 300] as const, d.quality),
+  };
+}
+
+/** "1-3, 5, 8-" → page numbers in the order written; null when the text is not a page list or names a page that does not exist. */
+export function parseRange(text: string, total: number): number[] | null {
+  const out: number[] = [];
+  for (const part of text.split(/[,;]/).map((s) => s.trim()).filter(Boolean)) {
+    const m = /^(\d+)?\s*(-)?\s*(\d+)?$/.exec(part);
+    if (!m || (!m[1] && !m[3])) return null;
+    const a = m[1] ? Number(m[1]) : 1, b = m[2] ? (m[3] ? Number(m[3]) : total) : a;
+    if (!m[2] && m[3]) return null;
+    if (a < 1 || b < 1 || a > total || b > total) return null;
+    for (let p = a; a <= b ? p <= b : p >= b; p += a <= b ? 1 : -1) out.push(p);
+  }
+  return out.length ? out : null;
+}
+
+/** The pages to print, in printing order (1-based); null when the written range is not valid. */
+export function pickPages(s: Pick<PrintSettings, 'range' | 'custom' | 'subset' | 'reverse'>, total: number, current: number): number[] | null {
+  let pages = s.range === 'all' ? Array.from({ length: total }, (_, i) => i + 1) : s.range === 'current' ? [Math.min(total, Math.max(1, current))] : parseRange(s.custom, total);
+  if (!pages) return null;
+  // odd and even are the page's own number, as on the paper of a double-sided original
+  if (s.subset !== 'all') pages = pages.filter((p) => (p % 2 === 1) === (s.subset === 'odd'));
+  return s.reverse ? pages.reverse() : pages;
+}
+
+export interface Placement { /** 1-based page */ page: number; x: number; y: number; width: number; height: number }
+export interface Sheet {
+  /** the sheet as it is read, in points; `turned`: it is read sideways, so it goes onto upright paper turned by 90° */
+  width: number; height: number; turned: boolean; items: Placement[];
+  /** the paper the printer is asked for, upright, in points */
+  paperWidth: number; paperHeight: number;
+}
+
+const grid = (n: number): [number, number] => (n === 2 ? [1, 2] : n === 4 ? [2, 2] : n === 6 ? [2, 3] : n === 9 ? [3, 3] : n === 16 ? [4, 4] : [1, 1]);
+
+/** Where each page goes. `pages` are all pages of the document; `picked` the ones to print, in order. */
+export function layoutSheets(pages: PrintPage[], picked: number[], s: Pick<PrintSettings, 'paper' | 'orientation' | 'scale' | 'percent' | 'perSheet' | 'margin'>): Sheet[] {
+  if (s.paper === 'own') return picked.map((p) => { const { width, height } = pages[p - 1]; return { width, height, turned: false, paperWidth: width, paperHeight: height, items: [{ page: p, x: 0, y: 0, width, height }] }; });
+  const [pw, ph] = PAPERS[s.paper].map((mm) => mm * MM), m = Math.min(s.margin * MM, pw / 4);
+  const sheet = (wide: boolean): Sheet => ({ width: wide ? ph : pw, height: wide ? pw : ph, turned: wide, paperWidth: pw, paperHeight: ph, items: [] });
+  const fit = (w: number, h: number, aw: number, ah: number) => Math.min(aw / w, ah / h);
+  const out: Sheet[] = [];
+  if (s.perSheet <= 1) {
+    for (const p of picked) {
+      const { width, height } = pages[p - 1];
+      const sh = sheet(s.orientation === 'auto' ? width > height : s.orientation === 'landscape');
+      const f = fit(width, height, sh.width - 2 * m, sh.height - 2 * m);
+      const k = s.scale === 'fit' ? f : s.scale === 'shrink' ? Math.min(1, f) : s.scale === 'custom' ? s.percent / 100 : 1;
+      sh.items.push({ page: p, x: (sh.width - width * k) / 2, y: (sh.height - height * k) / 2, width: width * k, height: height * k });
+      out.push(sh);
+    }
+    return out;
+  }
+  // several pages on a sheet: always fitted into their cell; "auto" takes the way round that shows the pages larger
+  const [c0, r0] = grid(s.perSheet), first = pages[picked[0] - 1] ?? { width: pw, height: ph }, gap = 2 * MM;
+  const cell = (wide: boolean) => { const sh = sheet(wide), [cols, rows] = wide ? [r0, c0] : [c0, r0]; return { cols, rows, w: (sh.width - 2 * m - gap * (cols - 1)) / cols, h: (sh.height - 2 * m - gap * (rows - 1)) / rows }; };
+  const wide = s.orientation === 'auto' ? fit(first.width, first.height, cell(true).w, cell(true).h) > fit(first.width, first.height, cell(false).w, cell(false).h) : s.orientation === 'landscape';
+  const g = cell(wide);
+  for (let i = 0; i < picked.length; i += s.perSheet) {
+    const sh = sheet(wide);
+    picked.slice(i, i + s.perSheet).forEach((p, j) => {
+      const { width, height } = pages[p - 1], k = fit(width, height, g.w, g.h);
+      const cx = m + (j % g.cols) * (g.w + gap), cy = m + Math.floor(j / g.cols) * (g.h + gap);
+      sh.items.push({ page: p, x: cx + (g.w - width * k) / 2, y: cy + (g.h - height * k) / 2, width: width * k, height: height * k });
+    });
+    out.push(sh);
+  }
+  return out;
+}
+
+/** Pixels per point for a sheet: the chosen quality, coarser for a long job and for very large paper. */
+export function sheetScale(sheet: Sheet, quality: number, sheets: number): number {
+  const dpi = sheets > 60 ? Math.min(quality, 150) : sheets > 30 ? Math.min(quality, 200) : quality;
+  return Math.min(dpi / 72, Math.sqrt(MAX_PIXELS / Math.max(1, sheet.width * sheet.height)));
+}
+
+/** The print style sheet for sheets given as upright paper sizes: one printed page per sheet, nothing else on the paper. */
+export function sheetCss(sheets: { paperWidth: number; paperHeight: number }[]): { css: string; cls: string[] } {
+  const plan = printPlan(sheets.map((s) => ({ width: s.paperWidth, height: s.paperHeight })));
+  return { css: plan.css, cls: plan.pages.map((p) => p.cls) };
+}

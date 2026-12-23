@@ -218,6 +218,39 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(poster < 200 / 72 && 2384 * 3370 * poster * poster <= 16e6 + 1, 'print: a poster-sized page stays within the picture limit');
 }
 
+/* ---- the print window: pages, paper, scaling */
+{
+  const { parseRange, pickPages, layoutSheets, sheetScale, sheetCss, cleanSettings, DEFAULT_SETTINGS } = await import('../src/print-plan');
+  const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b), near = (a: number, b: number) => Math.abs(a - b) < 0.01;
+  check(eq(parseRange('1-3, 5', 9), [1, 2, 3, 5]) && eq(parseRange('7-', 9), [7, 8, 9]) && eq(parseRange('-2', 9), [1, 2]) && eq(parseRange('3-1;9', 9), [3, 2, 1, 9]), 'print: a written page range is read, open ends and backwards included');
+  check(parseRange('', 9) === null && parseRange('a', 9) === null && parseRange('0', 9) === null && parseRange('4-12', 9) === null && parseRange('1 2', 9) === null && parseRange('-', 9) === null, 'print: a range that is not one, or names a missing page, is refused');
+  const pick = (o: object) => pickPages({ range: 'all', custom: '', subset: 'all', reverse: false, ...o } as any, 5, 3);
+  check(eq(pick({}), [1, 2, 3, 4, 5]) && eq(pick({ range: 'current' }), [3]) && eq(pick({ subset: 'odd' }), [1, 3, 5]) && eq(pick({ subset: 'even', reverse: true }), [4, 2]) && eq(pick({ range: 'custom', custom: '2-4', subset: 'odd' }), [3]) && pick({ range: 'custom', custom: 'x' }) === null && eq(pick({ range: 'current', subset: 'even' }), []), 'print: all, current, range, odd/even and reverse choose the pages');
+  const a4 = { width: 595.28, height: 841.89 }, wide = { width: 841.89, height: 595.28 }, a3 = { width: 841.89, height: 1190.55 };
+  const base = { ...DEFAULT_SETTINGS, margin: 0 };
+  let sh = layoutSheets([a4, wide], [1, 2], base);
+  check(sh.length === 2 && !sh[0].turned && sh[1].turned && near(sh[1].width, 841.89) && near(sh[1].paperWidth, 595.28) && near(sh[1].paperHeight, 841.89) && near(sh[0].items[0].width, 595.28) && near(sh[1].items[0].x, 0), 'print: a sideways page is read sideways on upright paper, each filling its sheet');
+  sh = layoutSheets([a3], [1], base);
+  check(near(sh[0].items[0].width, 595.28) && Math.abs(sh[0].items[0].height - 841.89) < 0.2, 'print: fit shrinks a larger page to the paper');
+  sh = layoutSheets([a3], [1], { ...base, scale: 'actual' });
+  check(near(sh[0].items[0].width, 841.89) && sh[0].items[0].x < 0 && near(sh[0].items[0].x + sh[0].items[0].width / 2, 595.28 / 2), 'print: actual size keeps the size and centres the page, even when it is cut off');
+  const a5 = { width: 419.53, height: 595.28 };
+  check(near(layoutSheets([a5], [1], { ...base, scale: 'shrink' })[0].items[0].width, 419.53) && near(layoutSheets([a3], [1], { ...base, scale: 'shrink' })[0].items[0].width, 595.28) && near(layoutSheets([a5], [1], { ...base, scale: 'custom', percent: 50 })[0].items[0].width, 209.765), 'print: shrink only makes smaller; a custom scale is a percentage');
+  sh = layoutSheets([a4], [1], { ...base, margin: 10 });
+  check(sh[0].items[0].x > 28 && sh[0].items[0].y >= 28.3 && sh[0].items[0].width < 595.28 - 56, 'print: the margin is kept free when fitting');
+  sh = layoutSheets([a4, a4, a4], [1, 2, 3], { ...base, perSheet: 2 });
+  check(sh.length === 2 && sh[0].turned && sh[0].items.length === 2 && sh[1].items.length === 1 && sh[0].items[0].x < sh[0].items[1].x && near(sh[0].items[0].y, sh[0].items[1].y), 'print: two upright pages side by side on a sideways sheet, the rest on the next');
+  sh = layoutSheets(Array.from({ length: 5 }, () => a4), [1, 2, 3, 4, 5], { ...base, perSheet: 4 });
+  check(sh.length === 2 && !sh[0].turned && sh[0].items[1].x > sh[0].items[0].x && sh[0].items[2].y > sh[0].items[0].y && sh[0].items.every((i) => i.x >= -0.01 && i.y >= -0.01 && i.x + i.width <= sh[0].width + 0.01 && i.y + i.height <= sh[0].height + 0.01), 'print: four on a sheet go left to right, then down, inside the sheet');
+  sh = layoutSheets([a3, wide], [2, 1], { ...base, paper: 'own', perSheet: 4, scale: 'custom', percent: 30 });
+  check(sh.length === 2 && near(sh[0].paperWidth, 841.89) && near(sh[1].paperHeight, 1190.55) && !sh[0].turned && near(sh[0].items[0].width, 841.89), 'print: own size puts every page on paper of its size, whatever else is set');
+  check(near(sheetScale(sh[0], 300, 1), 300 / 72) && near(sheetScale(sh[0], 300, 40), 200 / 72) && near(sheetScale(sh[0], 300, 61), 150 / 72) && near(sheetScale(sh[0], 150, 1), 150 / 72) && sheetScale({ ...sh[0], width: 5000, height: 5000 }, 300, 1) < 1, 'print: quality is kept for a short job and lowered for a long one or a huge sheet');
+  const css = sheetCss(layoutSheets([a4, wide], [1, 2], base));
+  check(css.cls[0] === css.cls[1] && css.css.includes('size: 595.28pt 841.89pt') && !css.css.includes('size: 841.89pt'), 'print: every sheet is sent as the same upright paper');
+  const c = cleanSettings({ printer: 7, copies: 5000, paper: 'B5', perSheet: 3, margin: -4, quality: 999, gray: 'yes', duplex: 'long', scale: 'actual' });
+  check(c.printer === '' && c.copies === 999 && c.paper === 'A4' && c.perSheet === 1 && c.margin === 0 && c.quality === 200 && c.gray === false && c.duplex === 'long' && c.scale === 'actual' && eq(cleanSettings(null), DEFAULT_SETTINGS), 'print: saved settings that make no sense fall back to the defaults');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

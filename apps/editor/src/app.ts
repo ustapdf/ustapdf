@@ -93,6 +93,9 @@ export interface DesktopApi {
   certStoreList?(): Promise<{ id: string; subject: string; issuer: string; notAfter: string; der: string }[]>;
   certStoreChain?(id: string): Promise<string[]>;
   certStoreSign?(id: string, digestB64: string): Promise<string>;
+  /** installed printers, and printing the page as it is laid out for print straight to one of them (no system window) */
+  printers?(): Promise<{ name: string; label: string; isDefault: boolean }[]>;
+  print?(o: { printer: string; copies: number; collate: boolean; duplex: 'simplex' | 'long' | 'short'; gray: boolean; paper: string | { width: number; height: number } }): Promise<{ ok: boolean; reason?: string }>;
   /** newest release after this build, from GitHub */
   updateCheck?(): Promise<{ current: string; latest: { version: string; name: string; notes: string; url: string; date: string; /** what updating does on this installation; absent: the release has no file for it */ install?: { kind: 'win-setup' | 'win-portable' | 'appimage' | 'deb' | 'mac'; name: string; size: number; restarts: boolean } } | null }>;
   /** download the update found by updateCheck and compare its checksum; then install it (the app quits when the result says restart) */

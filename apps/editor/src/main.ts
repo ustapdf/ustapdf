@@ -24,6 +24,7 @@ import { connectDialog } from './connect';
 import { initUpdates } from './update';
 import { initTasks, offerScan } from './tasks';
 import { canPrint, printDocument } from './print';
+import { initDefaultApp } from './default-app';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
@@ -388,6 +389,7 @@ window.addEventListener('beforeunload', (e) => {
 initWatchedFolders();
 watchBridge();
 initUpdates();
+initDefaultApp();
 // the MCP bridge talks to a local UstaPDF MCP server; a phone has none
 if (isAndroid) bridgePill.remove();
 else startBridge((on, v) => {

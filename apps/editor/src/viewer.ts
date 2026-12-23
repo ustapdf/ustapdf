@@ -2,7 +2,7 @@
 import type { DocEntry, Rect } from '@ustapdf/core';
 import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
-import { engine, pdfjs, ws } from './host';
+import { ASSET_BASE, engine, pdfjs, ws } from './host';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -438,7 +438,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
     v.el.insertBefore(div, v.el.querySelector('.overlay'));
     const viewport = vp.clone({ dontFlip: true });
     const layer = new pdfjs.AnnotationLayer({ div, page: v.proxy, viewport, linkService, accessibilityManager: null, annotationCanvasMap, annotationEditorUIManager: null, structTreeLayer: null } as any);
-    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: true, imageResourcesPath: '', enableScripting: false, hasJSActions: false } as any);
+    await layer.render({ annotations, viewport, div, page: v.proxy, linkService, renderForms: true, imageResourcesPath: `${ASSET_BASE}pdfjs/images/`, enableScripting: false, hasJSActions: false } as any);
     wireForm(div, annotations);
     if (pendingFocus?.page === v.n && views[v.n - 1] === v) {
       const el = div.querySelector<HTMLInputElement>(`[data-element-id="${CSS.escape(pendingFocus.id)}"]`);
@@ -687,8 +687,8 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'pen', 'field']);
-const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field']);
+const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot']);
 
 export function updateOverlays() {
   // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
@@ -817,10 +817,11 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
       const size = tiny(r) ? { x: r.x, y: r.y, width: 150 } : { x: r.x, y: r.y, width: r.width, height: r.height };
       return void run('add_image', { pages, base64, ...size }, { quiet: true });
     }
-    case 'signature': {
-      const png = await signaturePad();
+    case 'signature':
+    case 'initials': {
+      const png = await signaturePad(tool);
       if (!png) return;
-      const width = tiny(r) ? 160 : r.width;
+      const width = tiny(r) ? (tool === 'initials' ? 60 : 160) : r.width;
       return void run('add_image', { pages, base64: toBase64(png), x: r.x, y: r.y, width }, { quiet: true });
     }
     case 'model3d':
@@ -934,6 +935,17 @@ async function drawField(v: PageView, drawnRect: Rect) {
 async function clickTool(tool: string, v: PageView, x: number, y: number) {
   const page = v.n;
   switch (tool) {
+    case 'check':
+    case 'cross':
+    case 'dot': {
+      // the marks people put in the boxes of a printed form: about the size of the text, in ink colour
+      const s = Math.max(6, app.fontSize * 0.75), stroke = app.color === '#e53935' ? '#111111' : app.color, strokeWidth = Math.max(1, s / 7);
+      const shapes = tool === 'check' ? [{ type: 'polyline', points: [[x - s * 0.5, y], [x - s * 0.15, y + s * 0.4], [x + s * 0.55, y - s * 0.5]], stroke, strokeWidth }]
+        : tool === 'cross' ? [{ type: 'line', x1: x - s * 0.45, y1: y - s * 0.45, x2: x + s * 0.45, y2: y + s * 0.45, stroke, strokeWidth }, { type: 'line', x1: x - s * 0.45, y1: y + s * 0.45, x2: x + s * 0.45, y2: y - s * 0.45, stroke, strokeWidth }]
+          : [{ type: 'ellipse', x: x - s * 0.3, y: y - s * 0.3, width: s * 0.6, height: s * 0.6, stroke, fill: stroke, strokeWidth: 0.5 }];
+      await run('add_shapes', { pages: String(page), shapes }, { quiet: true });
+      return;
+    }
     case 'text':
       return inlineText(v, x, y);
     case 'note': {
@@ -1188,7 +1200,7 @@ function simplify(pts: [number, number][]): [number, number][] {
 
 /* ------------------------------------------------------------------ signature pad */
 
-export function signaturePad(): Promise<Uint8Array | null> {
+export function signaturePad(kind: 'signature' | 'initials' = 'signature'): Promise<Uint8Array | null> {
   return new Promise((resolve) => {
     const W = 460, H = 180;
     const c = h('canvas', { class: 'sigpad', width: W * 2, height: H * 2, style: { width: `${W}px`, height: `${H}px` } }) as HTMLCanvasElement;
@@ -1211,12 +1223,43 @@ export function signaturePad(): Promise<Uint8Array | null> {
     });
     c.addEventListener('pointerup', () => { drawing = false; });
     let result: Uint8Array | null = null;
-    const saved = localStorage.getItem('ustapdf.signature');
-    const body = h('div', { style: { display: 'grid', gap: '8px' } }, h('span', {}, t.signHere), c,
+    const KEY = kind === 'initials' ? 'ustapdf.initials' : 'ustapdf.signature';
+    const saved = localStorage.getItem(KEY);
+    const wipe = () => { g.clearRect(0, 0, W, H); any = false; minX = W; minY = H; maxX = 0; maxY = 0; };
+    const useAll = (x: number, y: number, w: number, hh: number) => { any = true; minX = Math.max(0, x); minY = Math.max(0, y); maxX = Math.min(W, x + w); maxY = Math.min(H, y + hh); };
+    // a typed name, written in a handwriting face
+    const typed = h('input', { type: 'text', placeholder: t.signType, 'aria-label': t.signType, style: { flex: '1', minWidth: '0' }, oninput: () => {
+      wipe();
+      const s = typed.value.trim();
+      if (!s) return;
+      let size = kind === 'initials' ? 96 : 64;
+      const face = (px: number) => `italic ${px}px "Segoe Script", "Brush Script MT", "Lucida Handwriting", "Apple Chancery", cursive`;
+      g.font = face(size);
+      while (size > 18 && g.measureText(s).width > W - 30) { size -= 4; g.font = face(size); }
+      const w = g.measureText(s).width;
+      g.fillStyle = g.strokeStyle as string; g.textBaseline = 'middle';
+      g.fillText(s, (W - w) / 2, H / 2);
+      useAll((W - w) / 2 - 6, H / 2 - size * 0.8, w + 12, size * 1.6);
+    } }) as HTMLInputElement;
+    const fromImage = async () => {
+      const [f] = await pickFiles('image/png,image/jpeg,.png,.jpg,.jpeg');
+      if (!f) return;
+      const img = new Image(), url = URL.createObjectURL(f);
+      try {
+        await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+        wipe(); typed.value = '';
+        const k = Math.min((W - 20) / img.width, (H - 20) / img.height), w = img.width * k, hh = img.height * k;
+        g.drawImage(img, (W - w) / 2, (H - hh) / 2, w, hh);
+        useAll((W - w) / 2, (H - hh) / 2, w, hh);
+      } catch { toast(t.signImageBad, true); } finally { URL.revokeObjectURL(url); }
+    };
+    const body = h('div', { style: { display: 'grid', gap: '8px' } }, h('span', {}, kind === 'initials' ? t.signInitialsHere : t.signHere), c,
+      h('div', { class: 'row' }, typed, h('button', { onclick: () => { void fromImage(); } }, t.signFromImage)),
       h('div', { class: 'row' },
-        h('button', { onclick: () => { g.clearRect(0, 0, W, H); any = false; minX = W; minY = H; maxX = 0; maxY = 0; } }, t.clearPad),
-        saved ? h('button', { onclick: async () => { result = Uint8Array.from(atob(saved), (ch) => ch.charCodeAt(0)); (document.querySelector('.modal .primary') as HTMLElement)?.click(); } }, lang === 'tr' ? 'Kayıtlı imzayı kullan' : 'Use saved signature') : null));
-    void modal(t.t_signature, body, [
+        h('button', { onclick: () => { wipe(); typed.value = ''; } }, t.clearPad),
+        saved ? h('button', { onclick: async () => { result = Uint8Array.from(atob(saved), (ch) => ch.charCodeAt(0)); (body.closest('.modal')?.querySelector('.primary') as HTMLElement)?.click(); } }, kind === 'initials' ? t.signUseSavedInitials : t.signUseSaved) : null,
+        saved ? h('button', { onclick: (e: Event) => { localStorage.removeItem(KEY); (e.currentTarget as HTMLElement).previousElementSibling?.remove(); (e.currentTarget as HTMLElement).remove(); } }, t.signForget) : null));
+    void modal(kind === 'initials' ? t.t_initials : t.t_signature, body, [
       { label: t.close },
       {
         label: t.useSignature, primary: true,
@@ -1232,7 +1275,7 @@ export function signaturePad(): Promise<Uint8Array | null> {
           out.getContext('2d')!.drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
           const blob: Blob = await new Promise((r) => out.toBlob((b) => r(b!), 'image/png'));
           result = new Uint8Array(await blob.arrayBuffer());
-          try { localStorage.setItem('ustapdf.signature', btoa(String.fromCharCode(...result))); } catch { /* quota */ }
+          try { let bin = ''; for (const x of result) bin += String.fromCharCode(x); localStorage.setItem(KEY, btoa(bin)); } catch { /* quota */ }
         },
       },
     ]).then(() => resolve(result));

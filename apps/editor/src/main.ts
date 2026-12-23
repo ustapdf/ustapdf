@@ -30,6 +30,7 @@ import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
 import { initRecovery } from './recovery';
 import { findNext, mountFind, openFind } from './find';
 import { applyPrefs, showPrefs } from './prefs';
+import { mountContextMenus } from './context';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -311,8 +312,11 @@ function redo() {
 }
 
 mountFind(searchInput, viewwrap);
+mountContextMenus(viewer, thumbs, { print: () => { void printDocument(); }, find: () => openFind() });
 
 /* ------------------------------------------------------------------ keyboard */
+
+const TOOL_KEYS: Record<string, ToolName> = { v: 'select', t: 'text', e: 'edittext', u: 'highlight', n: 'note', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', i: 'image', s: 'signature', k: 'link', x: 'eraser' };
 
 document.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement).tagName;
@@ -323,6 +327,8 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); void openDialog(); return; }
   if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); void printDocument(); return; }
   if (mod && e.key === ',') { e.preventDefault(); showPrefs(); return; }
+  if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); if (ws.activeId) closeDoc(ws.activeId); return; }
+  if (mod && e.key === 'Tab' && ws.list().length > 1) { e.preventDefault(); const l = ws.list(), i = l.findIndex((d) => d.id === ws.activeId); ws.activate(l[(i + (e.shiftKey ? -1 : 1) + l.length) % l.length].id, 'ui'); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
@@ -339,6 +345,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Delete' && app.selPages.size) { void deleteSelected(); return; }
   if (e.key === 'Escape') { app.setTool('select'); return; }
   if (!mod && !e.altKey && e.key.toLowerCase() === 'h') { app.setTool(app.tool === 'hand' ? 'select' : 'hand'); return; }
+  // one key for the tools used most; restricted documents refuse what their author does not allow, as with the buttons
+  const quick = !mod && !e.altKey && !e.shiftKey && activeDoc() ? TOOL_KEYS[e.key.toLowerCase()] : undefined;
+  if (quick) { e.preventDefault(); app.setTool(app.tool === quick ? 'select' : quick); return; }
   if (e.key === ' ' && !e.repeat) { e.preventDefault(); document.body.classList.add('space-pan'); return; }
   if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !mod)) { e.preventDefault(); stepPage(1); return; }
   if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !mod)) { e.preventDefault(); stepPage(-1); return; }

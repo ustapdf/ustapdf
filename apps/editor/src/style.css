@@ -581,3 +581,12 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .markrow[data-drop=before] { border-top-color: var(--accent); }
 .markrow[data-drop=after] { border-bottom-color: var(--accent); }
 .markrow[data-drop=child] { background: rgba(128, 128, 128, .18); }
+
+/* comments list */
+.cfilters { display: grid; gap: 4px; margin-bottom: 8px; }
+.cfilters select, .cfilters input { width: 100%; font-size: 12px; }
+ul.tree.comments { padding-left: 0; }
+.comment { border-bottom: 1px solid var(--line); padding: 6px 0; display: grid; gap: 2px; }
+.comment .chead { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.comment small { color: var(--muted); }
+.comment .ctext { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -298,6 +298,18 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(names(o.markIndent(base, [2])) === 'A B(B1 B2 C)' && o.markIndent(base, [0]) === base && names(o.markOutdent(base, [1, 0])) === 'A B(B2) B1 C' && o.markOutdent(base, [0]) === base && o.markCount(base) === 5, 'bookmarks: one level deeper goes under the one above, one level up comes after its parent');
 }
 
+/* ---- the comments list: order and filters */
+{
+  const { commentView, commentFacets, DEFAULT_VIEW } = await import('../src/comment-list');
+  const c = (page: number, index: number, type: string, author?: string, modified?: string, contents?: string, y = 0) => ({ page, index, type, author, modified, contents, rect: { x: 0, y, width: 1, height: 1 } });
+  const list = [c(2, 0, 'Text', 'Zeynep', '2026-03-01T10:00:00.000Z', 'İkinci sayfa notu'), c(1, 1, 'Highlight', 'Ali', '2026-05-01T10:00:00.000Z', 'önemli', 300), c(1, 0, 'Text', undefined, undefined, 'tarihsiz', 100), c(3, 0, 'Highlight', 'Çağrı', '2026-04-01T10:00:00.000Z')];
+  const ids = (v: object) => commentView(list, { ...DEFAULT_VIEW, ...v } as any, 'tr').map((x) => `${x.page}.${x.index}`).join(' ');
+  check(ids({}) === '1.0 1.1 2.0 3.0' && ids({ sort: 'date' }) === '1.1 3.0 2.0 1.0' && ids({ sort: 'author' }) === '1.1 3.0 2.0 1.0' && ids({ sort: 'type' }) === '1.1 3.0 1.0 2.0', 'comments: by page as read, newest first with undated last, by author in Turkish order, by kind');
+  check(ids({ type: 'Text' }) === '1.0 2.0' && ids({ author: 'Ali' }) === '1.1' && ids({ text: 'İKİNCİ' }) === '2.0' && ids({ text: 'zeynep' }) === '2.0' && ids({ type: 'Text', text: 'yok' }) === '', 'comments: kind, author and text filters work together, case folded the Turkish way');
+  const f = commentFacets(list, 'tr');
+  check(f.types.join() === 'Highlight,Text' && f.authors.join() === 'Ali,Çağrı,Zeynep' && list[0].page === 2, 'comments: the kinds and authors to choose from are listed once, and the list given is left as it was');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

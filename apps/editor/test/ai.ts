@@ -285,6 +285,19 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(got.length === 2 && timers.size === 0, 'frames: a cancelled frame never runs');
 }
 
+/* ---- editing the bookmark tree */
+{
+  const o = await import('../src/outline-edit');
+  const names = (items: any[]): string => items.map((i) => i.title + (i.children ? `(${names(i.children)})` : '')).join(' ');
+  const base = [{ title: 'A', page: 1 }, { title: 'B', page: 2, children: [{ title: 'B1', page: 3 }, { title: 'B2', page: 4 }] }, { title: 'C', page: 5 }];
+  check(names(o.markAdd(base, { title: 'N', page: 9 })) === 'A B(B1 B2) C N' && names(o.markAdd(base, { title: 'N', page: 9 }, [1, 0])) === 'A B(B1 N B2) C' && names(base) === 'A B(B1 B2) C', 'bookmarks: a new one goes to the end or after another, and the tree given is not touched');
+  check(names(o.markRename(base, [1, 1], ' X ')) === 'A B(B1 X) C' && names(o.markRename(base, [0], '  ')) === 'A B(B1 B2) C' && names(o.markRemove(base, [1])) === 'A C' && names(o.markRemove(base, [1, 0])) === 'A B(B2) C', 'bookmarks: rename and delete, a sub-tree goes with its bookmark');
+  check(names(o.markMove(base, [0], [2], 'after')) === 'B(B1 B2) C A' && names(o.markMove(base, [2], [0], 'before')) === 'C A B(B1 B2)' && names(o.markMove(base, [0], [1, 0], 'child')) === 'B(B1(A) B2) C' && names(o.markMove(base, [1, 1], [0], 'before')) === 'B2 A B(B1) C', 'bookmarks: moving before, after and into another keeps the rest in order');
+  check(o.markMove(base, [1], [1, 0], 'child') === base && o.markMove(base, [1], [1], 'after') === base && o.markMove(base, [7], [0], 'after') === base, 'bookmarks: a bookmark cannot be moved into itself, and a missing one changes nothing');
+  check(names(o.markStep(base, [0], 1)) === 'B(B1 B2) A C' && names(o.markStep(base, [2], -1)) === 'A C B(B1 B2)' && o.markStep(base, [0], -1) === base && o.markStep(base, [2], 1) === base, 'bookmarks: up and down stop at the ends');
+  check(names(o.markIndent(base, [2])) === 'A B(B1 B2 C)' && o.markIndent(base, [0]) === base && names(o.markOutdent(base, [1, 0])) === 'A B(B2) B1 C' && o.markOutdent(base, [0]) === base && o.markCount(base) === 5, 'bookmarks: one level deeper goes under the one above, one level up comes after its parent');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

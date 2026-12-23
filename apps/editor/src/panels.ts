@@ -3,7 +3,8 @@ import { availableTools, document as docOps, forms, annotations, model3d as m3d,
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
-import { fileBytes, h, run, toast } from './ui';
+import { ask, fileBytes, h, menu, run, toast, type MenuItem } from './ui';
+import { markAdd, markAt, markCount, markIndent, markMove, markOutdent, markRemove, markRename, markStep, type Mark, type Path } from './outline-edit';
 import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
@@ -392,11 +393,46 @@ export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLEle
     h('section', id ? { id } : {}, h('h4', {}, `${title} (${n})`), n ? list() : h('div', { class: 'desc' }, '—'));
   const link = (text: string, fn: () => unknown) => h('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void fn(); } }, text);
   if (kind === 'outline') {
-    const outline = await docOps.getOutline(d.bytes).catch(() => []);
-    const count = (items: docOps.OutlineItem[]): number => items.reduce((a, i) => a + 1 + count(i.children ?? []), 0);
-    const tree = (items: docOps.OutlineItem[]): HTMLElement => h('ul', { class: 'tree' }, ...items.map((i) => h('li', {},
-      link(i.title, () => { if (i.page) app.goto(i.page); }), i.children?.length ? tree(i.children) : null)));
-    return section(t.outline, count(outline), () => tree(outline));
+    const outline = await docOps.getOutline(d.bytes).catch(() => []) as Mark[];
+    const save = (items: Mark[]) => { if (items !== outline) void run('set_outline', { items }, { quiet: true }); };
+    const selected = () => { const s = app.selection?.text.replace(/\s+/g, ' ').trim(); return s && s.length <= 80 ? s : ''; };
+    const add = async (after?: Path) => {
+      const title = await ask(t.markAdd, t.markTitle, selected() || `${t.page} ${app.page}`);
+      if (title?.trim()) save(markAdd(outline, { title: title.trim(), page: app.page }, after));
+    };
+    const rename = async (p: Path) => { const m = markAt(outline, p); const title = m && await ask(t.markRename, t.markTitle, m.title); if (m && title?.trim()) save(markRename(outline, p, title)); };
+    const actions = (p: Path, m: Mark): MenuItem[] => [
+      { label: t.markRename, onClick: () => rename(p) },
+      { label: t.markHere.replace('{page}', String(app.page)), disabled: m.page === app.page, onClick: () => { const out = markRename(outline, p, m.title); markAt(out, p)!.page = app.page; save(out); } },
+      { label: t.markAddAfter, onClick: () => add(p) },
+      { sep: true },
+      { label: t.markUp, disabled: p[p.length - 1] === 0, onClick: () => save(markStep(outline, p, -1)) },
+      { label: t.markDown, onClick: () => save(markStep(outline, p, 1)) },
+      { label: t.markIndent, disabled: p[p.length - 1] === 0, onClick: () => save(markIndent(outline, p)) },
+      { label: t.markOutdent, disabled: p.length < 2, onClick: () => save(markOutdent(outline, p)) },
+      { sep: true },
+      { label: t.del, onClick: () => save(markRemove(outline, p)) },
+    ];
+    let dragged: Path | undefined;
+    const where = (e: DragEvent, row: HTMLElement) => { const r = row.getBoundingClientRect(), y = (e.clientY - r.top) / r.height; return y < 0.3 ? 'before' : y > 0.7 ? 'after' : 'child'; };
+    const tree = (items: Mark[], at: Path): HTMLElement => h('ul', { class: 'tree marks' }, ...items.map((i, n) => {
+      const p = [...at, n];
+      const row = h('div', { class: 'markrow', draggable: 'true',
+        ondragstart: (e: DragEvent) => { dragged = p; e.dataTransfer?.setData('text/plain', i.title); },
+        ondragover: (e: DragEvent) => { if (!dragged) return; e.preventDefault(); row.dataset.drop = where(e, row); },
+        ondragleave: () => { delete row.dataset.drop; },
+        ondrop: (e: DragEvent) => { e.preventDefault(); const w = where(e, row); delete row.dataset.drop; if (dragged) save(markMove(outline, dragged, p, w)); dragged = undefined; },
+        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); menu(e.clientX, e.clientY, actions(p, i)); },
+        ondblclick: () => { void rename(p); } },
+      link(i.title, () => { if (i.page) app.goto(i.page); }),
+      i.page ? h('small', {}, String(i.page)) : null,
+      h('button', { class: 'link markmore', title: t.more, 'aria-label': t.more, onclick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom, actions(p, i)); } }, '⋯'));
+      return h('li', {}, row, i.children?.length ? tree(i.children, p) : null);
+    }));
+    const n = markCount(outline);
+    return h('section', {}, h('h4', {}, `${t.outline} (${n})`),
+      h('button', { class: 'markadd', onclick: () => { void add(); } }, `+ ${t.markAdd}`),
+      n ? tree(outline, []) : h('div', { class: 'desc' }, t.markNone));
   }
   if (kind === 'annotations') {
     const list = (await annotations.listAnnotations(d.bytes).catch(() => [])).filter((a) => a.type !== 'Widget' && a.type !== 'Popup');

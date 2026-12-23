@@ -570,3 +570,14 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .findhit small { color: var(--muted); white-space: nowrap; }
 .findhit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .findhit mark { background: #ffe066; color: #000; border-radius: 2px; }
+
+/* bookmarks that can be edited */
+.markadd { margin: 0 0 6px; font-size: 12px; }
+.markrow { display: flex; gap: 6px; align-items: baseline; border-radius: 4px; border: 1px solid transparent; }
+.markrow a { flex: 1; min-width: 0; }
+.markrow small { color: var(--muted); }
+.markrow .markmore { visibility: hidden; padding: 0 4px; }
+.markrow:hover .markmore, .markrow .markmore:focus-visible { visibility: visible; }
+.markrow[data-drop=before] { border-top-color: var(--accent); }
+.markrow[data-drop=after] { border-bottom-color: var(--accent); }
+.markrow[data-drop=child] { background: rgba(128, 128, 128, .18); }

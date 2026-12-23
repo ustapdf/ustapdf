@@ -43,7 +43,7 @@ async function main() {
   let failed = false;
 
   if (value('real')) lines.push(await realDocs(ctx, path.resolve(value('real')!), out));
-  else if (value('doclaynet')) lines.push(await docLayNet(ctx, path.resolve(value('doclaynet')!), Number(value('pages') ?? 0)));
+  else if (value('doclaynet')) lines.push(await docLayNet(ctx, path.resolve(value('doclaynet')!), Number(value('pages') ?? 0), path.join(out, 'doclaynet.json')));
   else {
     const only = value('only')?.split(','), id = value('id');
     const todo = plan().filter((d) => (!flag('quick') || !d.slow) && (!only || only.includes(d.kind)) && (!id || d.id.includes(id)));

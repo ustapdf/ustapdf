@@ -1,7 +1,7 @@
 {
   "name": "ustapdf",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "UstaPDF - AI-native, open-source PDF editor with an advanced MCP server",
   "license": "MIT",
   "type": "module",

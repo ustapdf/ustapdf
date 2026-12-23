@@ -161,14 +161,18 @@ async function scanDoc(ctx: ToolContext, r: Rng, id: string, o: { pages: number;
   return { id, kind: 'scan', note: o.note, bytes: await doc.save(), truth: { scanned: [...scanned].sort((a, b) => a - b) }, slow: o.pages > 300 };
 }
 
-async function orderDoc(ctx: ToolContext, r: Rng, id: string, o: { columns: number; set: FontSet; pages: number; headings: boolean; side?: boolean }): Promise<LabDoc> {
+async function orderDoc(ctx: ToolContext, r: Rng, id: string, o: { columns: number; set: FontSet; pages: number; headings: boolean; side?: boolean; /** headings in the text's own type, told by their number: "3.2 Title" */ numbered?: boolean; /** a bold running head and a foot on every page: not headings, and not part of the text */ running?: boolean; /** two notes in small type under a short rule at the foot of every page: read after the page's text, as text */ footnotes?: boolean }): Promise<LabDoc> {
   const doc = await PDFDocument.create();
   const f = await fontsOf(doc, ctx, o.set);
   const blocks: Block[] = [];
   const gap = 22;
+  const running = o.running ? sentence(r, vocab(f), 3).slice(0, -1) : ''; // (drawn from the seed only where it is used: the other documents stay what they were)
+  let section = 0;
+  const foot = o.footnotes ? H - M - 64 : H - M;
   for (let pn = 1; pn <= o.pages; pn++) {
     const page = doc.addPage([W, H]);
     let top0 = M;
+    if (o.running) { draw(page, running, M, 26, 9, f.bold); draw(page, `${running} ${pn}`, M, H - 30, 9, f.body); }
     if (pn === 1 && o.headings) {
       const title = `${sentence(r, vocab(f), 4).slice(0, -1)}`;
       draw(page, title, M, top0, 20, f.bold);
@@ -184,26 +188,72 @@ async function orderDoc(ctx: ToolContext, r: Rng, id: string, o: { columns: numb
       let top = top0;
       for (;;) {
         if (o.headings && r.chance(0.3)) {
-          const h = sentence(r, vocab(f), 3).slice(0, -1);
-          if (top + 24 + 3 * lead > H - M || f.bold.widthOfTextAtSize(h, 13) > cw) break;
-          draw(page, h, x, top + 4, 13, f.bold);
+          const h = o.numbered ? `${1 + (section >> 2)}.${1 + (section & 3)} ${sentence(r, vocab(f), 3).slice(0, -1)}` : sentence(r, vocab(f), 3).slice(0, -1);
+          if (top + 24 + 3 * lead > foot || f.bold.widthOfTextAtSize(h, 13) > cw * (o.numbered ? 0.8 : 1)) break;
+          section++;
+          if (o.numbered) draw(page, h, x, top + 8, size, f.body); else draw(page, h, x, top + 4, 13, f.bold);
           blocks.push({ type: 'h2', text: h, page: pn });
           top += 26;
         }
         const text = Array.from({ length: note ? 1 : r.int(2, 4) }, () => sentence(r, vocab(f), r.int(7, 12))).join(' ');
         const lines = wrap(text, f.body, size, cw);
-        if (top + lines.length * lead > H - M) break;
+        if (top + lines.length * lead > foot) break;
         lines.forEach((l, i) => draw(page, l, x, top + i * lead, size, f.body));
         blocks.push({ type: 'p', text, page: pn });
         top += lines.length * lead + 9;
       }
     }
+    if (o.footnotes) {
+      page.drawLine({ start: { x: M, y: M + 58 }, end: { x: M + 120, y: M + 58 }, thickness: 0.5, color: rgb(0.2, 0.2, 0.2) });
+      let top = H - M - 52;
+      for (let n = 1; n <= 2; n++) {
+        const text = `${n} ${sentence(r, vocab(f), r.int(8, 14))}`;
+        const lines = wrap(text, f.body, 8, W - 2 * M);
+        lines.forEach((l, i) => draw(page, l, M, top + i * 10.5, 8, f.body));
+        blocks.push({ type: 'p', text, page: pn });
+        top += lines.length * 10.5 + 3;
+      }
+    }
   }
-  return { id, kind: 'order', note: `${o.side ? 'side note beside the text' : `${o.columns} column(s)`}, ${o.pages} page(s), ${o.set}${o.headings ? ', headings' : ''}`, bytes: await doc.save(), truth: { blocks } };
+  return { id, kind: 'order', note: `${o.side ? 'side note beside the text' : `${o.columns} column(s)`}, ${o.pages} page(s), ${o.set}${o.headings ? `, ${o.numbered ? 'numbered ' : ''}headings` : ''}${o.running ? ', running head and foot' : ''}${o.footnotes ? ', footnotes' : ''}`, bytes: await doc.save(), truth: { blocks } };
+}
+
+/** Pieces of text that line up and are no table: a formula with its indices, a list with its markers set apart. */
+async function notTableDoc(ctx: ToolContext, r: Rng, id: string, o: { what: 'formula' | 'bullets' | 'numbers'; set: FontSet }): Promise<LabDoc> {
+  const doc = await PDFDocument.create();
+  const f = await fontsOf(doc, ctx, o.set);
+  const page = doc.addPage([W, H]);
+  let top = M;
+  const para = () => { for (const l of wrap(Array.from({ length: 3 }, () => sentence(r, vocab(f), 10)).join(' '), f.body, 10, W - 2 * M)) { draw(page, l, M, top, 10, f.body); top += 13.5; } top += 12; };
+  para();
+  for (let n = 0; n < 4; n++) {
+    if (o.what === 'formula') {
+      // letters with an index below and an exponent above, spread along the line, and the formula's number at the right
+      let x = M + 60;
+      for (let k = 0; k < 5; k++) {
+        const v = r.pick(['x', 'y', 'k', 'n', 'a', 'E', 'T']);
+        draw(page, v, x, top + 8, 11, f.body);
+        draw(page, String(r.int(1, 9)), x + 8, top + 2, 7, f.body);
+        draw(page, r.pick(['i', 'j', 'n', '0']), x + 8, top + 14, 7, f.body);
+        if (k < 4) draw(page, r.pick(['+', '-', '=']), x + 30, top + 8, 11, f.body);
+        x += 62;
+      }
+      draw(page, `(${n + 1})`, W - M - 20, top + 8, 10, f.body);
+      top += 34;
+    } else {
+      const mark = o.what === 'bullets' ? '-' : `[${String(n + 11).padStart(4, '0')}]`;
+      const lines = wrap(Array.from({ length: 2 }, () => sentence(r, vocab(f), 9)).join(' '), f.body, 10, W - 2 * M - 46);
+      draw(page, mark, M, top, 10, f.body);
+      lines.forEach((l, i) => draw(page, l, M + 46, top + i * 13.5, 10, f.body));
+      top += lines.length * 13.5 + 5;
+    }
+    if (o.what === 'formula') para();
+  }
+  return { id, kind: 'table', note: `no table: ${o.what === 'formula' ? 'formulas with indices' : o.what === 'bullets' ? 'a list with its marks set apart' : 'paragraphs numbered in brackets'}, ${o.set}`, bytes: await doc.save(), truth: { tables: [] } };
 }
 
 const money = (r: Rng) => { const n = r.int(100, 9999999) / 100; return n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
-async function tableDoc(ctx: ToolContext, r: Rng, id: string, o: { ruled: boolean; span: boolean; set: FontSet; cols: number; rows: number; twoWords: boolean }): Promise<LabDoc> {
+async function tableDoc(ctx: ToolContext, r: Rng, id: string, o: { ruled: boolean; span: boolean; set: FontSet; cols: number; rows: number; twoWords: boolean; /** two-word cells of the first column are set on two lines, and their rows are taller */ wrapped?: boolean }): Promise<LabDoc> {
   const doc = await PDFDocument.create();
   const f = await fontsOf(doc, ctx, o.set);
   const page = doc.addPage([W, H]);
@@ -228,17 +278,20 @@ async function tableDoc(ctx: ToolContext, r: Rng, id: string, o: { ruled: boolea
     top += rowH;
   }
   rows.forEach((row, ri) => {
+    const two = !!o.wrapped && ri > 0 && row[0].includes(' ');
+    const h = two ? rowH + 11 : rowH;
     row.forEach((cell, c) => {
       const font = ri === 0 ? f.bold : f.body, right = ri > 0 && (kinds[c] === 'money' || kinds[c] === 'int');
       const x = right ? x0 + (c + 1) * cw - 6 - font.widthOfTextAtSize(cell, size) : x0 + c * cw + 6;
-      draw(page, cell, x, top + 5, size, font);
-      if (o.ruled) page.drawRectangle({ x: x0 + c * cw, y: H - top - rowH, width: cw, height: rowH, borderColor: rgb(0.3, 0.3, 0.3), borderWidth: 0.6 });
+      if (two && c === 0) cell.split(' ').forEach((w, n) => draw(page, w, x, top + 5 + n * 11, size, font));
+      else draw(page, cell, x, top + 5, size, font);
+      if (o.ruled) page.drawRectangle({ x: x0 + c * cw, y: H - top - h, width: cw, height: h, borderColor: rgb(0.3, 0.3, 0.3), borderWidth: 0.6 });
     });
-    top += rowH;
+    top += h;
   });
   top += 22;
   for (const l of wrap(sentence(r, vocab(f), 18), f.body, 10.5, W - 2 * M)) { draw(page, l, M, top, 10.5, f.body); top += 15; }
-  return { id, kind: 'table', note: `${o.rows}×${o.cols}, ${o.ruled ? 'ruled' : 'no rules'}${o.span ? ', spanning header' : ''}${o.twoWords ? ', two-word cells' : ''}, ${o.set}`, bytes: await doc.save(), truth: { tables: [{ page: 1, rows }] } };
+  return { id, kind: 'table', note: `${o.rows}×${o.cols}, ${o.ruled ? 'ruled' : 'no rules'}${o.span ? ', spanning header' : ''}${o.twoWords ? ', two-word cells' : ''}${o.wrapped ? ' on two lines' : ''}, ${o.set}`, bytes: await doc.save(), truth: { tables: [{ page: 1, rows }] } };
 }
 
 async function textDoc(ctx: ToolContext, r: Rng, id: string, o: { set: FontSet; size: number }): Promise<LabDoc> {
@@ -332,7 +385,10 @@ async function ocrDoc(ctx: ToolContext, r: Rng, id: string, set: FontSet): Promi
   const pic = await pictureOf(ctx, r, { dpi: 150, set });
   const doc = await PDFDocument.create();
   doc.addPage([W, H]).drawImage(await doc.embedPng(pic.png), { x: 0, y: 0, width: W, height: H });
-  return { id, kind: 'ocr', note: `scanned at 150 dpi, ${set}`, bytes: await doc.save(), truth: { words: [pic.words] }, slow: true };
+  // English words read with the default languages (Turkish and English together): the recogniser takes a "q" for a
+  // "g" in a word or two ("guarter"), as Turkish has no q. With lang "eng" every word is right; that is the engine's.
+  const known = set === 'helvetica' || set === 'times' ? 'with Turkish among the languages, the recogniser reads "qu" as "gu" in a few English words; lang "eng" reads them right' : undefined;
+  return { id, kind: 'ocr', note: `scanned at 150 dpi, ${set}`, bytes: await doc.save(), truth: { words: [pic.words] }, slow: true, known };
 }
 
 /* ------------------------------------------------------------------ the library */
@@ -366,11 +422,32 @@ export function plan(): { id: string; kind: Kind; slow?: boolean; make: (ctx: To
   for (const columns of [1, 2, 3]) for (const set of FONT_SETS.filter((s) => s !== 'courier' && s !== 'noto-mono')) for (const headings of [false, true]) for (const pages of [1, 2]) {
     add('order', `${columns}col-${set}-${headings ? 'h' : 'p'}-${pages}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages, headings }), pages === 2 && set !== 'noto-sans');
   }
+  // headings in the text's own type, known by their numbers; a running head and foot that are not headings
+  for (const columns of [1, 2]) for (const set of ['helvetica', 'times', 'noto-sans', 'noto-serif'] as FontSet[]) {
+    add('order', `numbered-${columns}col-${set}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages: 1, headings: true, numbered: true }));
+    add('order', `running-${columns}col-${set}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages: 2, headings: true, running: true }));
+    // (the same again from other seeds: other words, other places for the headings)
+    for (const n of [2, 3]) {
+      add('order', `numbered${n}-${columns}col-${set}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages: 1, headings: true, numbered: true }));
+      add('order', `running${n}-${columns}col-${set}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages: 2, headings: n === 2, running: true }));
+    }
+    for (const headings of [false, true]) for (const n of [1, 2]) add('order', `footnotes${n}-${columns}col-${set}-${headings ? 'h' : 'p'}`, (c, r, id) => orderDoc(c, r, id, { columns, set, pages: n, headings, footnotes: true, numbered: headings && n === 2 }));
+  }
   // a side note or pulled quotation beside the text: read first, never woven into the lines beside it
   for (const set of ['helvetica', 'times', 'noto-sans', 'noto-serif'] as FontSet[]) for (const headings of [false, true]) {
     add('order', `side-${set}-${headings ? 'h' : 'p'}`, (c, r, id) => orderDoc(c, r, id, { columns: 2, set, pages: 1, headings, side: true }));
+    for (const n of [2, 3]) add('order', `side${n}-${set}-${headings ? 'h' : 'p'}`, (c, r, id) => orderDoc(c, r, id, { columns: 2, set, pages: 1, headings, side: true }));
   }
 
+  // cells of two lines in the first column: the rows are not evenly spaced, and it is still one table
+  for (const ruled of [true, false]) for (const set of ['helvetica', 'times', 'noto-sans', 'noto-serif'] as FontSet[]) for (const [cols, rows] of [[3, 12], [5, 16]]) {
+    add('table', `wrapped-${ruled ? 'ruled' : 'plain'}-${set}-${cols}x${rows}`, (c, r, id) => tableDoc(c, r, id, { ruled, span: false, set, cols, rows, twoWords: true, wrapped: true }));
+  }
+  // what lines up and is no table
+  for (const what of ['formula', 'bullets', 'numbers'] as const) for (const set of ['helvetica', 'times', 'noto-sans', 'noto-serif'] as FontSet[]) {
+    add('table', `none-${what}-${set}`, (c, r, id) => notTableDoc(c, r, id, { what, set }));
+    for (const n of [2, 3]) add('table', `none${n}-${what}-${set}`, (c, r, id) => notTableDoc(c, r, id, { what, set }));
+  }
   // table: rules, spanning header, two-word cells, sizes
   let t = 0;
   for (const ruled of [true, false]) for (const span of [false, true]) for (const twoWords of [false, true]) for (const set of ['helvetica', 'noto-sans', 'times'] as const) for (const [cols, rows] of [[3, 5], [5, 9]] as const) {

@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/editor",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "UstaPDF - AI-native PDF editor",
   "homepage": "https://github.com/ustapdf/ustapdf",
   "license": "MIT",
@@ -25,7 +25,7 @@
     "@anthropic-ai/sdk": "^1.22.0",
     "@capacitor/core": "^9.2.0",
     "@types/three": "^0.187.0",
-    "@ustapdf/core": "0.5.2",
+    "@ustapdf/core": "0.6.0",
     "electron": "45.8.1",
     "electron-builder": "^26.18.0",
     "pdfjs-dist": "^6.5.0",

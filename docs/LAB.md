@@ -5,7 +5,7 @@ documents whose right answer is known, runs UstaPDF on them, and compares. A cha
 document come out worse than before fails the build.
 
 ```
-npm run lab                       every document (368; about a minute)
+npm run lab                       every document (385; about two minutes)
 npm run lab -- --quick            what runs on every change (265 documents, 30 seconds)
 npm run lab -- --only table,order
 npm run lab -- --id scan-pale     documents whose id contains this
@@ -32,6 +32,7 @@ of its parts, so one wrong aspect cannot hide behind the others.
 | Turned pages and text | pages turned 90°, 180°, 270°; text turned on an upright page | words read; the reported place has the writing in it |
 | Boxes of printed forms | dark and pale borders; text boxes and check boxes | boxes found |
 | Words recognised (OCR) | four fonts, scanned at 150 dpi | words recognised |
+| Type of scanned text (editable OCR) | Helvetica, Times, Courier, Noto Sans, Noto Serif and Noto Sans Mono; regular, bold and italic; 9 to 12 pt, scanned at 150 dpi | the family the words are drawn in (sans, serif, monospaced); lines drawn bold; lines drawn italic; words still read after the page was redrawn |
 
 A document's id is its seed: `table-ruled-span-helvetica-3x5` is the same document on every computer.
 A document that does not come out right is written to `packages/mcp/lab/out/failed` with its answer.
@@ -43,6 +44,14 @@ that is written down and measured is a task, not a surprise. The first two were 
 One is open: read with the default languages (Turkish and English together), the recogniser takes
 "qu" for "gu" in a word or two of an English page ("guarter"; 99.0% and 99.6% of the words on two
 documents). That is the recognition engine's; with `lang: "eng"` every word is read right.
+
+**What the type documents do not show.** The 17 documents of "Type of scanned text" are clean pages
+printed in one face and scanned at 150 dpi. They show that the measures tell the faces they were made
+for apart; they do not show how real scans behave (skewed, stained, photographed, or set in faces
+far from the six). Two things are known to be narrow: the monospaced faces differ little in weight
+(Courier Bold's strokes are 0.105 of the type size, a regular Noto Sans Mono's 0.095; the line
+between them is 0.100), and serif is told from sans by letter widths alone, so a narrow sans face
+may be drawn in the serif face. A page with fewer than twelve words stays sans.
 
 **The baseline.** `packages/mcp/lab/baseline.json` holds every document's score. A run fails when a
 document scores lower than its baseline. When a change makes documents better, `--update-baseline`

@@ -20,6 +20,7 @@ const SHORTCUTS: [string, string, string][] = [
   ['Ctrl+O', 'Dosya aç', 'Open file'],
   ['Ctrl+S', 'Kaydet', 'Save'],
   ['Ctrl+Shift+S', 'Farklı kaydet', 'Save as'],
+  ['Ctrl+P', 'Yazdır', 'Print'],
   ['Ctrl+Z / Ctrl+Y', 'Geri al / Yinele', 'Undo / Redo'],
   ['Ctrl+F', 'Belgede ara', 'Search the document'],
   ['Ctrl + / Ctrl −', 'Yakınlaştır / Uzaklaştır', 'Zoom in / out'],

@@ -271,6 +271,7 @@ npm run dist:win -w @ustapdf/editor  # Windows kurulum dosyası (NSIS) ve taşı
   |---|---|
   | Ctrl+O | Aç |
   | Ctrl+S / Ctrl+Shift+S | Kaydet / Farklı kaydet |
+  | Ctrl+P | Yazdır |
   | Ctrl+Z / Ctrl+Y | Geri al / Yinele |
   | Ctrl+F | Ara |
   | Ctrl+tekerlek | Yakınlaştır |

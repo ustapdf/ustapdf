@@ -204,6 +204,20 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(mix.words === 120 && mix.read === 2 && mix.hadText === 1 && ocrOutcome(undefined).words === 0, 'scan: pages read and pages left are counted apart');
 }
 
+/* ---- printing: one printed page per PDF page, in the page's own size */
+{
+  const { printPlan } = await import('../src/print-plan');
+  const a4 = { width: 595.28, height: 841.89 }, wide = { width: 841.89, height: 595.28 };
+  const p = printPlan([a4, wide, a4]);
+  check(p.pages.length === 3 && p.pages[0].cls === p.pages[2].cls && p.pages[0].cls !== p.pages[1].cls, 'print: pages of one size share a printed page size, another size gets its own');
+  check(p.css.includes('size: 595.28pt 841.89pt') && p.css.includes('size: 841.89pt 595.28pt') && p.css.includes('margin: 0') && p.css.includes('body > :not(#printroot) { display: none'), 'print: each size is a page size without margins, and only the pages are printed');
+  check(p.dpi === 200 && !p.jpeg && Math.abs(p.pages[0].scale - 200 / 72) < 1e-9, 'print: a short document is drawn at 200 dpi');
+  const long = printPlan(Array.from({ length: 61 }, () => a4));
+  check(long.dpi === 150 && long.jpeg, 'print: a long document is drawn coarser, to fit in memory');
+  const poster = printPlan([{ width: 2384, height: 3370 }]).pages[0].scale;
+  check(poster < 200 / 72 && 2384 * 3370 * poster * poster <= 16e6 + 1, 'print: a poster-sized page stays within the picture limit');
+}
+
 server.closeAllConnections();
 server.close();
 console.log(failed ? `AI TEST FAILED (${failed})` : 'AI TEST PASSED');

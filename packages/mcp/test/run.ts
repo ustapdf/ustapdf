@@ -1264,6 +1264,18 @@ async function main() {
   const sx = await call('export_document', { format: 'docx', path: 'tarama.docx' });
   check((sx.data as any).quality.measured.words === 0 && (sx.data as any).quality.text === 'not kept' && /has no text/.test(sx.text), 'exporting a scan says there was no text to carry over');
   await call('close_document', {});
+  // page by page: a long text converts whole; with a scanned page in it, that page is the one to check
+  await call('text_to_pdf', { text: Array.from({ length: 90 }, (_, i) => `Satır ${i + 1}: sözleşmenin ${i + 1}. maddesi teslim, ödeme ve garanti koşullarını düzenler.`).join('\n'), name: 'uzun.pdf' });
+  const lgx = await call('export_document', { format: 'docx', path: 'uzun.docx' });
+  const lqx = (lgx.data as any).quality;
+  check(lqx.pages.length >= 2 && lqx.pages.every((p: any) => p.words > 0 && p.kept === p.words) && new RegExp(`all ${lqx.pages.length} pages came through whole`).test(lgx.text), `a conversion reports page by page that every page came through whole (${lqx.pages.length} pages)`);
+  check(lqx.pages.reduce((n: number, p: any) => n + p.words, 0) === lqx.measured.words && lqx.pages.reduce((n: number, p: any) => n + p.kept, 0) === lqx.measured.kept, 'the pages add up to the whole count');
+  check(lqx.found.paragraphs + lqx.found.listItems + lqx.found.headings > 0 && lqx.found.tables === 0, 'the report counts what was written (headings, paragraphs, list items, tables)');
+  await call('insert_pdf', { source: 'tarama.pdf', after: 1 });
+  const lmx = await call('export_document', { format: 'docx', path: 'uzun-tarama.docx' });
+  const mqx = (lmx.data as any).quality;
+  check(mqx.pages[1].words === 0 && mqx.pages.filter((p: any) => p.words === 0).length === 1 && /Pages to check \(1 of \d+\): p2 \(no text: a scan\? run ocr\)/.test(lmx.text), 'a scanned page among text pages is named as the page to check');
+  await call('close_document', {});
   await call('create_pdf', { pages: 2, name: 'bos-sayfa.pdf' });
   await call('save_pdf', { path: 'bos-sayfa.pdf' });
   await call('close_document', {});

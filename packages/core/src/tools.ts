@@ -283,20 +283,33 @@ export interface ConversionQuality {
   /** what is not carried over: images, layout, outsideTables, vectors, fonts, text, noText */
   lost: string[];
   /** counted in the file that was written: the source's words found there, and tables */
+  /** page by page (a PDF converted to another format): the words of each page and how many of them are in the result */
+  pages?: measure.PageKept[];
+  /** what the conversion made of the pages: counted in what was written */
+  found?: { headings: number; paragraphs: number; listItems: number; tables: number };
   measured?: { words: number; kept: number; share: number; /** share of neighbouring words that stayed neighbours (reading order) */ order?: number; /** share of the text standing in another place than in the source, and in how many parts (absent: cannot be told) */ moved?: number; parts?: number; tablesFound?: number; tablesWritten?: number };
 }
 /** Cells that may be numbers but were written as text, because the decimal sign cannot be told. */
 const unsureNumbers = (v: string[]) => `${v.length} cell(s) such as "${v[0]}" are kept as text: nothing in the table shows whether the comma or the point is the decimal sign, and a guess would change the value.`;
 
+/** The pages to look at, in words: "Pages to check: p3 (62% of its words), p7 (no text: a scan?)". */
+function pagesText(q: ConversionQuality): string {
+  const v = pagesToCheck(q);
+  if (!q.pages || q.pages.length < 2) return '';
+  if (!v.length) return ` Page by page: all ${q.pages.length} pages came through whole.`;
+  return ` Pages to check (${v.length} of ${q.pages.length}): ${v.slice(0, 12).map((p) => `p${p.page} (${p.words ? `${Math.floor((p.kept / p.words) * 100)}% of its words` : 'no text: a scan? run ocr'})`).join(', ')}${v.length > 12 ? ', …' : ''}.`;
+}
 function qualityText(q: ConversionQuality): string {
   const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
   const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}${m.parts ? ` · order: ${m.parts} part(s), ${Math.max(1, Math.round((m.moved ?? 0) * 100))}% of the text, stand in another order than the PDF stores its text in. Columns and side notes are often stored in another order than they are read, so this need not be a mistake: check the order` : ''}`
     : q.text === 'unknown' ? 'text and tables: not known (the written file could not be read back to count)' : `text and tables ${q.text} (not measured)`;
-  return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}`;
+  return `Result: looks ${q.looks} · ${text} · editing ${q.editing}.${m ? ' Looks and editing follow from the kind of conversion; they are not measured.' : ''}${q.lost.length ? ` Not carried over: ${q.lost.map((k) => names[k] ?? k).join('; ')}.` : ''}` + pagesText(q);
 }
 /** Put a measurement into the report: the text grade then comes from what was counted. */
-function withMeasure(q: ConversionQuality, source: string | undefined, result: string | undefined, tables?: { found: number; written?: number }): ConversionQuality {
+function withMeasure(q: ConversionQuality, from: string | { page: number; text: string }[] | undefined, result: string | undefined, tables?: { found: number; written?: number }): ConversionQuality {
+  const source = typeof from === 'string' || from === undefined ? from : from.map((p) => p.text).join('\n');
+  if (Array.isArray(from) && result !== undefined) q.pages = measure.keptByPage(from, result);
   // nothing to compare with: the grade is then not known, and must not stay at what this kind of conversion usually gives
   if (source === undefined || result === undefined) { q.text = 'unknown'; return q; }
   const k = measure.textKept(source, result);
@@ -306,6 +319,13 @@ function withMeasure(q: ConversionQuality, source: string | undefined, result: s
   return q;
 }
 const pdfText = async (ctx: ToolContext, bytes: Uint8Array, pages?: string) => (await eng.extractText(ctx.engine, bytes, pages)).map((p) => p.text).join('\n');
+const pdfPages = (ctx: ToolContext, bytes: Uint8Array, pages?: string) => eng.extractText(ctx.engine, bytes, pages);
+/** Pages of the source that did not come through whole: fewer than nine in ten of their words, or no text at all on a page of a document that has text. */
+export function pagesToCheck(q: ConversionQuality): measure.PageKept[] {
+  const pages = q.pages ?? [];
+  const anyText = pages.some((p) => p.words > 0);
+  return pages.filter((p) => (p.words === 0 ? anyText : p.words >= 5 && p.kept / p.words < 0.9));
+}
 
 /* ================================================================== tools */
 
@@ -1546,7 +1566,7 @@ export const tools: ToolDef[] = [
         const quality: ConversionQuality = a.slides === 'image'
           ? { engine: 'built-in converter', looks: 'kept', text: 'not kept', editing: 'not kept', lost: ['text'] }
           : { engine: 'built-in converter', looks: 'kept', text: 'kept', editing: 'partly', lost: ['vectors', 'fonts'] };
-        withMeasure(quality, await pdfText(ctx, d.bytes, a.pages), measure.textOfFile('pptx', r.pptx));
+        withMeasure(quality, await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('pptx', r.pptx));
         return { text: `Wrote PowerPoint: ${r.slides} slide(s), ${r.textBoxes} editable text box(es) → ${p}\n${qualityText(quality)}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, slides: r.slides, textBoxes: r.textBoxes, quality, warnings: r.notes } };
       }
       if (a.format === 'xlsx') {
@@ -1557,14 +1577,15 @@ export const tools: ToolDef[] = [
         const xlsx = structure.toXlsx(sheets, xr);
         const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, xlsx);
         const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: tables.length ? 'kept' : 'partly', editing: 'kept', lost: tables.length ? ['outsideTables', 'images'] : ['layout', 'images'] };
-        withMeasure(quality, await pdfText(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
+        withMeasure(quality, tables.length ? await pdfText(ctx, d.bytes, a.pages) : await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
         return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
       }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
       // rebuilt from the text: it reads and edits like a document, but does not look like the page
       const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: 'kept', editing: 'kept', lost: ['images', 'layout'] };
       const found = blocks.filter((b) => b.type === 'table').length;
-      const source = await pdfText(ctx, d.bytes, a.pages);
+      const source = await pdfPages(ctx, d.bytes, a.pages);
+      quality.found = { headings: blocks.filter((b) => b.type === 'heading').length, paragraphs: blocks.filter((b) => b.type === 'paragraph' && !b.list).length, listItems: blocks.filter((b) => b.type === 'paragraph' && b.list).length, tables: found };
       const measured = (bytes: Uint8Array) => withMeasure(quality, source, measure.textOfFile(a.format, bytes), { found, written: measure.tablesIn(a.format, bytes) });
       const stats = `${blocks.filter((b) => b.type === 'heading').length} headings, ${blocks.filter((b) => b.type === 'paragraph').length} paragraphs, ${blocks.filter((b) => b.type === 'table').length} tables`;
       if (a.format === 'docx') {

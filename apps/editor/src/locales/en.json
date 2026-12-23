@@ -290,6 +290,17 @@
     "convMeasured": "Measured: {kept} of the source's {words} words were found in the result.",
     "convTables": "{written} of {found} table(s) written.",
     "convNotMeasured": "Looks and editing were not measured; they follow from the kind of conversion.",
+    "convFound": "Written: {headings} heading(s), {paragraphs} paragraph(s), {items} list item(s), {tables} table(s).",
+    "convPages": "Page by page",
+    "convPagesAll": "all {n} pages whole",
+    "convPagesCheck": "{n} of {total} to check",
+    "convPageShare": "{p}% of its words",
+    "convPageNoText": "no text (a scan?)",
+    "convPageGo": "Go to this page",
+    "convPagesHint": "These pages have words that are not in the result, or no text at all. A page without text is usually a scan: run text recognition first, then convert again.",
+    "convCopy": "Copy report",
+    "convCopied": "Report copied",
+    "convCopyFailed": "The report could not be copied",
     "lost_noText": "The PDF has no text to carry over (it may be a scan; run text recognition first)"
   },
   "categories": {

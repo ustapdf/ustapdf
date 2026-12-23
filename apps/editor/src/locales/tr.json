@@ -290,6 +290,17 @@
     "convMeasured": "Ölçüldü: kaynaktaki {words} kelimenin {kept} tanesi sonuç dosyasında bulundu.",
     "convTables": "{found} tablonun {written} tanesi yazıldı.",
     "convNotMeasured": "Görünüm ve düzenlenebilirlik ölçülmedi; dönüştürme türüne göre yazıldı.",
+    "convFound": "Yazılanlar: {headings} başlık, {paragraphs} paragraf, {items} liste maddesi, {tables} tablo.",
+    "convPages": "Sayfa sayfa",
+    "convPagesAll": "{n} sayfanın hepsi eksiksiz",
+    "convPagesCheck": "{total} sayfadan {n} tanesine bakın",
+    "convPageShare": "kelimelerinin %{p} kadarı",
+    "convPageNoText": "metin yok (taranmış olabilir)",
+    "convPageGo": "Bu sayfaya git",
+    "convPagesHint": "Bu sayfalarda sonuçta bulunmayan kelimeler var ya da hiç metin yok. Metni olmayan sayfa çoğu zaman taranmıştır: önce metin tanıma çalıştırın, sonra yeniden dönüştürün.",
+    "convCopy": "Raporu kopyala",
+    "convCopied": "Rapor kopyalandı",
+    "convCopyFailed": "Rapor kopyalanamadı",
     "lost_noText": "PDF'te aktarılacak metin yok (taranmış olabilir; önce metin tanıma çalıştırın)"
   },
   "categories": {

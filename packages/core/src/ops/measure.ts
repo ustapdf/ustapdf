@@ -81,6 +81,24 @@ export function textKept(source: string, result: string): TextKept {
   return { words: src.length, kept, share: src.length ? kept / src.length : 0, order: src.length > 1 ? near / (src.length - 1) : 1, ...movedParts(src, res) };
 }
 
+export interface PageKept { page: number; /** words on the page */ words: number; /** of those, found in the result */ kept: number }
+
+/**
+ * The same count page by page: which pages of the source came through whole and which did not. Each word of the
+ * result is counted once, for the first page that has it, so the pages add up to what textKept counts.
+ */
+export function keptByPage(pages: { page: number; text: string }[], result: string): PageKept[] {
+  const have = new Map<string, number>();
+  for (const w of wordsOf(result)) have.set(w, (have.get(w) ?? 0) + 1);
+  const take = (w: string) => { const n = have.get(w); if (!n) return false; have.set(w, n - 1); return true; };
+  return pages.map((p) => {
+    const src = wordsOf(p.text);
+    const found = src.map(take);
+    for (let i = 0; i + 1 < src.length; i++) if (!found[i] && !found[i + 1] && take(src[i] + src[i + 1])) { found[i] = found[i + 1] = true; i++; }
+    return { page: p.page, words: src.length, kept: found.filter(Boolean).length };
+  });
+}
+
 /** Where the source's unique word triples stand in the result, and which of them are out of the source's order. */
 function movedParts(src: string[], res: string[]): { moved?: number; parts?: number } {
   const key = (w: string[], i: number) => `${w[i]}\u0000${w[i + 1]}\u0000${w[i + 2]}`;

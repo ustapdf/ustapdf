@@ -5,7 +5,7 @@ import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, modal, pickFiles, run, toast, unlock } from './ui';
+import { ask, fileBytes, h, icon, logoSvg, modal, pickFiles, run, toast, unlock } from './ui';
 import { applyFit, clearMarks, fitWidth, flash, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
 import { percent, pageBox, setPercent } from './controls';
 import { mountLeft, refreshLeft, syncLeft } from './leftbar';
@@ -88,7 +88,7 @@ const sideBtn = panelToggle('noside', 'ustapdf.side', t.toggleSide, 'panelRight'
 
 const tr = lang === 'tr';
 const topbar = h('div', { class: 'topbar' },
-  h('div', { class: 'brand', html: `<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>UstaPDF` }),
+  h('div', { class: 'brand', html: `${logoSvg()}UstaPDF` }),
   h('button', { class: 'top-action open-action', title: `${t.open} (Ctrl+O)`, 'aria-label': t.open, onclick: () => openDialog() }, icon('folder'), h('span', {}, t.open)),
   h('button', { class: 'top-action new-action', title: t.newDoc, 'aria-label': t.newDoc, onclick: () => run('create_pdf', { pages: 1 }, { quiet: true }) }, icon('plus'), h('span', {}, t.newDoc)),
   h('button', { class: 'top-action save-action', title: `${t.save} (Ctrl+S)`, 'aria-label': t.save, onclick: () => app.save() }, icon('save'), h('span', {}, t.save)),

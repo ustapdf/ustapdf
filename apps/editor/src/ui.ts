@@ -230,3 +230,6 @@ export const ICONS: Record<string, string> = {
 export function icon(name: string) {
   return h('span', { html: `<svg viewBox="0 0 24 24">${ICONS[name] ?? ''}</svg>` });
 }
+
+/** The UstaPDF logo (the same drawing as the program icon, build/icon.svg). */
+export const logoSvg = (size?: number) => `<svg viewBox="0 0 512 512"${size ? ` width="${size}" height="${size}"` : ''}><defs><linearGradient id="ulg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E53935"/><stop offset="1" stop-color="#B71C1C"/></linearGradient></defs><rect x="16" y="16" width="480" height="480" rx="104" fill="url(#ulg)"/><path d="M146 92H300L370 162V408Q370 420 358 420H146Q134 420 134 408V104Q134 92 146 92Z" fill="#fff"/><path d="M300 92V150Q300 162 312 162H370Z" fill="#FFCDD2"/><path d="M190 200V300Q190 362 252 362Q314 362 314 300V200" fill="none" stroke="#C62828" stroke-width="40" stroke-linecap="round"/></svg>`;

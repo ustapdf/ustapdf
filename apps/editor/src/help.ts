@@ -1,5 +1,5 @@
 import { lang } from './i18n';
-import { h, modal } from './ui';
+import { h, logoSvg, modal } from './ui';
 import { desktop } from './app';
 import { checkForUpdates } from './update';
 
@@ -71,7 +71,7 @@ export function showHelp() {
 
 export function showAbout() {
   const body = h('div', { class: 'helpbody about' },
-    h('div', { class: 'aboutlogo', html: '<svg viewBox="0 0 32 32" width="56" height="56"><rect width="32" height="32" rx="7" fill="#1e63d6"/><path d="M9 7h9l6 6v12H9z" fill="white"/><path d="M18 7v6h6" fill="#b9cdf5"/></svg>' }),
+    h('div', { class: 'aboutlogo', html: logoSvg(56) }),
     h('div', { class: 'aboutname' }, 'UstaPDF'),
     h('div', { class: 'muted' }, `${tr ? 'Sürüm' : 'Version'} ${APP_VERSION}`),
     APP_BUILD ? h('div', { class: 'muted aboutbuild' }, `${tr ? 'Yapım' : 'Build'} ${APP_BUILD}`) : '',

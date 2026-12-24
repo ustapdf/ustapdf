@@ -621,7 +621,11 @@
     "import_form_data": "Form verisini içe aktar",
     "list_page_images": "Sayfadaki resimler",
     "edit_page_image": "Sayfadaki resmi değiştir",
-    "reduce_images": "Dosya boyutunu küçült (resimler)"
+    "reduce_images": "Dosya boyutunu küçült (resimler)",
+    "deskew": "Taranmış sayfaları düzelt",
+    "search_folder": "Klasörde ara",
+    "list_layers": "Katmanlar",
+    "set_layers": "Katmanları göster / gizle"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -749,7 +753,11 @@
     "import_form_data": "Formu bir veri dosyasından doldurur: FDF ya da XFDF (Acrobat'tan ya da export_form_data'dan), JSON ({\"alan\": \"değer\"}) ya da CSV (bir satır alan adı, ardından bir satır değer). Biçim dosyadan tanınır. Bu formun alanı olmayan adlar bildirilir.",
     "list_page_images": "Bir sayfanın çizdiği resimleri çizim sırasıyla listeler: her birinin sayfada kapladığı kutu, piksel boyutu, o boyuttaki çözünürlüğü (ppi) ve ne kadar döndürüldüğü. Sıra numarası edit_page_image aracına verilir. İç içe çizimlerin (form XObject) içindeki resimler listelenmez. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın.",
     "edit_page_image": "Sayfanın parçası olan bir resmi değiştirir (sayfa ve sıra numarası list_page_images'tan): siler, başka bir PNG ya da JPEG ile değiştirir (eskisinin kutusuna sığdırılır; stretch=true kutuyu doldurur), angle kadar saat yönünde döndürür (90, 180, 270 ya da herhangi bir açı) ya da taşır (x, y = kutusunun yeni sol üst köşesi; width = yeni genişlik, yükseklik buna uyar). Sayfanın geri kalanına dokunulmaz. Sayfanın eski kutusuna kırptığı bir resim, taşındıktan sonra yalnızca o kutunun içinde görünür. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın.",
-    "reduce_images": "Dosyayı, içindeki resimleri küçülterek küçültür; başka düzenleyicilerdeki \"Dosya boyutunu küçült\" gibi çalışır: gösterildiği boyut için gereğinden çok pikseli olan her resim maxPpi değerine indirilir ve JPEG olarak saklanır; yazı yazı olarak, çizimler çizim olarak kalır, sayfalar olağan yakınlaştırmada aynı görünür. Alışılmış değerler: ekran ve e-posta için 150 ppi (varsayılan), en küçük dosya için 96, baskı için 220-300. Çizgi resimler, şablon maskeler, indeksli ve CMYK resimlere dokunulmaz. dryRun=true hiçbir şeyi değiştirmeden kazancı bildirir. Her sayfası tek resim olan taramalar için doğru araç budur; compress_as_images daha güçlüdür ama her sayfayı resme çevirir."
+    "reduce_images": "Dosyayı, içindeki resimleri küçülterek küçültür; başka düzenleyicilerdeki \"Dosya boyutunu küçült\" gibi çalışır: gösterildiği boyut için gereğinden çok pikseli olan her resim maxPpi değerine indirilir ve JPEG olarak saklanır; yazı yazı olarak, çizimler çizim olarak kalır, sayfalar olağan yakınlaştırmada aynı görünür. Alışılmış değerler: ekran ve e-posta için 150 ppi (varsayılan), en küçük dosya için 96, baskı için 220-300. Çizgi resimler, şablon maskeler, indeksli ve CMYK resimlere dokunulmaz. dryRun=true hiçbir şeyi değiştirmeden kazancı bildirir. Her sayfası tek resim olan taramalar için doğru araç budur; compress_as_images daha güçlüdür ama her sayfayı resme çevirir.",
+    "deskew": "Biraz eğri duran taranmış sayfaları düzeltir (deskew): her sayfada yazı satırlarının açısı ölçülür ve sayfa içeriği o kadar geri döndürülür. Kendi yazısı olan sayfalar tarama değildir, dokunulmaz (all=true onları da kapsar). Yan ya da baş aşağı duran sayfalar için auto_rotate kullanılır. dryRun=true yalnızca açıları bildirir.",
+    "search_folder": "Bir klasördeki PDF dosyalarında metin arar: hangi dosyalarda, hangi sayfalarda geçtiğini, her eşleşmenin çevresindeki birkaç sözcükle birlikte verir. Dosyalar yalnızca okunur, belge olarak açılmaz; gerekeni open_pdf ile açın. Okunamayan korumalı dosyalar listelenir. Metin katmanı olmayan taranmış dosyalarda bulunacak bir şey yoktur (önce ocr).",
+    "list_layers": "Belgenin katmanlarını (isteğe bağlı içerik grupları; CAD çizimlerinde ve haritalarda bulunur) ve her birinin belge açıldığında gösterilip gösterilmediğini listeler.",
+    "set_layers": "Katmanları adlarıyla (list_layers) gösterir ya da gizler. Seçim belgeye yazılır: her okuyucuda öyle açılır; render_page, yazdırma ve dışa aktarma da buna uyar. showAll=true önce bütün katmanları açar. Bir katmanı gizlemek içeriğini dosyadan silmez."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -918,7 +926,14 @@
     "New picture as base64 (alternative to path)": "base64 olarak yeni resim (path yerine)",
     "rotate: degrees clockwise (default 90)": "rotate: saat yönünde derece (varsayılan 90)",
     "Pictures shown at more pixels per inch than this are sampled down to it (default 150)": "İnç başına bundan çok pikselle gösterilen resimler bu değere indirilir (varsayılan 150)",
-    "Also store pictures that need no sampling down again as JPEG when that is smaller (default true)": "İndirme gerektirmeyen resimleri de, daha küçük oluyorsa JPEG olarak yeniden sakla (varsayılan true)"
+    "Also store pictures that need no sampling down again as JPEG when that is smaller (default true)": "İndirme gerektirmeyen resimleri de, daha küçük oluyorsa JPEG olarak yeniden sakla (varsayılan true)",
+    "Smaller leans are left as they are (default 0.3 degrees)": "Daha küçük eğiklikler olduğu gibi bırakılır (varsayılan 0,3 derece)",
+    "Largest lean looked for (default 8 degrees)": "Aranan en büyük eğiklik (varsayılan 8 derece)",
+    "Also pages that have their own text": "Kendi yazısı olan sayfalar da",
+    "The folder to search": "Aranacak klasör",
+    "File name pattern, default *.pdf": "Dosya adı kalıbı, varsayılan *.pdf",
+    "Matches listed per file (default 5)": "Dosya başına listelenen eşleşme (varsayılan 5)",
+    "Default 500": "Varsayılan 500"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -1142,6 +1157,14 @@
     "calc": "Hesaplama",
     "stretch": "Kutuyu doldur",
     "maxPpi": "En çok ppi",
-    "recompress": "Yeniden sıkıştır"
+    "recompress": "Yeniden sıkıştır",
+    "minAngle": "En küçük açı",
+    "maxAngle": "En büyük açı",
+    "all": "Tüm sayfalar",
+    "perFile": "Dosya başına",
+    "maxFiles": "En çok dosya",
+    "show": "Göster",
+    "hide": "Gizle",
+    "showAll": "Tümünü göster"
   }
 }

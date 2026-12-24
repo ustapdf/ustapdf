@@ -16,6 +16,7 @@ import * as formedit from './ops/formedit.js';
 import * as docview from './ops/docview.js';
 import * as pageimages from './ops/pageimages.js';
 import * as reduceimages from './ops/reduceimages.js';
+import * as extras from './ops/extras.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -565,6 +566,67 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'search_folder', title: 'Search in a folder', category: 'inspect', needsEngine: true, needsFiles: true,
+    description: 'Search the PDF files of a folder for text: which files hold it, on which pages, with a few words around each match. Files are only read, not opened as documents; open_pdf the one you need. Protected files that cannot be read are listed. Scanned files without a text layer have nothing to find (ocr first).',
+    input: z.object({
+      folder: z.string().describe('The folder to search'), query: z.string(), pattern: z.string().optional().describe('File name pattern, default *.pdf'),
+      regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(),
+      perFile: z.number().int().min(1).max(200).optional().describe('Matches listed per file (default 5)'), maxFiles: z.number().int().min(1).max(5000).optional().describe('Default 500'),
+    }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const f = needFiles(ctx);
+      if (!f.list) throw new PdfToolError('Listing folders is not available here', { next: 'use the UstaPDF MCP server or the desktop editor' });
+      const all = await f.list(a.folder, globRegex(a.pattern || '*.pdf'));
+      const paths = all.slice(0, a.maxFiles ?? 500);
+      if (!paths.length) throw new PdfToolError(`No files matching ${a.pattern || '*.pdf'} in ${a.folder}`);
+      const per = a.perFile ?? 5;
+      const found: { file: string; count: number; hits: { page: number; context: string }[] }[] = [];
+      const failed: { file: string; error: string }[] = [];
+      for (const p of paths) {
+        try {
+          const hits = await eng.searchText(ctx.engine, await f.read(p), a.query, { regex: a.regex, caseSensitive: a.caseSensitive, wholeWord: a.wholeWord, limit: 500 });
+          if (hits.length) found.push({ file: p, count: hits.length, hits: hits.slice(0, per).map((h) => ({ page: h.page, context: h.context })) });
+        } catch (e: any) { failed.push({ file: p, error: String(e?.message ?? e).split('\n')[0].slice(0, 120) }); }
+      }
+      found.sort((x, y) => y.count - x.count);
+      const total = found.reduce((n, x) => n + x.count, 0);
+      return {
+        text: [
+          found.length ? `"${a.query}": ${total} match(es) in ${found.length} of ${paths.length} file(s)${all.length > paths.length ? ` (${all.length - paths.length} more files not searched)` : ''}:` : `"${a.query}" was not found in ${paths.length} file(s).`,
+          ...found.slice(0, 40).map((x) => `${f.basename(x.file)} (${x.count})\n${x.hits.map((h) => `  p${h.page}: … ${h.context} …`).join('\n')}`),
+          found.length > 40 ? `… and ${found.length - 40} more files` : '',
+          failed.length ? `Could not be read: ${failed.slice(0, 10).map((x) => `${f.basename(x.file)} (${x.error})`).join('; ')}${failed.length > 10 ? '…' : ''}` : '',
+        ].filter(Boolean).join('\n'),
+        data: { searched: paths.length, files: found, failed },
+      };
+    },
+  }),
+  tool({
+    name: 'list_layers', title: 'Layers', category: 'inspect',
+    description: 'List the layers (optional content groups) of the document, as drawings from CAD programs and maps have them, and whether each is shown when the document opens.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const layers = await extras.listLayers(ctx.ws.get(a.doc).bytes);
+      return { text: layers.length ? `${layers.length} layer(s):\n${layers.map((l) => `${l.visible ? '☑' : '☐'} ${l.name}${l.locked ? ' (locked)' : ''}`).join('\n')}` : 'This document has no layers.', data: { layers } };
+    },
+  }),
+  tool({
+    name: 'set_layers', title: 'Show / hide layers', category: 'document',
+    description: 'Show or hide layers by name (from list_layers). The choice is stored in the document: it opens that way in every reader, and render_page, printing and export follow it. showAll=true turns every layer on first. Hiding a layer does not remove its content from the file.',
+    input: z.object({ doc, show: z.array(z.string()).optional(), hide: z.array(z.string()).optional(), showAll: z.boolean().optional() }),
+    async run(a, ctx) {
+      if (!a.show?.length && !a.hide?.length && !a.showAll) throw new PdfToolError('Give show, hide or showAll');
+      let layers: extras.Layer[] = [];
+      const r = await change(ctx, a.doc, 'layers', async (b) => { const x = await extras.setLayers(b, a); layers = x.layers; return x.bytes; });
+      const hidden = layers.filter((l) => !l.visible).map((l) => l.name);
+      r.text = r.text.replace('layers', hidden.length ? `layers: hidden ${hidden.join(', ')}` : 'layers: all shown');
+      r.data = { ...(r.data as object), layers };
+      return r;
+    },
+  }),
+  tool({
     name: 'list_fonts', title: 'Fonts used', category: 'inspect',
     description: 'List the fonts the pages use: name, kind (Type1, TrueType, Type0, Type3), whether the font file is embedded (a font that is not embedded looks different on a computer that lacks it) and whether only the used letters are (subset), and the pages each is on.',
     input: z.object({ doc, pages: pagesSel() }),
@@ -778,6 +840,28 @@ export const tools: ToolDef[] = [
       const r = await change(ctx, a.doc, `remove ${blank.length} blank page(s)`, (b) => pages.deletePages(b, list.replace(/ /g, '')));
       r.text += `\nRemoved pages ${list} (numbers before removal).`;
       r.data = { ...(r.data as object), blank };
+      return r;
+    },
+  }),
+  tool({
+    name: 'deskew', title: 'Straighten scanned pages', category: 'pages', needsEngine: true,
+    description: 'Turn scanned pages that lie a little crooked straight (deskew): the angle of the text lines is measured on each page and the page content is turned back by it. Pages with their own text are not scans and are left alone (all=true includes them). Pages turned on their side or upside down are for auto_rotate. dryRun=true only reports the angles.',
+    input: z.object({ doc, pages: pagesSel(), minAngle: z.number().min(0.05).max(5).optional().describe('Smaller leans are left as they are (default 0.3 degrees)'), maxAngle: z.number().min(1).max(20).optional().describe('Largest lean looked for (default 8 degrees)'), all: z.boolean().optional().describe('Also pages that have their own text'), dryRun: z.boolean().optional() }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const found = await extras.deskew(ctx.engine, d.bytes, a);
+      const turn = found.pages.filter((p) => p.turned);
+      const left = found.pages.filter((p) => !p.turned);
+      const why = new Map<string, number[]>();
+      for (const p of left) why.set(p.reason ?? '', [...(why.get(p.reason ?? '') ?? []), p.page]);
+      const report = [
+        turn.length ? `${a.dryRun ? 'Lean' : 'Straightened'}: ${turn.map((p) => `p${p.page} ${p.angle > 0 ? '+' : ''}${p.angle}°`).join(', ')}` : 'No page needs straightening.',
+        ...[...why].map(([reason, pages]) => `Left as is (${reason}): p${pages.join(', ')}`),
+      ].join('\n');
+      if (!turn.length || a.dryRun) return { text: `${report}${a.dryRun && turn.length ? '\nNothing changed (dryRun).' : ''}`, data: { pages: found.pages } };
+      const r = await change(ctx, a.doc, `straightened ${turn.length} page(s)`, async () => found.bytes);
+      r.text += `\n${report}`;
+      r.data = { ...(r.data as object), pages: found.pages };
       return r;
     },
   }),

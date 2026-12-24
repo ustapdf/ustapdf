@@ -4,6 +4,7 @@ import { AiChat, AiError, CompletionsChat, ResponsesChat, ToolSpec } from './ai-
 import { recorded } from './recorder';
 import { logged } from './activity';
 import { availableTools, callTool, toolJsonSchema, type ReadScope, ToolResult } from '@ustapdf/core';
+import { fitTools } from './ai-tools';
 import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
@@ -56,7 +57,7 @@ const COMPATIBLE_URLS = ['http://localhost:11434/v1', 'http://localhost:1234/v1'
 const allowedBase = (u: string) => {
   try { const x = new URL(u); return x.origin === 'https://openrouter.ai' || (x.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(x.hostname)); } catch { return false; }
 };
-/** For small (local) models: 126 tool descriptions fill their context and confuse them. */
+/** For small (local) models: 130 tool descriptions fill their context and confuse them. */
 const BASIC_TOOLS = new Set(['list_documents', 'undo', 'get_info', 'get_text', 'search_text', 'get_text_layout', 'render_page', 'merge_documents', 'extract_pages', 'delete_pages', 'rotate_pages', 'move_pages',
   'insert_blank_pages', 'add_text', 'replace_text', 'whiteout', 'add_watermark', 'add_page_numbers', 'highlight_text', 'add_note', 'list_form_fields', 'fill_form', 'find_sensitive_data', 'redact', 'ocr', 'export_text']);
 
@@ -156,7 +157,9 @@ function toolSpecs(basic: boolean, plan = store.planFirst()): ToolSpec[] {
     const { $schema, ...schema } = toolJsonSchema(tl) as any;
     return { name: tl.name, description: tl.description, schema };
   });
-  return [...list, ...EDITOR_TOOLS, ...(plan ? [PLAN_SPEC] : [])];
+  const all = [...list, ...EDITOR_TOOLS, ...(plan ? [PLAN_SPEC] : [])];
+  // Claude takes them all; the OpenAI protocols stop at 128 tools
+  return store.provider().id === 'anthropic' ? all : fitTools(all);
 }
 
 export function mountAi(): HTMLElement {

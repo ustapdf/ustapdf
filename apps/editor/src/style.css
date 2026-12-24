@@ -636,3 +636,5 @@ ul.tree.comments { padding-left: 0; }
 .redmark:hover { background: rgba(198, 40, 40, .35); }
 .redbar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 20; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--panel, #fff); color: inherit; border: 1px solid #c62828; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font-size: 13px; max-width: calc(100% - 40px); }
 .cropmark { position: absolute; z-index: 5; box-sizing: border-box; border: 1.5px dashed var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .35); pointer-events: none; }
+
+.layerlist { display: grid; gap: 4px; max-height: 50vh; overflow: auto; padding: 4px 0; }

@@ -82,3 +82,17 @@ export async function flatForm(): Promise<Uint8Array> {
   box(50, 400, 495, 90); text('Notlar', 56, 406);
   return doc.save();
 }
+
+/** A page with two layers ("Ölçüler", "Notlar"), each holding a filled square, the second one hidden. */
+export async function layeredDoc(): Promise<Uint8Array> {
+  const { PDFDocument, PDFName, PDFHexString } = await import('@cantoo/pdf-lib');
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([300, 200]);
+  const ctx = doc.context;
+  const g1 = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('Ölçüler') }));
+  const g2 = ctx.register(ctx.obj({ Type: 'OCG', Name: PDFHexString.fromText('Notlar') }));
+  doc.catalog.set(PDFName.of('OCProperties'), ctx.obj({ OCGs: [g1, g2], D: { Order: [g1, g2], OFF: [g2] } }));
+  page.node.set(PDFName.of('Resources'), ctx.obj({ Properties: { L1: g1, L2: g2 } }));
+  page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream('/OC /L1 BDC 1 0 0 rg 20 20 100 100 re f EMC\n/OC /L2 BDC 0 0 1 rg 160 20 100 100 re f EMC')));
+  return doc.save();
+}

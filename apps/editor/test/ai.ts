@@ -49,7 +49,15 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   };
   for (const t of tools) walk(plainSchema(t.schema), t.name);
   check(!bad.length, `all ${tools.length} tool schemas use the plain subset ${bad.slice(0, 5).join(' ')}`);
-  check(tools.length + 1 <= 128, 'within the 128-tool limit');
+  {
+    const { fitTools, RARE_TOOLS, TOOL_LIMIT } = await import('../src/ai-tools');
+    // the editor adds a handful of its own tools and the plan tool
+    const all = [...tools, ...Array.from({ length: 8 }, (_, i) => ({ name: `editor_${i}` }))];
+    const fit = fitTools(all);
+    const gone = all.filter((t) => !fit.includes(t)).map((t) => t.name);
+    check(fit.length <= TOOL_LIMIT && gone.every((n) => RARE_TOOLS.includes(n)) && fit.some((t) => t.name === 'editor_7') && RARE_TOOLS.every((n) => tools.some((t) => t.name === n)), `within the 128-tool limit: ${all.length} tools, ${gone.length} rarely needed ones left out (${gone.slice(0, 4).join(', ')}…)`);
+    check(fitTools(all.slice(0, 100)).length === 100, 'a list that fits is not cut');
+  }
   check(tools.every((t) => Object.keys((t.schema as any).properties ?? {}).join() === Object.keys(plainSchema(t.schema).properties ?? {}).join()), 'no parameter is lost');
 }
 

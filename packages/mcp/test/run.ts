@@ -6,7 +6,7 @@ import { binary, callTool, measure, office, pades, scan, seal, structure, toolMa
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
-import { acrobatForm, flatForm } from './formfx.js';
+import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
 import { ebcdicDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
@@ -1636,6 +1636,47 @@ async function main() {
     await call('undo', {});
     check(ctx.ws.get().bytes.length === size0, 'reducing pictures can be undone');
     await call('close_document', {});
+  }
+
+  // layers shown and hidden; crooked scans straightened; text searched across the files of a folder
+  {
+    await fs.writeFile(path.join(out, 'katmanli.pdf'), await layeredDoc());
+    await call('open_pdf', { path: 'katmanli.pdf' });
+    const l0 = ((await call('list_layers', {})).data as any).layers as any[];
+    check(l0.length === 2 && l0[0].name === 'Ölçüler' && l0[0].visible && l0[1].name === 'Notlar' && !l0[1].visible, `layers: ${l0.map((l) => `${l.name} ${l.visible ? 'on' : 'off'}`).join(', ')}`);
+    const blue = async () => { const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 }); const i = (Math.round(px.height * 0.65) * px.width + Math.round(px.width * 0.7)) * 4; return px.data[i + 2] > 200 && px.data[i] < 60; };
+    const red = async () => { const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 }); const i = (Math.round(px.height * 0.65) * px.width + Math.round(px.width * 0.23)) * 4; return px.data[i] > 200 && px.data[i + 2] < 60; };
+    check(await red() && !(await blue()), 'a hidden layer is not drawn');
+    const l1 = ((await call('set_layers', { show: ['Notlar'], hide: ['Ölçüler'] })).data as any).layers as any[];
+    check(!l1[0].visible && l1[1].visible && !(await red()) && (await blue()), 'layers are shown and hidden, and the page is drawn that way');
+    check((((await call('set_layers', { showAll: true })).data as any).layers as any[]).every((l) => l.visible) && (await red()) && (await blue()), 'showAll turns every layer on');
+    await call('set_layers', { hide: ['yok'] }, true);
+    await call('set_layers', {}, true);
+    await call('close_document', {});
+
+    await call('images_to_pdf', { paths: ['page1.png'], size: 'A4', name: 'egri.pdf' });
+    check(/No page needs/.test((await call('deskew', { dryRun: true })).text), 'a straight scan needs no straightening');
+    await call('edit_page_image', { page: 1, index: 0, action: 'rotate', angle: 3 });
+    const dk = await call('deskew', { dryRun: true });
+    const lean = (dk.data as any).pages[0];
+    check(lean.turned && Math.abs(lean.angle - 3) < 0.4, `a scan turned by 3° is found leaning ${lean.angle}°`);
+    await call('deskew', {});
+    const again = ((await call('deskew', { dryRun: true })).data as any).pages[0];
+    check(!again.turned && Math.abs(again.angle) < 0.3, `after straightening it leans ${again.angle}°`);
+    await call('save_pdf', { path: 'ara/egri-duz.pdf' });
+    await call('close_document', {});
+    await call('text_to_pdf', { text: 'Bu belgede kira sözleşmesi geçmiyor.', name: 'bos.pdf' });
+    await call('add_text', { page: 1, x: 60, y: 300, text: 'Depozito bedeli 5000 TL' });
+    await call('save_pdf', { path: 'ara/depozito.pdf' });
+    await call('close_document', {});
+    await call('text_to_pdf', { text: 'Depozito iade edilir. Depozito faiz getirmez.', name: 'iki.pdf' });
+    await call('save_pdf', { path: 'ara/iade.pdf' });
+    await call('close_document', {});
+    const sf = await call('search_folder', { folder: 'ara', query: 'depozito' });
+    const files = (sf.data as any).files as any[];
+    check((sf.data as any).searched === 3 && files.length === 2 && /iade\.pdf$/.test(files[0].file) && files[0].count === 2 && files[1].count === 1 && /5000/.test(files[1].hits[0].context), `search in a folder: ${sf.text.split('\n')[0]}`);
+    check(/was not found/.test((await call('search_folder', { folder: 'ara', query: 'bulunmayan sözcük' })).text), 'a word that is nowhere is said so');
+    await call('search_folder', { folder: 'ara', query: 'x', pattern: '*.docx' }, true);
   }
 
   await roadmapTests(call, check, ctx, out);

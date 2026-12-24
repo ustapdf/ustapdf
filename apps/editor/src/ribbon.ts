@@ -13,6 +13,7 @@ import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
 import { canRead, reading, toggleReading } from './speak';
+import { layersDialog } from './page-extras';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -68,6 +69,7 @@ const CATS: Record<Cat, Group[]> = {
     ] } as Group] : []),
     { title: t.g_window, items: [
       { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
+      { act: 'layers', label: lang === 'tr' ? 'Katmanlar' : 'Layers', icon: 'layers', run: () => { void layersDialog(); } },
     ] },
   ],
   edit: [
@@ -88,7 +90,7 @@ const CATS: Record<Cat, Group[]> = {
     { title: t.g_rotate, items: [
       { act: 'rotl', label: t.rotateL, icon: 'rotl', run: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) },
       { act: 'rotr', label: t.rotateR, icon: 'rotr', run: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) },
-      { tool: 'auto_rotate' },
+      { tool: 'auto_rotate' }, { tool: 'deskew' },
     ] },
     { title: t.pages, items: [
       {
@@ -143,7 +145,7 @@ const SHORT: Record<string, [string, string]> = {
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kenar boşluğuyla kırp', 'Crop by margins'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
-  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
+  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], deskew: ['Eğriliği düzelt', 'Straighten'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
   create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],

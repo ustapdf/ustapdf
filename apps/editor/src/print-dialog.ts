@@ -49,8 +49,8 @@ export async function printDialog(job: PrintJob): Promise<void> {
   const reverse = tick(t.printReverse, s.reverse, (v) => { s.reverse = v; });
   const paper = select(s.paper, [...Object.entries(PAPERS).map(([k, [w, hh]]) => [k, `${k} (${Math.round(w)} × ${Math.round(hh)} mm)`] as [PrintSettings['paper'], string]), ['own', t.printPaperOwn]], (v) => { s.paper = v; });
   const orientation = select(s.orientation, [['auto', t.printAuto], ['portrait', t.printPortrait], ['landscape', t.printLandscape]], (v) => { s.orientation = v; });
-  const percent = number(s.percent, 10, 400, (v) => { s.percent = Math.round(v); });
-  const scale = select(s.scale, [['fit', t.printFit], ['shrink', t.printShrink], ['actual', t.printActual], ['custom', t.printCustom]], (v) => { s.scale = v; });
+  const percent = number(s.percent, 10, 1000, (v) => { s.percent = Math.round(v); });
+  const scale = select(s.scale, [['fit', t.printFit], ['shrink', t.printShrink], ['actual', t.printActual], ['custom', t.printCustom], ['poster', t.printPoster]], (v) => { s.scale = v; if (v === 'poster' && s.percent <= 100) { s.percent = 200; percent.value = '200'; } });
   const perSheet = select(s.perSheet, PER_SHEET.map((n) => [n, String(n)] as [number, string]), (v) => { s.perSheet = v; });
   const margin = number(s.margin, 0, 30, (v) => { s.margin = v; });
   const duplex = select(s.duplex, [['simplex', t.printOneSided], ['long', t.printLongEdge], ['short', t.printShortEdge]], (v) => { s.duplex = v; });
@@ -76,7 +76,7 @@ export async function printDialog(job: PrintJob): Promise<void> {
     const own = s.paper === 'own';
     orientation.disabled = own; perSheet.disabled = own; margin.disabled = own;
     scale.disabled = own || s.perSheet > 1;
-    percent.disabled = scale.disabled || s.scale !== 'custom';
+    percent.disabled = scale.disabled || (s.scale !== 'custom' && s.scale !== 'poster');
     (collate.firstChild as HTMLInputElement).disabled = s.copies < 2;
     custom.classList.remove('bad');
     const picked = pickPages(s, total, app.page);

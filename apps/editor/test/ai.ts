@@ -396,6 +396,20 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(m.lineAngle([0, 0], [10, 0]) === 0 && Math.round(m.lineAngle([0, 0], [10, -10])) === 45 && Math.round(m.lineAngle([0, 0], [0, -10])) === 90, 'measuring: the angle of a line, up is positive');
 }
 
+/* ---- poster printing: a page enlarged over several sheets */
+{
+  const { layoutSheets, posterGrid, cleanSettings } = await import('../src/print-plan');
+  const A4 = { width: 595.28, height: 841.89 };
+  const s = { ...cleanSettings({}), scale: 'poster' as const, percent: 200, margin: 5 };
+  const sheets = layoutSheets([A4, A4], [1, 2], s);
+  const [cols, rows] = posterGrid(sheets, 1);
+  // 420 × 594 mm on A4 with 5 mm edges and a 10 mm shared strip: 3 across, 3 down
+  check(sheets.length === 18 && cols === 3 && rows === 3 && sheets.every((x) => x.items.length === 1 && Math.abs(x.items[0].width - A4.width * 2) < 0.01), `poster: a page at 200 % takes ${cols} × ${rows} sheets`);
+  const first = sheets[0].items[0], next = sheets[1].items[0], MM = 72 / 25.4;
+  check(Math.abs(first.x - next.x - (200 - 10) * MM) < 0.01 && first.y === next.y && first.x > 0 && sheets[8].items[0].x + sheets[8].items[0].width < sheets[8].width, 'poster: neighbours share a 10 mm strip and the poster is centred on its sheets');
+  check(layoutSheets([A4], [1], { ...s, percent: 100, margin: 0 }).length === 1 && cleanSettings({ scale: 'poster', percent: 5000 }).percent === 1000, 'poster: at 100 % without edges it is one sheet; the enlargement is capped');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

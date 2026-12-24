@@ -384,6 +384,18 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(cropPages('this', 4, '') === '4' && cropPages('all', 4, '') === 'all' && cropPages('range', 4, ' 1-3, 5 ') === '1-3,5' && cropPages('range', 4, 'abc') === undefined && cropPages('range', 4, '') === undefined, 'crop: this page, all pages or a typed range');
 }
 
+/* ---- measuring: lengths, areas, drawing scales */
+{
+  const m = await import('../src/measure-math');
+  check(m.distance([0, 0], [3, 4]) === 5 && m.pathLength([[0, 0], [10, 0], [10, 10]]) === 20 && m.pathLength([[0, 0], [10, 0], [10, 10]], true) === 20 + Math.hypot(10, 10), 'measuring: distance and path length');
+  check(m.polygonArea([[0, 0], [10, 0], [10, 10], [0, 10]]) === 100 && m.polygonArea([[0, 10], [10, 10], [10, 0], [0, 0]]) === 100 && m.polygonArea([[0, 0], [10, 0], [0, 10]]) === 50, 'measuring: area whichever way the corners go');
+  check(m.parseScale('1:100') === 100 && m.parseScale(' 1 / 50 ') === 50 && m.parseScale('2:1') === 0.5 && m.parseScale('200') === 200 && m.parseScale('abc') === undefined && m.parseScale('1:0') === undefined && m.scaleText(100) === '1:100' && m.scaleText(0.5) === '2:1', 'measuring: drawing scales');
+  // 72 pt = 25.4 mm on paper; at 1:100 that is 2.54 m
+  check(m.realLength(72, 'mm', 1, 'tr') === '25,4 mm' && m.realLength(72, 'mm', 100, 'tr') === '2,54 m' && m.realLength(72, 'in', 1, 'en') === '1.00 in' && m.realLength(72, 'pt', 1, 'en') === '72 pt', 'measuring: lengths in the unit and at a scale');
+  check(m.realArea(72 * 72, 'mm', 1, 'tr') === '6,5 cm²' && m.realArea(72 * 72, 'mm', 100, 'tr') === '6,45 m²' && m.realArea(72 * 72, 'in', 1, 'en') === '1.00 in²', 'measuring: areas');
+  check(m.lineAngle([0, 0], [10, 0]) === 0 && Math.round(m.lineAngle([0, 0], [10, -10])) === 45 && Math.round(m.lineAngle([0, 0], [0, -10])) === 90, 'measuring: the angle of a line, up is positive');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

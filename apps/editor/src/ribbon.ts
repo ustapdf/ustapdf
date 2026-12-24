@@ -64,6 +64,7 @@ const CATS: Record<Cat, Group[]> = {
       { act: 'snap', label: t.snap, tip: t.snapTip, icon: 'snap', run: () => toggleAid('snap'), on: () => aids.snap },
       { act: 'noguides', label: t.clearGuides, icon: 'trash', run: () => clearGuides(), off: () => !hasGuides() },
     ] },
+    { title: lang === 'tr' ? 'Ölçme' : 'Measure', items: [{ mode: 'measure', big: true }, { mode: 'area' }] },
     ...(canRead() ? [{ title: t.g_read, items: [
       { act: 'read', label: t.readAloud, tip: t.readTip, icon: 'speak', big: true, run: () => toggleReading(), on: () => reading(), off: none },
     ] } as Group] : []),

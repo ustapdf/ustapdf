@@ -278,3 +278,19 @@ export async function webToPdfDialog() {
     },
   ]);
 }
+
+/* ------------------------------------------------------------------ a file handed over to become a PDF (Explorer's right-click entry) */
+
+const PICTURE = /\.(jpe?g|png|tiff?|bmp|webp|gif)$/i;
+/** The tool and its arguments that turn this file into a PDF. */
+export const convertCall = (name: string): { tool: 'images_to_pdf' | 'convert_to_pdf'; args: Record<string, unknown> } =>
+  (PICTURE.test(name) ? { tool: 'images_to_pdf', args: { paths: [name], name: name.replace(/\.[^.]+$/, '.pdf') } } : { tool: 'convert_to_pdf', args: { path: name } });
+
+export async function convertFile(name: string, bytes: Uint8Array) {
+  files.add(name, bytes);
+  const c = convertCall(name);
+  toast(lang === 'tr' ? `${name} PDF yapılıyor…` : `Making a PDF of ${name}…`, false, 20000);
+  const r = await run(c.tool, c.args, { quiet: true });
+  document.querySelector('.toast')?.remove();
+  if (r.isError) toast(r.text, true, 8000);
+}

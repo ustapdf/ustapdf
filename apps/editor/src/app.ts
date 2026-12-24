@@ -74,6 +74,8 @@ export interface DesktopApi {
   openFiles(): Promise<{ name: string; path: string; data: Uint8Array }[]>;
   saveFile(o: { name: string; path?: string; data: Uint8Array; saveAs?: boolean; backup?: boolean; withBackup?: boolean }): Promise<string | { path: string; backup?: string } | null>;
   onOpenFile(fn: (f: { name: string; path: string; data: Uint8Array }) => void): void;
+  /** a file to turn into a PDF (Explorer's right-click entry) */
+  onConvertFile?(fn: (f: { name: string; path: string; data: Uint8Array }) => void): void;
   readFile(path: string): Promise<Uint8Array>;
   /** path on disk of a dropped File (Electron removed File.path) */
   pathForFile?(file: File): string | undefined;

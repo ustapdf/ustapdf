@@ -19,7 +19,7 @@
     "vendor": "node scripts/vendor-verapdf.mjs",
     "dist:store": "npm run build && node scripts/vendor-verapdf.mjs --platform win32 && node scripts/vendor-mcpb.mjs --platform win32 && node scripts/dist-store.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "test": "node test/watch.cjs && node test/update.cjs && node test/defaultapp.cjs && node test/print.cjs && tsx test/ai.ts"
+    "test": "node test/watch.cjs && node test/update.cjs && node test/defaultapp.cjs && node test/print.cjs && node test/shellmenu.cjs && tsx test/ai.ts"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
@@ -98,6 +98,7 @@
       "showNameOnTiles": true
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,

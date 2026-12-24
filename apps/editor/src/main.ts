@@ -23,7 +23,7 @@ import { initWatchedFolders } from './workflows';
 import { watchBridge } from './activity';
 import { connectDialog } from './connect';
 import { initUpdates } from './update';
-import { initTasks, offerScan } from './tasks';
+import { initTasks, offerScan, convertFile } from './tasks';
 import { canPrint, printDocument } from './print';
 import { initDefaultApp } from './default-app';
 import { canRecent, noteRecent, readRecent, recentMenu } from './recent';
@@ -302,6 +302,7 @@ app.save = async (saveAs = false) => {
 };
 
 desktop?.onOpenFile((f) => void openBytes(f.data, f.name, f.path));
+desktop?.onConvertFile?.((f) => void convertFile(f.name, new Uint8Array(f.data)));
 
 /* ------------------------------------------------------------------ undo / redo / search */
 

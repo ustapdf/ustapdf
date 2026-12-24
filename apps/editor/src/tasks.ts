@@ -9,6 +9,7 @@ import { ctx, engine, files, ws } from './host';
 import { lang, t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { showPanel, showResult } from './panels';
+import { compareDocs, compareOpen } from './compare';
 import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
 export type { Scanned } from './scan-offer';
 
@@ -222,6 +223,8 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
     if (!r.isError) conversionReport(r);
   },
   async compare() {
+    // the documents that are open are the ones meant
+    if (await compareOpen()) return;
     const picked = await pick(true);
     if (!picked.length) return;
     if (picked.length !== 2) return toast(t.taskCompareNeed, true);
@@ -230,11 +233,7 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
       if (!await host.open(f.data, f.name, f.path, { offers: false })) return;
       ids.push(activeDoc()!.id);
     }
-    const r = await run('compare_visual', { a: ids[0], b: ids[1] }, { quiet: true });
-    if (r.isError) return;
-    const out = h('div', { class: 'compare-out' });
-    showResult(out, r);
-    void modal(`${picked[0].name} ↔ ${picked[1].name}`, out, [{ label: t.close, primary: true }]);
+    await compareDocs(ids[0], ids[1]);
   },
 };
 

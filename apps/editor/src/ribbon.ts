@@ -112,7 +112,8 @@ const CATS: Record<Cat, Group[]> = {
       { act: 'del', label: t.del, icon: 'trash', run: () => deleteSelected() },
       { tool: 'remove_blank_pages' }, { tool: 'reverse_pages' },
     ] },
-    { title: t.g_combine, items: [{ tool: 'merge_documents', big: true }, { tool: 'split_document', big: true }, { tool: 'overlay_pdf' }] },
+    { title: t.g_combine, items: [{ tool: 'merge_documents', big: true }, { tool: 'split_document', big: true }, { tool: 'overlay_pdf' },
+      { act: 'compare', label: t.taskCompare, icon: 'lTwo', run: () => { document.dispatchEvent(new CustomEvent('ustapdf:task', { detail: 'compare' })); }, off: () => false } as Item] },
     { title: t.g_size, items: [{ mode: 'crop' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'n_up' }, { tool: 'booklet' }] },
   ],
   forms: [

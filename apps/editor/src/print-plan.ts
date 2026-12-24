@@ -126,7 +126,8 @@ export function layoutSheets(pages: PrintPage[], picked: number[], s: Pick<Print
       if (s.scale === 'poster') {
         // enlarged and cut into sheets, left to right and top to bottom; neighbours share a strip to glue on
         const k = Math.max(1, s.percent / 100), W = width * k, H = height * k, aw = sh.width - 2 * m, ah = sh.height - 2 * m, lap = Math.min(POSTER_OVERLAP * MM, aw / 4, ah / 4);
-        const cols = Math.max(1, Math.ceil((W - lap) / (aw - lap) - 1e-6)), rows = Math.max(1, Math.ceil((H - lap) / (ah - lap) - 1e-6));
+        // half a millimetre too much is not worth another sheet
+        const slack = 0.5 * MM, cols = Math.max(1, Math.ceil((W - lap - slack) / (aw - lap))), rows = Math.max(1, Math.ceil((H - lap - slack) / (ah - lap)));
         // the whole poster is centred on its sheets
         const ox = (cols * (aw - lap) + lap - W) / 2, oy = (rows * (ah - lap) + lap - H) / 2;
         for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) out.push({ ...sheet(sh.turned), items: [{ page: p, x: m + ox - c * (aw - lap), y: m + oy - r * (ah - lap), width: W, height: H }] });

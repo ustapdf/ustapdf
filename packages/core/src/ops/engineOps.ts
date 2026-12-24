@@ -1,7 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
-import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
+import { pageFrame, parsePages, PdfToolError, uniqueSorted, userRegex } from '../util.js';
 import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
@@ -134,9 +134,7 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
   const q = o.regex || o.caseSensitive ? query : fold(query);
   let source = o.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   if (o.wholeWord) source = `(?<![\\p{L}\\p{N}])(?:${source})(?![\\p{L}\\p{N}])`;
-  let re: RegExp;
-  try { re = new RegExp(source, o.caseSensitive ? 'gu' : 'giu'); }
-  catch (err: any) { throw new PdfToolError(`Invalid regular expression: ${err.message}`); }
+  const re = o.regex ? userRegex(source, o.caseSensitive ? 'gu' : 'giu') : new RegExp(source, o.caseSensitive ? 'gu' : 'giu');
   // the page content is read only for pages that have a match
   let doc: Awaited<ReturnType<typeof load>> | undefined | null;
   const glyphsOf = async (page: number): Promise<PageGlyphs | undefined> => {
@@ -203,7 +201,7 @@ const iban = (s: string) => {
 };
 
 export const SENSITIVE_PATTERNS: Record<string, { regex: string; validate?: (s: string) => boolean; label: string }> = {
-  email: { regex: '[\\p{L}\\p{N}._%+-]+@[\\p{L}\\p{N}.-]+\\.[a-z]{2,}', label: 'E-mail address' },
+  email: { regex: '(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{1,64}@[\\p{L}\\p{N}.-]{1,253}\\.[a-z]{2,24}', label: 'E-mail address' },
   phone: { regex: '(?<!\\d)(?:\\+\\d{1,3}[ \\t.-]?)?(?:\\(?\\d{2,4}\\)?[ \\t.-]?){2,4}\\d{2,4}(?!\\d)', validate: (s) => s.replace(/\D/g, '').length >= 10 && s.replace(/\D/g, '').length <= 13, label: 'Phone number' },
   tckn: { regex: '(?<!\\d)[1-9]\\d{10}(?!\\d)', validate: tckn, label: 'T.C. Kimlik No' },
   iban: { regex: '\\b[a-z]{2}\\d{2}(?:[ \\t]?[a-z0-9]{4}){2,7}(?:[ \\t]?[a-z0-9]{1,4})?\\b', validate: iban, label: 'IBAN' },

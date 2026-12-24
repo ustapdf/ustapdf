@@ -2,6 +2,7 @@
 // The work is done by a fixed PowerShell script; what the editor asks for reaches it only as checked
 // environment variables, never as script text.
 const { execFile } = require('node:child_process');
+const { powershell } = require('./sysexe.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -97,7 +98,7 @@ function scanError(text) {
 }
 
 const ps = (script, env, timeout) => new Promise((resolve) => {
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout, maxBuffer: 4e6, env: { ...process.env, ...env } },
+  execFile(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout, maxBuffer: 4e6, env: { ...process.env, ...env } },
     (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), err: String(errOut || (err && err.message) || '') }));
 });
 

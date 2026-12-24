@@ -43,8 +43,14 @@ export interface DecodedImage { width: number; height: number; dpiX?: number; dp
 
 /* --------------------------------------------------------------------- RGBA (host decoders) */
 
+/** The size a picture file claims is checked before memory is set aside for it. */
+function sized(w: number, h: number): void {
+  if (!(w > 0 && h > 0) || w > 65535 || h > 65535 || w * h > 200e6) throw new PdfToolError(`The picture is too large or damaged (${w} × ${h})`);
+}
+
 export function fromRgba(px: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }): DecodedImage {
   const { width: w, height: h, data: d } = px;
+  sized(w, h);
   const rgb = new Uint8Array(w * h * 3);
   const a = new Uint8Array(w * h);
   let opaque = true;
@@ -77,6 +83,7 @@ export function decodeBmp(b: Uint8Array): DecodedImage {
   const colors = bpp <= 8 ? (core ? 1 << bpp : dv.getUint32(46, true) || 1 << bpp) : 0;
   const palette = Array.from({ length: colors }, (_, i) => { const p = 14 + dib + i * palSize; return [b[p + 2], b[p + 1], b[p]]; });
   const stride = Math.ceil((w * bpp) / 32) * 4;
+  sized(w, h);
   const rgb = new Uint8Array(w * h * 3);
   const alpha = new Uint8Array(w * h);
   let hasAlpha = false;
@@ -232,6 +239,7 @@ export function decodeTiff(b: Uint8Array): DecodedImage[] {
     if (comp === 6) throw new PdfToolError('Old-style JPEG TIFF (compression 6) is not supported', { next: 'save the image as JPEG or PNG first' });
     // ------------------------------------------------ raw samples
     const rowBytes = Math.ceil((cw * spp * bps) / 8);
+    sized(W, H);
     const full = new Uint8Array(Math.ceil((W * spp * bps) / 8) * H);
     const fullRow = Math.ceil((W * spp * bps) / 8);
     for (const c of chunks) {

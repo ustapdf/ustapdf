@@ -4,8 +4,18 @@ import { XMLParser } from 'fast-xml-parser';
 
 /* ------------------------------------------------------------------ zip */
 
+/** Most a zip (an Office file, an e-book) may hold when opened: a small file must not unfold into gigabytes. */
+const ZIP_MAX_BYTES = 1024 * 1024 * 1024, ZIP_MAX_FILES = 20000;
+
 export function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
-  const files = unzipSync(bytes);
+  let total = 0, count = 0;
+  const files = unzipSync(bytes, {
+    filter(file) {
+      total += file.originalSize;
+      if (++count > ZIP_MAX_FILES || total > ZIP_MAX_BYTES) throw new Error('The file is too large when unpacked');
+      return true;
+    },
+  });
   return new Map(Object.entries(files));
 }
 

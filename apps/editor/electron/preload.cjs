@@ -1,4 +1,5 @@
-// Exposes a minimal, file-dialog-only API to the editor page.
+// What the editor page may ask the desktop side for. The page names files only by paths this side handed out
+// (dialogs, drops, files opened from the system); main.cjs checks every one.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('ustapdfDesktop', {
@@ -9,6 +10,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   validate: (data, profile) => ipcRenderer.invoke('ustapdf:validate', data, profile),
   pkiHttp: (url, body, contentType) => ipcRenderer.invoke('ustapdf:pki-http', url, body, contentType),
   tsaGet: () => ipcRenderer.invoke('ustapdf:tsa-get'),
+  bridgeKey: (port) => ipcRenderer.invoke('ustapdf:bridge-key', port),
   claudeStatus: () => ipcRenderer.invoke('ustapdf:claude-status'),
   updateCheck: () => ipcRenderer.invoke('ustapdf:update-check'),
   updateDownload: () => ipcRenderer.invoke('ustapdf:update-download'),
@@ -45,7 +47,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   onWatchJob: (fn) => ipcRenderer.on('ustapdf:watch-job', (_e, job) => fn(job)),
   onWatchEvent: (fn) => ipcRenderer.on('ustapdf:watch-event', (_e, ev) => fn(ev)),
   // File.path was removed in Electron 32: the path of a dropped file comes from webUtils
-  pathForFile: (file) => { try { return webUtils.getPathForFile(file) || undefined; } catch { return undefined; } },
+  pathForFile: (file) => { try { const p = webUtils.getPathForFile(file) || undefined; if (p) ipcRenderer.send('ustapdf:dropped', p); return p; } catch { return undefined; } },
   onOpenFile: (fn) => ipcRenderer.on('ustapdf:open-file', (_e, f) => fn(f)),
   onConvertFile: (fn) => ipcRenderer.on('ustapdf:convert-file', (_e, f) => fn(f)),
 });

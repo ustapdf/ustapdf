@@ -534,11 +534,22 @@ export async function fetchOcsp(cert: forge.pki.Certificate, issuer: forge.pki.C
   return undefined;
 }
 
+/** A DER certificate revocation list: SEQUENCE { tbsCertList SEQUENCE, signatureAlgorithm SEQUENCE, signature BIT STRING }. */
+function isCrl(der: string): boolean {
+  try {
+    const k = kids(fromDer(der));
+    return k.length === 3 && k[0].type === T.SEQUENCE && k[1].type === T.SEQUENCE && k[2].type === T.BITSTRING && k.every((x) => x.tagClass === U);
+  } catch { return false; }
+}
+
 export async function fetchCrl(cert: forge.pki.Certificate, http: HttpFn): Promise<string | undefined> {
   for (const url of crlUrls(cert)) {
     try {
       const b = latin1(await http(url));
-      return b.startsWith('-----') ? forge.pem.decode(b)[0].body : b;
+      const crl = b.startsWith('-----') ? forge.pem.decode(b)[0].body : b;
+      // only a revocation list goes into the document: the address comes from a certificate anyone can make,
+      // and whatever a server answers there must not be carried out inside the file
+      if (isCrl(crl)) return crl;
     } catch { /* next */ }
   }
   return undefined;

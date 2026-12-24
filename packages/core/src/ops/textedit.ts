@@ -9,7 +9,7 @@
 import { degrees, rgb } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, TextItem } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
-import { pageFrame, parsePages, PdfToolError } from '../util.js';
+import { pageFrame, parsePages, PdfToolError, userRegex } from '../util.js';
 import { encodePng } from './binary.js';
 import { load, loadToRead, save } from './common.js';
 import { redact, searchText } from './engineOps.js';
@@ -201,7 +201,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`, { next: 'check the area with get_text_layout, or call again without area' });
   }
   if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`, { why: 'the text is spelled differently in the file (spaces, hyphenation, letter case), split over lines, or the page is a scan without a text layer', next: 'search_text with a shorter part of it, or get_text to see the exact text; on a scanned page run ocr first (mode editable to edit it)' });
-  const re = o.regex ? new RegExp(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
+  const re = o.regex ? userRegex(o.find, o.caseSensitive ? 'u' : 'iu') : undefined;
   // collect drawing jobs from the original rendering
   type Job = { page: number; rect: Rect; text: string; size: number; family: string; bold: boolean; italic: boolean; bg: RGB3; ink: RGB3; baseline: number; width: number; single?: boolean; line?: number; oldLen?: number; oldText?: string; box?: InkBox; scan?: boolean };
   const jobs: Job[] = [];

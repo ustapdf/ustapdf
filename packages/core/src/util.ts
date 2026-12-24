@@ -295,3 +295,16 @@ export function isIncrementalOf(before: Uint8Array, after: Uint8Array): boolean 
   for (let i = 0; i < before.byteLength; i++) if (before[i] !== after[i]) return false;
   return true;
 }
+
+/**
+ * A regular expression written by the caller, checked before it is used: short, and without a repeated group
+ * that itself repeats ("(a+)+", "(.*)*"), the shape that makes a search take forever on an ordinary text.
+ */
+export function userRegex(source: string, flags: string): RegExp {
+  if (source.length > 1000) throw new PdfToolError('The regular expression is too long (1000 characters at most)');
+  const bare = source.replace(/\\./g, 'x').replace(/\[[^\]]*\]/g, 'x');
+  if (/\((?:[^()]|\([^()]*\))*[+*}](?:[^()]|\([^()]*\))*\)\s*(?:[+*]|\{\d*,\d*\})/.test(bare)) {
+    throw new PdfToolError('This regular expression repeats a group that already repeats, which can take forever', { next: 'write it without nesting + or * (for example "a+" in place of "(a+)+")' });
+  }
+  try { return new RegExp(source, flags); } catch (err: any) { throw new PdfToolError(`Invalid regular expression: ${err.message}`); }
+}

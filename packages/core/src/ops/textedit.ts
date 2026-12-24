@@ -151,8 +151,13 @@ export interface ReplaceOptions {
   limit?: number;
   /** override detected properties */
   font?: string;
+  /** bold / italic, whatever the old text was (default: as the old text, or as the name in font says) */
+  bold?: boolean;
+  italic?: boolean;
   size?: number;
   color?: string;
+  /** where the new text sits in the place of the old: left (default; the rest of the line follows), center or right (the rest of the line stays) */
+  align?: 'left' | 'center' | 'right';
   /**
    * reflow (default): the rest of the line moves to follow the new text (shrinking slightly if the line would overflow its column);
    * shrink: keep the original width when the new text is longer; overflow: keep the size, let it run over
@@ -232,7 +237,10 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     }
     if (o.secure) remove.push({ page: h.page, rects: h.exact ? h.rects : h.runs });
     const size = o.size ?? item?.fontSize ?? rect.height;
-    const fm = o.font ? { family: o.font, bold: /bold/i.test(o.font), italic: /italic/i.test(o.font) } : matchFamily(item ?? {});
+    const det = matchFamily(item ?? {});
+    // "Times Bold Italic" names a family and a style; a font file is taken as it is
+    const named = o.font && !/\.(ttf|otf|ttc)$/i.test(o.font) ? o.font.replace(/[\s-]*\b(bold|italic|oblique)\b/gi, '').trim() || det.family : o.font;
+    const fm = { family: named ?? det.family, bold: o.bold ?? (o.font ? /bold/i.test(o.font) : det.bold), italic: o.italic ?? (o.font ? /italic|oblique/i.test(o.font) : det.italic) };
     const all = h.rects;
     const union = all.reduce((u, r) => ({ x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), x2: Math.max(u.x2, r.x + r.width), y2: Math.max(u.y2, r.y + r.height) }), { x: Infinity, y: Infinity, x2: -Infinity, y2: -Infinity });
     const padX = Math.max(2, size * 0.8), padY = Math.max(2, size * 0.4), roomX = size * 8;
@@ -256,7 +264,9 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const inkB = inkBox(px, { x: union.x, y: union.y, width: union.x2 - union.x, height: union.y2 - union.y }, bg, size);
     for (const r of all) jobs.push({ box: r === rect ? inkB : undefined, page: h.page, rect: cover(r === rect ? snapped : r), text: r === rect ? newText : '', size, ...fm, bg, ink, baseline: lineOf(r), width: (r === rect ? snapped : r).width, single: all.length === 1, oldLen: all.length === 1 ? [...h.text].length : undefined, oldText: all.length === 1 ? h.text : undefined });
   }
-  const fit = o.fit ?? 'reflow';
+  // centred or right-aligned text keeps to the place of the old text: nothing else on the line moves
+  const side = o.align === 'center' ? 0.5 : o.align === 'right' ? 1 : 0;
+  const fit = side ? 'overflow' : o.fit ?? 'reflow';
   if (!jobs.length && !(o.secure && remove.length)) throw new PdfToolError('Matches were found only in rotated text, which replace_text does not support', { next: 'cover the old text with whiteout and write the new text with add_text (rotate as needed)' });
   let src = bytes;
   if (o.secure) {
@@ -438,7 +448,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           if (sp.j.text) {
             let size = sp.j.size * scale;
             if (fit === 'shrink' && sp.newW > (sp.x1 - sp.x0) * 1.08 && sp.newW > 0) { size = Math.max(sp.j.size * 0.6, sp.j.size * (((sp.x1 - sp.x0) * 1.08) / sp.newW)); shrunk++; }
-            draws.push({ job: sp.j, x: sp.x0 + acc - cutBefore(sp.x0), size });
+            draws.push({ job: sp.j, x: sp.x0 + acc - cutBefore(sp.x0) + side * (sp.x1 - sp.x0 - sp.newW * (size / sp.j.size)), size });
           }
           acc += deltas[i];
           handled.add(sp.j);
@@ -510,7 +520,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     let size = j.size;
     const w = font.widthOfTextAtSize(j.text, size);
     if (fit !== 'overflow' && w > j.width * 1.08 && j.width > 0) { size = Math.max(j.size * 0.6, size * ((j.width * 1.08) / w)); shrunk++; }
-    await drawNew(page, j, j.rect.x + 0.3, size);
+    await drawNew(page, j, j.rect.x + 0.3 + side * (j.width - font.widthOfTextAtSize(j.text, size)), size);
   }
   const covered = jobs.filter((j) => !handled.has(j) && j.text).length - scanned;
   return {

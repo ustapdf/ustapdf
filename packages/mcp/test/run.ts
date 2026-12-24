@@ -1679,6 +1679,24 @@ async function main() {
     await call('search_folder', { folder: 'ara', query: 'x', pattern: '*.docx' }, true);
   }
 
+  // ---------------------------------------------------------------- text format: bold, italic, size, colour, alignment
+  await call('text_to_pdf', { name: 'bicim.pdf', text: 'Başlık satırı burada\n\nİkinci paragraf.' });
+  const fm1 = await call('replace_text', { find: 'Başlık satırı burada', replace: 'Başlık satırı burada', font: 'Times', bold: true, italic: true, size: 16, color: '#cc0000' });
+  const fmm = (fm1.data as any)?.matches?.[0];
+  check(fmm && /bold/i.test(fmm.font) && /italic|oblique/i.test(fmm.font) && fmm.size === 16 && fmm.color === '#cc0000', `replace_text writes the same words again bold, italic, larger and red: ${JSON.stringify(fmm && { font: fmm.font, size: fmm.size, color: fmm.color })}`);
+  check(/Başlık satırı burada/.test((await call('get_text')).text), 'the re-formatted line still reads the same');
+  const plainAgain = (await call('replace_text', { find: 'Başlık satırı burada', replace: 'Başlık', bold: false, italic: false })).data as any;
+  check(plainAgain?.matches?.[0] && !/bold|italic|oblique/i.test(plainAgain.matches[0].font), `bold=false and italic=false write it plain: ${plainAgain?.matches?.[0]?.font}`);
+  const fmBefore = ((await call('search_text', { query: 'İkinci paragraf.' })).data as any)?.hits?.[0]?.rects?.[0];
+  await call('replace_text', { find: 'İkinci paragraf.', replace: 'Kısa', align: 'right' });
+  const fmAfter = ((await call('search_text', { query: 'Kısa' })).data as any)?.hits?.[0]?.rects?.[0];
+  check(fmBefore && fmAfter && Math.abs(fmAfter.x + fmAfter.width - (fmBefore.x + fmBefore.width)) < 2.5 && fmAfter.x > fmBefore.x + 10, `align=right ends the new text where the old one ended: ${fmBefore && Math.round(fmBefore.x + fmBefore.width)} → ${fmAfter && Math.round(fmAfter.x + fmAfter.width)}`);
+  await call('undo');
+  await call('replace_text', { find: 'İkinci paragraf.', replace: 'Kısa', align: 'center' });
+  const fmMid = ((await call('search_text', { query: 'Kısa' })).data as any)?.hits?.[0]?.rects?.[0];
+  check(fmBefore && fmMid && Math.abs(fmMid.x + fmMid.width / 2 - (fmBefore.x + fmBefore.width / 2)) < 2.5, 'align=center keeps the middle of the old text');
+  await call('close_document', { doc: 'bicim.pdf' });
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

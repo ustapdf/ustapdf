@@ -645,3 +645,16 @@ ul.tree.comments { padding-left: 0; }
 .measmark polyline.closed { fill: rgba(21, 101, 192, .15); }
 .measmark circle { fill: #1565c0; }
 .measbar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--panel, #fff); color: inherit; border: 1px solid var(--accent); box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font-size: 13px; max-width: calc(100% - 40px); }
+
+/* the format bar of the in-place text editor */
+.page .fmtbar { position: absolute; z-index: 6; display: flex; gap: 3px; align-items: center; padding: 3px 4px; border-radius: 7px; background: var(--panel, #fff); border: 1px solid var(--accent); box-shadow: 0 3px 12px rgba(0, 0, 0, .18); font-size: 12px; white-space: nowrap; }
+.page .fmtbar select, .page .fmtbar input[type=number] { height: 24px; font-size: 12px; }
+.page .fmtbar input[type=number] { width: 54px; }
+.page .fmtbar input[type=color] { width: 26px; height: 24px; padding: 0; border: 1px solid var(--line, #ccc); background: none; opacity: .45; }
+.page .fmtbar input[type=color].set { opacity: 1; }
+.page .fmtbar button { min-width: 24px; height: 24px; padding: 0 5px; border-radius: 5px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
+.page .fmtbar button:hover { border-color: var(--line, #ccc); }
+.page .fmtbar button[aria-pressed=true] { background: var(--accent); color: #fff; }
+.page .fmtbar button[aria-pressed=false].fmt-bold, .page .fmtbar button[aria-pressed=false].fmt-italic { text-decoration: line-through; opacity: .7; }
+.page .fmtbar .fmt-bold { font-weight: 700; }
+.page .fmtbar .fmt-italic { font-style: italic; font-family: serif; }

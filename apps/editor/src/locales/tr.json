@@ -937,7 +937,10 @@
     "The folder to search": "Aranacak klasör",
     "File name pattern, default *.pdf": "Dosya adı kalıbı, varsayılan *.pdf",
     "Matches listed per file (default 5)": "Dosya başına listelenen eşleşme (varsayılan 5)",
-    "Default 500": "Varsayılan 500"
+    "Default 500": "Varsayılan 500",
+    "Write the new text bold (true) or not (false), whatever the old text was": "Yeni metni kalın yaz (açık) ya da yazma (kapalı); eski metin nasıl olursa olsun",
+    "Write the new text italic (true) or not (false), whatever the old text was": "Yeni metni italik yaz (açık) ya da yazma (kapalı); eski metin nasıl olursa olsun",
+    "Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)": "Yeni metnin eski metnin yerinde nereye oturacağı: sola (varsayılan; satırın kalanı arkasından gelir), ortaya ya da sağa (satırın kalanı yerinde kalır)"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -1169,6 +1172,8 @@
     "maxFiles": "En çok dosya",
     "show": "Göster",
     "hide": "Gizle",
-    "showAll": "Tümünü göster"
+    "showAll": "Tümünü göster",
+    "bold": "Kalın",
+    "italic": "İtalik"
   }
 }

@@ -1379,6 +1379,9 @@ Change existing text in the page: every match of find is covered with its own ba
 | `limit` | integer |  |  |
 | `preview` | boolean |  | Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first. |
 | `font` | string |  | Override the detected family |
+| `bold` | boolean |  | Write the new text bold (true) or not (false), whatever the old text was |
+| `italic` | boolean |  | Write the new text italic (true) or not (false), whatever the old text was |
+| `align` | `"left"` \\| `"center"` \\| `"right"` |  | Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is) |
 | `embedFont` | boolean |  | Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute) |
 | `size` | number |  |  |
 | `color` | string |  | Colour: "#rrggbb", "rgb(r,g,b)" or a name (red, blue, yellow, gray...) |

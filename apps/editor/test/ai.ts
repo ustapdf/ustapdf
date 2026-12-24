@@ -421,6 +421,22 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(layoutSheets([A4], [1], { ...s, percent: 100, margin: 0 }).length === 1 && cleanSettings({ scale: 'poster', percent: 5000 }).percent === 1000, 'poster: at 100 % without edges it is one sheet; the enlargement is capped');
 }
 
+/* ---- editing text in place: the changed part, and a chosen format */
+{
+  const { changedPart, editSteps, formatArgs, nextTri } = await import('../src/text-format');
+  const cp = changedPart('Toplam tutar 1.250 TL', 'Toplam tutar 1.300 TL');
+  check(cp.find === '1.250' && cp.replace === '1.300' && changedPart('a b a', 'a c a').find === 'b' && changedPart('ab ab', 'ab cd').find === 'ab ab', 'text edit: only the changed words are replaced, a repeated part takes the whole line');
+  check(JSON.stringify(formatArgs({})) === '{}' && JSON.stringify(formatArgs({ font: 'Times', bold: false, italic: true, size: 14, color: '#ff0000', align: 'center' })) === '{"font":"Times","bold":false,"italic":true,"size":14,"color":"#ff0000","align":"center"}' && JSON.stringify(formatArgs({ size: 0.5, color: 'red', align: 'left' })) === '{}', 'text edit: only what was chosen is sent, and only valid values');
+  check(nextTri(undefined) === true && nextTri(true) === false && nextTri(false) === undefined, 'text edit: bold and italic go round as-is, on, off');
+  const lines = [{ text: 'Birinci satır', rect: { x: 50, y: 100, width: 80, height: 12 } }, { text: 'İkinci satır', rect: { x: 50, y: 114, width: 70, height: 12 } }];
+  const plain = editSteps(lines, 'Birinci satır\nİkinci cümle', 2);
+  check(plain.length === 1 && plain[0].args.find === 'satır' && plain[0].args.replace === 'cümle' && plain[0].args.pages === '2' && plain[0].args.limit === 1 && !('bold' in plain[0].args), 'text edit: an unchanged line is left alone and no format is sent without a choice');
+  const bold = editSteps(lines, 'Birinci satır\nİkinci satır', 1, { bold: true, align: 'right' });
+  check(bold.length === 2 && bold.every((s, i) => s.args.find === lines[i].text && s.args.replace === lines[i].text && s.args.bold === true && s.args.align === 'right'), 'text edit: a format alone writes every line again whole in that format');
+  const more = editSteps(lines, 'Bir\nİki\nÜç dört', 1);
+  check(more.length === 2 && more[1].args.replace === 'İki Üç dört' && editSteps(lines, 'Birinci satır', 1, { italic: true })[1].args.replace === '' && !('italic' in editSteps(lines, 'Birinci satır', 1, { italic: true })[1].args), 'text edit: extra lines join the last one; an emptied line is removed without a format');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

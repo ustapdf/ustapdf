@@ -41,6 +41,7 @@ const pj = require('node:path').join;
 const pgs = sc.parsePages([pj(dir, 'page-0001.png'), pj(dir, '..', 'elsewhere', 'page-0002.png'), pj(dir, 'notes.txt'), pj(dir, 'page-0003.png')].map((f) => `PAGE ${f}`).join('\r\n'), dir);
 check(pgs.length === 2 && /page-0001\.png$/.test(pgs[0]) && /page-0003\.png$/.test(pgs[1]), 'scan: only page files inside the folder given are read back');
 check(/no paper/.test(sc.scanError('Exception from HRESULT: 0x80210003')) && /busy/.test(sc.scanError('0x80210006')) && sc.scanError('') === 'The scan failed.' && sc.scanError('Something odd\nmore').startsWith('Something odd'), 'scan: errors are put in words');
+check(/switched off/.test(sc.scanError('HRESULT 80210005 WIA aygıtı çevrimiçi değil.')) && sc.scanError('HRESULT 80004005 Bir şey oldu.\nat line 3') === 'Bir şey oldu.', 'scan: a failure is known by its number, and its words arrive whole');
 
 console.log(failed ? `\n${failed} FAILED` : '\nPRINT TEST PASSED');
 process.exit(failed ? 1 : 0);

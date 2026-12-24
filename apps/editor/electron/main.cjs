@@ -156,6 +156,7 @@ require('./certstore.cjs').register(ipcMain);
 require('./defaultapp.cjs').register(ipcMain, app, shell);
 require('./print.cjs').register(ipcMain);
 require('./webpdf.cjs').register(ipcMain);
+require('./scan.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:recent-add', async (_e, p) => { if (typeof p === 'string' && path.isAbsolute(p)) app.addRecentDocument(p); });
 ipcMain.handle('ustapdf:recent-clear', async () => { app.clearRecentDocuments(); });

@@ -101,6 +101,9 @@ export interface DesktopApi {
   /** installed printers, and printing the page as it is laid out for print straight to one of them (no system window) */
   printers?(): Promise<{ name: string; label: string; isDefault: boolean }[]>;
   print?(o: { printer: string; copies: number; collate: boolean; duplex: 'simplex' | 'long' | 'short'; gray: boolean; paper: string | { width: number; height: number } }): Promise<{ ok: boolean; reason?: string }>;
+  /** the scanners Windows knows, and a scan from one of them: one page from the glass, or every sheet in the feeder */
+  scanners?(): Promise<{ supported: boolean; scanners: { id: string; name: string }[]; error?: string }>;
+  scan?(o: { device: string; dpi: number; color: 'color' | 'gray' | 'bw'; source: 'flatbed' | 'feeder' }): Promise<{ ok: boolean; pages?: { name: string; data: Uint8Array }[]; error?: string }>;
   /** a web page as a PDF, loaded in a hidden window of its own */
   webToPdf?(o: { url: string; paper?: string; landscape?: boolean; background?: boolean; margin?: number }): Promise<{ ok: boolean; data?: Uint8Array; name?: string; title?: string; error?: string }>;
   /** newest release after this build, from GitHub */

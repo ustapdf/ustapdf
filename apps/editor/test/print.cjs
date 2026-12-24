@@ -26,5 +26,20 @@ check(wo.pdf.pageSize === 'A4' && wo.pdf.landscape === false && wo.pdf.printBack
 check(['file:///C:/Windows/win.ini', 'javascript:alert(1)', 'ftp://example.com', 'about:blank', '', 'https://user:pw@example.com/', 'chrome://settings'].every((u) => throws(() => w.webOptions({ url: u }))) && throws(() => w.webOptions(null)), 'web page: only plain http and https addresses are opened');
 check(w.fileName('Haber: "Son dakika" / 2026', 'https://www.example.com/x') === 'Haber Son dakika 2026.pdf' && w.fileName('', 'https://www.example.com/x') === 'example.com.pdf' && w.fileName('x'.repeat(200), 'https://e.com').length === 84, 'web page: the file is named after the page');
 
+// scanning: what the editor may ask for, and reading what the scan script answers
+const sc = require('../electron/scan.cjs');
+let so = sc.scanOptions({ device: ' {6BDD1FC6-810F-11D0-BEC7-08002BE2092F}\\0001 ', dpi: 601, color: 'purple', source: 'tray' });
+check(so.device === '{6BDD1FC6-810F-11D0-BEC7-08002BE2092F}\\0001' && so.dpi === 300 && so.color === 'color' && so.source === 'flatbed', 'scan: unknown settings fall back to safe ones');
+so = sc.scanOptions({ device: 'x', dpi: 150, color: 'bw', source: 'feeder' });
+const env = sc.scanEnv(so, 'C:\\t');
+check(env.USTA_SCAN_DPI === '150' && env.USTA_SCAN_INTENT === '4' && env.USTA_SCAN_SOURCE === 'feeder' && env.USTA_SCAN_DEVICE === 'x' && env.USTA_SCAN_DIR === 'C:\\t', 'scan: the settings reach the script as environment values');
+check(throws(() => sc.scanOptions({})) && throws(() => sc.scanOptions({ device: 'a\nb' })) && throws(() => sc.scanOptions(null)), 'scan: a scanner must be named, on one line');
+const devs = sc.parseDevices('DEVICE {A}\\0001\tHP LaserJet\r\nnoise\r\nDEVICE {B}\\0002\t\r\n');
+check(devs.length === 2 && devs[0].id === '{A}\\0001' && devs[0].name === 'HP LaserJet' && devs[1].name === '{B}\\0002', 'scan: the list of scanners is read, a nameless one shown by its id');
+const dir = require('node:path').resolve(__dirname, 'scan-dir');
+const pgs = sc.parsePages(`PAGE ${dir}\\page-0001.png\r\nPAGE ${dir}\\..\\elsewhere\\page-0002.png\r\nPAGE ${dir}\\notes.txt\r\nPAGE ${dir}\\page-0003.png\r\n`, dir);
+check(pgs.length === 2 && /page-0001\.png$/.test(pgs[0]) && /page-0003\.png$/.test(pgs[1]), 'scan: only page files inside the folder given are read back');
+check(/no paper/.test(sc.scanError('Exception from HRESULT: 0x80210003')) && /busy/.test(sc.scanError('0x80210006')) && sc.scanError('') === 'The scan failed.' && sc.scanError('Something odd\nmore').startsWith('Something odd'), 'scan: errors are put in words');
+
 console.log(failed ? `\n${failed} FAILED` : '\nPRINT TEST PASSED');
 process.exit(failed ? 1 : 0);

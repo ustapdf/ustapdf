@@ -124,7 +124,7 @@ export interface SearchHit {
   start: number; end: number;
 }
 
-export interface SearchOptions { pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
+export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
 
 export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: SearchOptions = {}): Promise<SearchHit[] & { truncated?: boolean }> {
   const e = needEngine(engine);
@@ -134,7 +134,7 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
   const q = o.regex || o.caseSensitive ? query : fold(query);
   let source = o.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   if (o.wholeWord) source = `(?<![\\p{L}\\p{N}])(?:${source})(?![\\p{L}\\p{N}])`;
-  const re = o.regex ? userRegex(source, o.caseSensitive ? 'gu' : 'giu') : new RegExp(source, o.caseSensitive ? 'gu' : 'giu');
+  const re = o.regex && !o.builtIn ? userRegex(source, o.caseSensitive ? 'gu' : 'giu') : new RegExp(source, o.caseSensitive ? 'gu' : 'giu');
   // the page content is read only for pages that have a match
   let doc: Awaited<ReturnType<typeof load>> | undefined | null;
   const glyphsOf = async (page: number): Promise<PageGlyphs | undefined> => {
@@ -246,7 +246,7 @@ export async function findSensitive(engine: Engine | undefined, bytes: Uint8Arra
     const p = SENSITIVE_PATTERNS[k];
     if (!p) throw new PdfToolError(`Unknown kind "${k}". Known: ${Object.keys(SENSITIVE_PATTERNS).join(', ')}`);
     const v = p.validate;
-    for (const h of await searchText(engine, bytes, p.regex, { regex: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
+    for (const h of await searchText(engine, bytes, p.regex, { regex: true, builtIn: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
   }
   // drop a hit that lies inside a longer hit of another kind (a phone number inside an IBAN): same place, not same text
   return out.filter((h, i) => !out.some((o, j) => j !== i && o.page === h.page && o.start <= h.start && o.end >= h.end && o.end - o.start > h.end - h.start));

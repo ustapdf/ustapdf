@@ -277,6 +277,15 @@ function scrubStructure(doc: Awaited<ReturnType<typeof load>>, pages: Set<string
   visit(root.get(PDFName.of('K')), 0);
 }
 
+/**
+ * What a page keeps beside its content that can still show what was taken out of it: its thumbnail
+ * (a small picture of the page as it was) and the private data of the program that made it.
+ * Every way of redacting a page goes through here.
+ */
+function dropPageLeftovers(node: PDFDict) {
+  for (const k of ['Thumb', 'PieceInfo']) node.delete(PDFName.of(k));
+}
+
 async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions & { adjust?: (px: Uint8ClampedArray) => void }>, o: { metadata?: boolean } = {}): Promise<Uint8Array> {
   const doc = await load(bytes);
   const ctx = doc.context;
@@ -297,7 +306,8 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
     const W = +f.width.toFixed(3), H = +f.height.toFixed(3);
     // Keep the page object (so bookmarks/links pointing to it stay valid) but replace everything drawn on it.
     const node = page.node;
-    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'Thumb', 'PieceInfo', 'B', 'Metadata', 'StructParents', 'AA']) node.delete(PDFName.of(k));
+    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'B', 'Metadata', 'StructParents', 'AA']) node.delete(PDFName.of(k));
+    dropPageLeftovers(node);
     node.set(PDFName.of('MediaBox'), ctx.obj([0, 0, W, H]));
     node.set(PDFName.of('Resources'), ctx.obj({ XObject: { Im0: img.ref } }));
     node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`)));
@@ -450,6 +460,7 @@ function applyRemoval(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, 
   setPageContent(doc, page, boxes.length ? `${plan.content}\nq 0 g\n${boxes.join('\n')}\nf Q` : plan.content);
   const list = page.node.Annots();
   if (list) for (let k = list.size() - 1; k >= 0; k--) if (plan.annots.has(k)) list.remove(k);
+  dropPageLeftovers(page.node);
 }
 
 /**

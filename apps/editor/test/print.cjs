@@ -37,7 +37,8 @@ check(throws(() => sc.scanOptions({})) && throws(() => sc.scanOptions({ device: 
 const devs = sc.parseDevices('DEVICE {A}\\0001\tHP LaserJet\r\nnoise\r\nDEVICE {B}\\0002\t\r\n');
 check(devs.length === 2 && devs[0].id === '{A}\\0001' && devs[0].name === 'HP LaserJet' && devs[1].name === '{B}\\0002', 'scan: the list of scanners is read, a nameless one shown by its id');
 const dir = require('node:path').resolve(__dirname, 'scan-dir');
-const pgs = sc.parsePages(`PAGE ${dir}\\page-0001.png\r\nPAGE ${dir}\\..\\elsewhere\\page-0002.png\r\nPAGE ${dir}\\notes.txt\r\nPAGE ${dir}\\page-0003.png\r\n`, dir);
+const pj = require('node:path').join;
+const pgs = sc.parsePages([pj(dir, 'page-0001.png'), pj(dir, '..', 'elsewhere', 'page-0002.png'), pj(dir, 'notes.txt'), pj(dir, 'page-0003.png')].map((f) => `PAGE ${f}`).join('\r\n'), dir);
 check(pgs.length === 2 && /page-0001\.png$/.test(pgs[0]) && /page-0003\.png$/.test(pgs[1]), 'scan: only page files inside the folder given are read back');
 check(/no paper/.test(sc.scanError('Exception from HRESULT: 0x80210003')) && /busy/.test(sc.scanError('0x80210006')) && sc.scanError('') === 'The scan failed.' && sc.scanError('Something odd\nmore').startsWith('Something odd'), 'scan: errors are put in words');
 

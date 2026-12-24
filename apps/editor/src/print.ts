@@ -4,11 +4,12 @@
  * the layout and shows what will come out; the sheets then go straight to the printer. In a browser
  * the pages are handed to the browser's print window, which has its own preview.
  */
-import { restrictionsOf, type DocEntry } from '@ustapdf/core';
+import { annotations, convert, markup, restrictionsOf, type DocEntry } from '@ustapdf/core';
 import { activeDoc, desktop, getPdf } from './app';
-import { pdfjs } from './host';
-import { t } from './i18n';
-import { DEFAULT_SETTINGS, layoutSheets, sheetCss, sheetScale, type PrintPage, type PrintSettings, type Sheet } from './print-plan';
+import { fonts, pdfjs } from './host';
+import { lang, t } from './i18n';
+import { annotationName } from './panels';
+import { DEFAULT_SETTINGS, layoutSheets, localSummary, sheetCss, sheetScale, type PrintPage, type PrintSettings, type Sheet } from './print-plan';
 import { h, toast } from './ui';
 
 export const canPrint = typeof window.print === 'function' && !/; wv\)/.test(navigator.userAgent);
@@ -24,7 +25,21 @@ function clear() {
 }
 window.addEventListener('afterprint', clear);
 
-export interface PrintJob { doc: DocEntry; pdf: any; sizes: PrintPage[] }
+export interface PrintJob { doc: DocEntry; pdf: any; sizes: PrintPage[]; /** pages after the document's own (the comment summary): numbered on from the last page */ tail?: { pdf: any; sizes: PrintPage[] } }
+
+/** The document's comments typeset as pages of their own, to print after it; nothing when it has none. */
+export async function commentPages(job: PrintJob): Promise<PrintJob['tail']> {
+  const rows = (await annotations.listAnnotations(job.doc.bytes)).filter((x) => !['Widget', 'Popup', 'Link'].includes(x.type));
+  if (!rows.some((x) => x.replyTo === undefined)) return undefined;
+  const md = localSummary(markup.commentSummary(rows, 'md', job.doc.name), lang === 'tr', annotationName);
+  const bytes = await convert.textToPdf(fonts, md, { size: 'A4', fontSize: 11 });
+  const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+  const sizes: PrintPage[] = [];
+  for (let p = 1; p <= pdf.numPages; p++) { const v = (await pdf.getPage(p)).getViewport({ scale: 1 }); sizes.push({ width: v.width, height: v.height }); }
+  return { pdf, sizes };
+}
+/** Every page the job can print: the document's, then the summary's. */
+export const jobSizes = (job: PrintJob): PrintPage[] => (job.tail ? [...job.sizes, ...job.tail.sizes] : job.sizes);
 
 /** The open document, ready to be laid out; says why not when it cannot be printed. */
 export async function openJob(): Promise<PrintJob | undefined> {
@@ -46,7 +61,8 @@ export async function drawSheet(job: PrintJob, sheet: Sheet, scale: number, gray
   const g = canvas.getContext('2d')!;
   g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
   for (const it of sheet.items) {
-    const page = await job.pdf.getPage(it.page), size = job.sizes[it.page - 1];
+    const own = it.page <= job.sizes.length;
+    const page = await (own ? job.pdf.getPage(it.page) : job.tail!.pdf.getPage(it.page - job.sizes.length)), size = own ? job.sizes[it.page - 1] : job.tail!.sizes[it.page - job.sizes.length - 1];
     // only the part that lands on the sheet matters, but a page enlarged far past the paper must not exhaust memory
     const k = Math.min((it.width / size.width) * scale, Math.sqrt(MAX_PIXELS / Math.max(1, size.width * size.height)));
     const vp = page.getViewport({ scale: k });

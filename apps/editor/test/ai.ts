@@ -437,6 +437,19 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(more.length === 2 && more[1].args.replace === 'İki Üç dört' && editSteps(lines, 'Birinci satır', 1, { italic: true })[1].args.replace === '' && !('italic' in editSteps(lines, 'Birinci satır', 1, { italic: true })[1].args), 'text edit: extra lines join the last one; an emptied line is removed without a format');
 }
 
+/* ---- printing with a summary of the comments */
+{
+  const { localSummary, cleanSettings, layoutSheets } = await import('../src/print-plan');
+  const md = '# Comments: a.pdf\n\n2 comment(s)\n\n## Page 3\n\n- **Highlight** Ali, 2026-12-24 10:00: bak\n    - Veli: tamam\n';
+  const trMd = localSummary(md, true, (x) => (x === 'Highlight' ? 'Vurgu' : x));
+  check(trMd.includes('# Yorumlar: a.pdf') && trMd.includes('\n2 yorum\n') && trMd.includes('## Sayfa 3') && trMd.includes('- **Vurgu** Ali, 2026-12-24 10:00: bak') && trMd.includes('    - Veli: tamam'), 'comment summary: headings and comment types in Turkish, the comments untouched');
+  check(localSummary('1 comment(s)', false, (x) => x) === '1 comment' && localSummary(md, false, (x) => x).includes('2 comments'), 'comment summary: English counts read naturally');
+  check(cleanSettings({ summary: true }).summary === true && cleanSettings({}).summary === false, 'comment summary: the setting is kept as a yes or no');
+  const A4 = { width: 595.28, height: 841.89 };
+  const sheets = layoutSheets([A4, A4, A4], [2, 3], { ...cleanSettings({}), perSheet: 1 });
+  check(sheets.length === 2 && sheets[1].items[0].page === 3, 'comment summary: pages numbered past the document are laid out like any other');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

@@ -9,6 +9,7 @@ export * from './workflows.js';
 export * as pages from './ops/pages.js';
 export * as content from './ops/content.js';
 export * as annotations from './ops/annotations.js';
+export * as markup from './ops/markup.js';
 export * as forms from './ops/forms.js';
 export * as formedit from './ops/formedit.js';
 export * as formscript from './ops/formscript.js';

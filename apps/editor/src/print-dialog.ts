@@ -4,7 +4,7 @@
  */
 import { app, desktop } from './app';
 import { t } from './i18n';
-import { drawSheet, printSheets, type PrintJob } from './print';
+import { commentPages, drawSheet, jobSizes, printSheets, type PrintJob } from './print';
 import { cleanSettings, layoutSheets, PAPERS, PER_SHEET, pickPages, type PrintSettings, type Sheet } from './print-plan';
 import { h, toast } from './ui';
 
@@ -15,7 +15,7 @@ function saved(): PrintSettings {
   let x: unknown;
   try { x = JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { /* not ours any more */ }
   // which pages and how many copies belong to one job, not to the next one
-  return { ...cleanSettings(x), copies: 1, range: 'all', custom: '', subset: 'all', reverse: false };
+  return { ...cleanSettings(x), copies: 1, range: 'all', custom: '', subset: 'all', reverse: false, summary: false };
 }
 
 export async function printDialog(job: PrintJob): Promise<void> {
@@ -55,6 +55,18 @@ export async function printDialog(job: PrintJob): Promise<void> {
   const margin = number(s.margin, 0, 30, (v) => { s.margin = v; });
   const duplex = select(s.duplex, [['simplex', t.printOneSided], ['long', t.printLongEdge], ['short', t.printShortEdge]], (v) => { s.duplex = v; });
   const color = select(s.gray ? 'gray' : 'color', [['color', t.printColorOn], ['gray', t.printGray]], (v) => { s.gray = v === 'gray'; });
+  // the comment summary is typeset the first time it is asked for
+  let tailAsked = false;
+  const summary = tick(t.printSummary, false, (v) => {
+    s.summary = v;
+    if (!v || tailAsked) return;
+    tailAsked = true;
+    void commentPages(job).then((tail) => {
+      job.tail = tail;
+      if (!tail) { s.summary = false; (summary.firstChild as HTMLInputElement).checked = false; (summary.firstChild as HTMLInputElement).disabled = true; summary.title = t.printNoComments; toast(t.printNoComments); }
+      changed();
+    }).catch(() => { tailAsked = false; });
+  });
   const quality = select(s.quality, [[150, t.printDraft], [200, t.printNormal], [300, t.printHigh]], (v) => { s.quality = v; });
 
   const paperBox = h('div', { class: 'ppaper' });
@@ -81,7 +93,9 @@ export async function printDialog(job: PrintJob): Promise<void> {
     custom.classList.remove('bad');
     const picked = pickPages(s, total, app.page);
     if (!picked) custom.classList.add('bad');
-    sheets = picked?.length ? layoutSheets(job.sizes, picked, s) : [];
+    // the summary's pages follow the chosen pages, whatever the range
+    const withTail = picked?.length && s.summary && job.tail ? [...picked, ...job.tail.sizes.map((_, i) => total + i + 1)] : picked;
+    sheets = withTail?.length ? layoutSheets(jobSizes(job), withTail, s) : [];
     note.textContent = !printers.length ? t.printNoPrinters : !picked ? t.printRangeBad : !picked.length ? t.printNothing : '';
     go.disabled = sending || !sheets.length || !s.printer;
     system.disabled = sending || !sheets.length;
@@ -127,6 +141,7 @@ export async function printDialog(job: PrintJob): Promise<void> {
           row(t.printCopies, copies, collate),
           row(t.printPages, range, custom),
           row(t.printSubset, subset, reverse),
+          row('', summary),
           row(t.printPaper, paper),
           row(t.printOrientation, orientation),
           row(t.printScale, scale, percent, '%'),

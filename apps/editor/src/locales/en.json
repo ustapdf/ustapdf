@@ -24,6 +24,8 @@
     "printFailed": "The document could not be printed.",
     "printChanged": "The document changed while it was being prepared; nothing was printed.",
     "printUnsupported": "Printing is not available here. Save or share the document and print it from another app.",
+    "printSummary": "Add a summary of the comments",
+    "printNoComments": "This document has no comments.",
     "t_callout": "Callout",
     "printPoster": "Poster (cut over several sheets)",
     "t_measure": "Measure distance",

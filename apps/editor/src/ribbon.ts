@@ -14,7 +14,9 @@ import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
 import { canRead, reading, toggleReading } from './speak';
 import { layersDialog } from './page-extras';
-import { webToPdfDialog } from './tasks';
+import { scanDialog, webToPdfDialog } from './tasks';
+import { tagsDialog } from './tags-panel';
+import { splitOn, toggleSplit } from './split';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -71,6 +73,7 @@ const CATS: Record<Cat, Group[]> = {
     ] } as Group] : []),
     { title: t.g_window, items: [
       { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
+      { act: 'split', label: lang === 'tr' ? 'Bölünmüş görünüm' : 'Split view', icon: 'split', run: () => toggleSplit(), on: () => splitOn() },
       { act: 'layers', label: lang === 'tr' ? 'Katmanlar' : 'Layers', icon: 'layers', run: () => { void layersDialog(); } },
     ] },
   ],
@@ -129,9 +132,11 @@ const CATS: Record<Cat, Group[]> = {
     { title: t.g_recognize, items: [{ tool: 'ocr', big: true }, { tool: 'fix_text_encoding' }] },
     { title: t.export, items: [{ tool: 'export_document', big: true }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
     { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' },
+      ...(desktop?.scan && /Win/i.test(navigator.platform) ? [{ act: 'scan', label: lang === 'tr' ? 'Tarayıcıdan tara' : 'Scan from a scanner', icon: 'scanner', run: () => { void scanDialog(); }, off: () => false } as Item] : []),
       ...(desktop?.webToPdf ? [{ act: 'web', label: lang === 'tr' ? 'Web sayfasından PDF' : 'Web page to PDF', icon: 'web', run: () => { void webToPdfDialog(); }, off: () => false } as Item] : [])] },
     { title: t.g_improve, items: [{ tool: 'reduce_images', big: true }, { tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
-    { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' }] },
+    { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' },
+      { act: 'tags', label: lang === 'tr' ? 'Etiketler ve okuma sırası' : 'Tags and reading order', icon: 'tags', run: () => { void tagsDialog(); } }] },
   ],
   model3d: [{ title: t.models3d, items: [{ mode: 'model3d', big: true }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }] }],
 };

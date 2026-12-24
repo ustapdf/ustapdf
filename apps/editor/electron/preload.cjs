@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   printers: () => ipcRenderer.invoke('ustapdf:printers'),
   print: (o) => ipcRenderer.invoke('ustapdf:print', o),
   webToPdf: (o) => ipcRenderer.invoke('ustapdf:web-to-pdf', o),
+  scanners: () => ipcRenderer.invoke('ustapdf:scanners'),
+  scan: (o) => ipcRenderer.invoke('ustapdf:scan', o),
   certStoreList: () => ipcRenderer.invoke('ustapdf:certstore-list'),
   certStoreChain: (id) => ipcRenderer.invoke('ustapdf:certstore-chain', id),
   certStoreSign: (id, digestB64) => ipcRenderer.invoke('ustapdf:certstore-sign', id, digestB64),
@@ -45,4 +47,5 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   // File.path was removed in Electron 32: the path of a dropped file comes from webUtils
   pathForFile: (file) => { try { return webUtils.getPathForFile(file) || undefined; } catch { return undefined; } },
   onOpenFile: (fn) => ipcRenderer.on('ustapdf:open-file', (_e, f) => fn(f)),
+  onConvertFile: (fn) => ipcRenderer.on('ustapdf:convert-file', (_e, f) => fn(f)),
 });

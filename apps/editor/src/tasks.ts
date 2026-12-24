@@ -278,3 +278,62 @@ export async function webToPdfDialog() {
     },
   ]);
 }
+
+/* ------------------------------------------------------------------ a file handed over to become a PDF (Explorer's right-click entry) */
+
+const PICTURE = /\.(jpe?g|png|tiff?|bmp|webp|gif)$/i;
+/** The tool and its arguments that turn this file into a PDF. */
+export const convertCall = (name: string): { tool: 'images_to_pdf' | 'convert_to_pdf'; args: Record<string, unknown> } =>
+  (PICTURE.test(name) ? { tool: 'images_to_pdf', args: { paths: [name], name: name.replace(/\.[^.]+$/, '.pdf') } } : { tool: 'convert_to_pdf', args: { path: name } });
+
+export async function convertFile(name: string, bytes: Uint8Array) {
+  files.add(name, bytes);
+  const c = convertCall(name);
+  toast(lang === 'tr' ? `${name} PDF yapılıyor…` : `Making a PDF of ${name}…`, false, 20000);
+  const r = await run(c.tool, c.args, { quiet: true });
+  document.querySelector('.toast')?.remove();
+  if (r.isError) toast(r.text, true, 8000);
+}
+
+/* ------------------------------------------------------------------ scanning from a scanner (desktop, Windows) */
+
+export async function scanDialog() {
+  if (!desktop?.scanners || !desktop.scan) return;
+  const tr = lang === 'tr';
+  const found = await desktop.scanners().catch(() => undefined);
+  if (!found?.supported) return toast(tr ? 'Tarayıcıdan tarama Windows\'ta kullanılabilir.' : 'Scanning from a scanner is available on Windows.', true);
+  if (!found.scanners.length) return toast(tr ? 'Windows\'a tanıtılmış bir tarayıcı bulunamadı. Tarayıcının açık ve bağlı olduğunu denetleyin.' : 'No scanner known to Windows was found. Check that the scanner is on and connected.', true, 8000);
+  const device = h('select', {}, ...found.scanners.map((s) => h('option', { value: s.id }, s.name))) as HTMLSelectElement;
+  const source = h('select', {}, h('option', { value: 'flatbed' }, tr ? 'Cam (tek sayfa)' : 'Glass (one page)'), h('option', { value: 'feeder' }, tr ? 'Besleyici (tüm sayfalar)' : 'Feeder (every sheet)')) as HTMLSelectElement;
+  const color = h('select', {}, h('option', { value: 'color' }, tr ? 'Renkli' : 'Colour'), h('option', { value: 'gray' }, tr ? 'Gri tonlama' : 'Greyscale'), h('option', { value: 'bw' }, tr ? 'Siyah beyaz (metin)' : 'Black and white (text)')) as HTMLSelectElement;
+  const dpi = h('select', {}, ...[150, 200, 300, 600].map((d) => h('option', { value: String(d), selected: d === 300 }, `${d} dpi`))) as HTMLSelectElement;
+  const note = h('div', { class: 'muted', style: { fontSize: '12px' } }, tr ? 'Kâğıdı tarayıcıya yerleştirip "Tara"ya basın. Camdan birkaç sayfa için her sayfada yeniden basın.' : 'Put the paper in the scanner and press "Scan". For several pages from the glass, press it again for each page.');
+  const pages: { name: string; data: Uint8Array }[] = [];
+  let busy = false;
+  const finish = async () => {
+    if (!pages.length) return;
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+    const names = pages.map((p, i) => { const n = `scan-${stamp}-${String(i + 1).padStart(3, '0')}.png`; files.add(n, new Uint8Array(p.data)); return n; });
+    await run('images_to_pdf', { paths: names, name: `${tr ? 'Tarama' : 'Scan'} ${stamp}.pdf` }, { quiet: true });
+  };
+  await modal(tr ? 'Tarayıcıdan tara' : 'Scan from a scanner', h('div', { class: 'field-form' },
+    h('label', {}, tr ? 'Tarayıcı' : 'Scanner', device),
+    h('div', { class: 'field-sub' }, h('label', {}, tr ? 'Kâğıt' : 'Paper', source), h('label', {}, tr ? 'Renk' : 'Colour', color), h('label', {}, tr ? 'Çözünürlük' : 'Resolution', dpi)),
+    note), [
+    { label: t.close },
+    {
+      label: tr ? 'Tara' : 'Scan', onClick: async () => {
+        if (busy) return false;
+        busy = true;
+        note.textContent = tr ? 'Taranıyor…' : 'Scanning…';
+        const r = await desktop!.scan!({ device: device.value, dpi: Number(dpi.value), color: color.value as 'color' | 'gray' | 'bw', source: source.value as 'flatbed' | 'feeder' }).catch((e) => ({ ok: false, error: String(e?.message ?? e), pages: undefined }));
+        busy = false;
+        if (!r.ok || !r.pages?.length) { note.textContent = (tr ? 'Taranamadı: ' : 'The scan failed: ') + (r.error ?? ''); return false; }
+        pages.push(...r.pages);
+        note.textContent = tr ? `${pages.length} sayfa tarandı. Başka sayfa için yeniden "Tara"ya, bitirmek için "PDF yap"a basın.` : `${pages.length} page(s) scanned. Press "Scan" again for another page, or "Make PDF" to finish.`;
+        return false;
+      },
+    },
+    { label: tr ? 'PDF yap' : 'Make PDF', primary: true, onClick: async () => { if (busy) return false; if (!pages.length) { note.textContent = tr ? 'Önce bir sayfa tarayın.' : 'Scan a page first.'; return false; } await finish(); } },
+  ]);
+}

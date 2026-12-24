@@ -5,6 +5,18 @@ const fs = require('node:fs/promises');
 
 let win;
 const pendingFiles = [];
+// files to turn into a PDF (Explorer's "Make a PDF with UstaPDF"), waiting for the page
+const pendingConverts = [];
+const { convertArgs } = require('./shellmenu.cjs');
+
+async function sendConvert(p) {
+  try {
+    const data = await fs.readFile(p);
+    win.webContents.send('ustapdf:convert-file', { name: path.basename(p), path: p, data: new Uint8Array(data) });
+  } catch (e) {
+    dialog.showErrorBox('UstaPDF', `${p}\n${e.message}`);
+  }
+}
 
 function pdfArgs(argv) {
   return argv.slice(1).filter((a) => /\.pdf$/i.test(a) && !a.startsWith('-'));
@@ -39,6 +51,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   win.webContents.on('did-finish-load', () => {
     for (const p of pendingFiles.splice(0)) sendFile(p);
+    for (const p of pendingConverts.splice(0)) sendConvert(p);
   });
   // right-click: Electron shows no menu by itself. Copy for selected page text, cut/paste in text boxes.
   win.webContents.on('context-menu', async (_e, p) => {
@@ -84,7 +97,9 @@ if (!single) {
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.focus();
-    for (const p of pdfArgs(argv)) sendFile(p);
+    const converts = convertArgs(argv);
+    for (const p of pdfArgs(argv)) if (!converts.includes(p)) sendFile(p);
+    for (const p of converts) sendConvert(p);
   });
   // macOS: files opened from Finder
   app.on('open-file', (e, p) => {
@@ -94,6 +109,7 @@ if (!single) {
   });
   app.whenReady().then(() => {
     pendingFiles.push(...pdfArgs(process.argv));
+    pendingConverts.push(...convertArgs(process.argv));
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
@@ -140,6 +156,7 @@ require('./certstore.cjs').register(ipcMain);
 require('./defaultapp.cjs').register(ipcMain, app, shell);
 require('./print.cjs').register(ipcMain);
 require('./webpdf.cjs').register(ipcMain);
+require('./scan.cjs').register(ipcMain);
 
 ipcMain.handle('ustapdf:recent-add', async (_e, p) => { if (typeof p === 'string' && path.isAbsolute(p)) app.addRecentDocument(p); });
 ipcMain.handle('ustapdf:recent-clear', async () => { app.clearRecentDocuments(); });

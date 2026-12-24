@@ -645,3 +645,39 @@ ul.tree.comments { padding-left: 0; }
 .measmark polyline.closed { fill: rgba(21, 101, 192, .15); }
 .measmark circle { fill: #1565c0; }
 .measbar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--panel, #fff); color: inherit; border: 1px solid var(--accent); box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font-size: 13px; max-width: calc(100% - 40px); }
+
+/* the format bar of the in-place text editor */
+.page .fmtbar { position: absolute; z-index: 6; display: flex; gap: 3px; align-items: center; padding: 3px 4px; border-radius: 7px; background: var(--panel, #fff); border: 1px solid var(--accent); box-shadow: 0 3px 12px rgba(0, 0, 0, .18); font-size: 12px; white-space: nowrap; }
+.page .fmtbar select, .page .fmtbar input[type=number] { height: 24px; font-size: 12px; }
+.page .fmtbar input[type=number] { width: 54px; }
+.page .fmtbar input[type=color] { width: 26px; height: 24px; padding: 0; border: 1px solid var(--line, #ccc); background: none; opacity: .45; }
+.page .fmtbar input[type=color].set { opacity: 1; }
+.page .fmtbar button { min-width: 24px; height: 24px; padding: 0 5px; border-radius: 5px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }
+.page .fmtbar button:hover { border-color: var(--line, #ccc); }
+.page .fmtbar button[aria-pressed=true] { background: var(--accent); color: #fff; }
+.page .fmtbar button[aria-pressed=false].fmt-bold, .page .fmtbar button[aria-pressed=false].fmt-italic { text-decoration: line-through; opacity: .7; }
+.page .fmtbar .fmt-bold { font-weight: 700; }
+.page .fmtbar .fmt-italic { font-style: italic; font-family: serif; }
+
+/* tags and reading order */
+.tagdlg { min-width: min(640px, 80vw); }
+.taglist { display: grid; gap: 2px; max-height: 56vh; overflow: auto; padding: 4px 0; }
+.tagrow { display: grid; grid-template-columns: auto 1fr auto auto auto auto auto; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.tagrow:hover, .tagrow:focus { background: rgba(30, 99, 214, .08); outline: none; }
+.tagrow select { height: 24px; font-size: 12px; }
+.tagrow .tagtext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.tagrow .tagtext em { opacity: .65; }
+.tagrow .tagpage { font-size: 11px; opacity: .6; min-width: 18px; text-align: right; }
+.tagrow button { min-width: 26px; height: 24px; padding: 0 5px; font-size: 12px; }
+
+/* split view: a second look at the document under the page */
+.viewwrap.split { grid-template: minmax(0, 1fr) 6px var(--split, 260px) / minmax(0, 1fr); }
+.splitbar { cursor: row-resize; background: var(--line); touch-action: none; }
+.splitbar:hover { background: var(--accent); }
+.splitpane { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; background: var(--bg); }
+.splithead { display: flex; gap: 6px; align-items: center; padding: 3px 8px; font-size: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.splithead input { width: 44px; height: 22px; text-align: center; font-size: 12px; }
+.splithead button { min-width: 24px; height: 22px; padding: 0 6px; font-size: 12px; }
+.splitbody { overflow: auto; padding: 8px 0; display: grid; gap: 8px; justify-items: center; align-content: start; outline: none; }
+.spage { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
+.spage canvas { width: 100%; height: 100%; display: block; }

@@ -17,6 +17,7 @@ import * as docview from './ops/docview.js';
 import * as pageimages from './ops/pageimages.js';
 import * as reduceimages from './ops/reduceimages.js';
 import * as extras from './ops/extras.js';
+import * as tags from './ops/tags.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -2080,7 +2081,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
     description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. preview=true reports how each match would be changed without changing anything. Regex replacement supports $1 groups.',
-    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), preview: z.boolean().optional().describe('Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first.'), font: z.string().optional().describe('Override the detected family'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), preview: z.boolean().optional().describe('Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first.'), font: z.string().optional().describe('Override the detected family'), bold: z.boolean().optional().describe('Write the new text bold (true) or not (false), whatever the old text was'), italic: z.boolean().optional().describe('Write the new text italic (true) or not (false), whatever the old text was'), align: z.enum(['left', 'center', 'right']).optional().describe('Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
     async run(a, ctx) {
       const fonts = a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts;
       const line = (m: { page: number; text: string; font: string; size: number; color: string }) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`;
@@ -2326,6 +2327,28 @@ export const tools: ToolDef[] = [
       const summary = Object.entries(x.elements).sort((p, q) => rank(p[0]) - rank(q[0])).map(([k, v]) => `${k} ${v}`).join(', ');
       r.text = `✓ Tagged ${x.pages} page(s): ${summary}${x.figures.length ? `\nFigures needing a description: ${x.figures.map((f) => `#${f.index} p${f.page}`).join(', ')}` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), elements: x.elements, figures: x.figures, notes: x.notes } };
+    },
+  }),
+  tool({
+    name: 'list_tags', title: 'List tags (reading order)', category: 'inspect',
+    description: 'The structure tree of a tagged PDF in reading order: every tag with its id, type (H1, P, L, Table, Figure…), page, the words it holds and its alternate text. This is what a screen reader follows. Use it to check the reading order and the heading levels, then edit_tag to correct them. An untagged document needs auto_tag first.',
+    input: z.object({ doc, pages: pagesSel(), text: z.boolean().optional().describe('Include the words each tag holds (default true)') }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const list = await tags.listTags(d.bytes, { text: a.text, pages: a.pages ? parsePages(a.pages, d.pageCount).map((i) => i + 1) : undefined });
+      const line = (t: tags.TagInfo) => `${'  '.repeat(Math.min(t.depth, 12))}${t.id} ${t.type}${t.role ? ` (${t.role})` : ''}${t.page ? ` p${t.page}` : ''}${t.text ? ` "${t.text.length > 70 ? `${t.text.slice(0, 70)}…` : t.text}"` : ''}${t.alt ? ` alt="${t.alt}"` : ''}`;
+      return { text: list.length ? `${list.length} tag(s)\n${list.slice(0, 400).map(line).join('\n')}${list.length > 400 ? `\n… ${list.length - 400} more (give pages to see fewer)` : ''}` : 'The structure tree is empty.', data: { tags: list, total: list.length } };
+    },
+  }),
+  tool({
+    name: 'edit_tag', title: 'Change a tag', category: 'document',
+    description: 'Change one tag of a tagged PDF by its id from list_tags: give it another type (a paragraph that is really a heading: P → H2), set what a screen reader says for it (alt, actualText), its title or language, move it among the tags beside it to correct the reading order, or take the tag away while keeping its content in the tag around it (unwrap). The page itself does not change; ids change after a move or unwrap, so list_tags again.',
+    input: z.object({ doc, id: z.string().regex(/^\d+(\.\d+)*$/).describe('The tag, as list_tags names it (e.g. 0.3.1)'), type: z.enum(tags.TAG_TYPES).optional().describe('Its new type'), alt: z.string().optional().describe('What a screen reader says in its place (empty removes it)'), actualText: z.string().optional().describe('The exact text it stands for (empty removes it)'), title: z.string().optional(), lang: z.string().optional().describe('Language of this part, e.g. en-GB'), move: z.enum(['up', 'down', 'first', 'last']).optional().describe('Its new place among the tags beside it (reading order)'), unwrap: z.boolean().optional().describe('Take the tag away; what is inside it stays, in the tag around it') }),
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof tags.editTag>> | undefined;
+      const r = await change(ctx, a.doc, `tag ${a.id}`, async (b) => { res = await tags.editTag(b, a.id, a); return res.bytes; });
+      r.text = `✓ Tag ${a.id}: ${res!.done.join(', ')}\n` + r.text.split('\n').slice(1).join('\n');
+      return r;
     },
   }),
   tool({

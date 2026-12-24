@@ -60,8 +60,10 @@ export interface PrintSettings {
   scale: 'fit' | 'shrink' | 'actual' | 'custom' | 'poster'; percent: number;
   perSheet: number; /** unprinted edge, mm */ margin: number;
   gray: boolean; quality: 150 | 200 | 300;
+  /** a list of the document's comments on extra sheets after the pages */
+  summary: boolean;
 }
-export const DEFAULT_SETTINGS: PrintSettings = { printer: '', copies: 1, collate: true, duplex: 'simplex', range: 'all', custom: '', subset: 'all', reverse: false, paper: 'A4', orientation: 'auto', scale: 'fit', percent: 100, perSheet: 1, margin: 5, gray: false, quality: 200 };
+export const DEFAULT_SETTINGS: PrintSettings = { printer: '', copies: 1, collate: true, duplex: 'simplex', range: 'all', custom: '', subset: 'all', reverse: false, paper: 'A4', orientation: 'auto', scale: 'fit', percent: 100, perSheet: 1, margin: 5, gray: false, quality: 200, summary: false };
 
 /** Settings as they were saved, with anything unknown or out of range put back to the default. */
 export function cleanSettings(x: unknown): PrintSettings {
@@ -75,7 +77,7 @@ export function cleanSettings(x: unknown): PrintSettings {
     paper: one(o.paper, ['own', 'A4', 'A3', 'A5', 'Letter', 'Legal'] as const, d.paper), orientation: one(o.orientation, ['auto', 'portrait', 'landscape'] as const, d.orientation),
     scale: one(o.scale, ['fit', 'shrink', 'actual', 'custom', 'poster'] as const, d.scale), percent: Math.round(num(o.percent, 10, 1000, 100)),
     perSheet: one(o.perSheet, PER_SHEET as readonly number[], 1), margin: num(o.margin, 0, 30, d.margin),
-    gray: o.gray === true, quality: one(o.quality, [150, 200, 300] as const, d.quality),
+    gray: o.gray === true, quality: one(o.quality, [150, 200, 300] as const, d.quality), summary: o.summary === true,
   };
 }
 
@@ -167,4 +169,16 @@ export function sheetScale(sheet: Sheet, quality: number, sheets: number): numbe
 export function sheetCss(sheets: { paperWidth: number; paperHeight: number }[]): { css: string; cls: string[] } {
   const plan = printPlan(sheets.map((s) => ({ width: s.paperWidth, height: s.paperHeight })));
   return { css: plan.css, cls: plan.pages.map((p) => p.cls) };
+}
+
+/** The comment summary (Markdown, as the core writes it) with its headings and comment types in the user's language. */
+export function localSummary(md: string, tr: boolean, typeName: (type: string) => string): string {
+  return md.split('\n').map((line) => {
+    let m: RegExpExecArray | null;
+    if ((m = /^# Comments: (.*)$/.exec(line))) return `# ${tr ? 'Yorumlar' : 'Comments'}: ${m[1]}`;
+    if ((m = /^(\d+) comment\(s\)$/.exec(line))) return tr ? `${m[1]} yorum` : `${m[1]} comment${m[1] === '1' ? '' : 's'}`;
+    if ((m = /^## Page (\d+)$/.exec(line))) return `## ${tr ? 'Sayfa' : 'Page'} ${m[1]}`;
+    if ((m = /^- \*\*([^*]+)\*\*(.*)$/.exec(line))) return `- **${typeName(m[1])}**${m[2]}`;
+    return line;
+  }).join('\n');
 }

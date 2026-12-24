@@ -1,6 +1,6 @@
 # @ustapdf/mcp
 
-MCP server for **UstaPDF**, an open-source (MIT) PDF editor for AI agents. It gives Claude, or any other MCP client, 130 tools to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag, compare and repair PDFs, and to embed 3D models. Everything runs locally.
+MCP server for **UstaPDF**, an open-source (MIT) PDF editor for AI agents. It gives Claude, or any other MCP client, 132 tools to open, inspect, edit, annotate, fill, redact, encrypt, sign, time-stamp, OCR, convert, validate, tag, compare and repair PDFs, and to embed 3D models. Everything runs locally.
 
 ## Install
 

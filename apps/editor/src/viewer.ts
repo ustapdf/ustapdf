@@ -7,6 +7,7 @@ import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-t
 import { addRedactMark, cropDialog } from './page-extras';
 import { areaClick, cancelMeasure, measureLine } from './measure';
 import { calloutBox } from './page-hit';
+import { editSteps, FONT_CHOICES, nextTri, type TextFormat } from './text-format';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -1166,9 +1167,10 @@ function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
   return segs;
 }
 
-/** An in-place editor over the given lines; Enter applies the changed lines with replace_text, Esc cancels. */
+/** An in-place editor over the given lines, with a format bar; Enter applies the changes with replace_text, Esc cancels. */
 function editLines(v: PageView, lines: TextLine[]) {
-  v.el.querySelector('.edit-text')?.remove();
+  v.el.querySelectorAll('.edit-text, .fmtbar').forEach((x) => x.remove());
+  const tr = lang === 'tr';
   const x = Math.min(...lines.map((l) => l.rect.x)), y = Math.min(...lines.map((l) => l.rect.y));
   const x2 = Math.max(...lines.map((l) => l.rect.x + l.rect.width)), y2 = Math.max(...lines.map((l) => l.rect.y + l.rect.height));
   const lh = (y2 - y) / lines.length;
@@ -1178,62 +1180,59 @@ function editLines(v: PageView, lines: TextLine[]) {
     style: { left: `${(x - 2) * app.zoom}px`, top: `${(y - 2) * app.zoom}px`, width: `${(x2 - x + 24) * app.zoom}px`, height: `${(y2 - y + 4) * app.zoom}px`, fontSize: `${fs * app.zoom}px`, lineHeight: `${lh * app.zoom}px` },
   }) as HTMLTextAreaElement;
   ta.value = lines.map((l) => l.text).join('\n');
-  v.el.append(ta);
+  // the format bar: what is not chosen stays as the page has it
+  const fmt: TextFormat = {};
+  const same = tr ? 'Aynı' : 'Same';
+  const font = h('select', { title: tr ? 'Yazı tipi' : 'Font', 'aria-label': tr ? 'Yazı tipi' : 'Font', onchange: () => { fmt.font = font.value || undefined; look(); } }, h('option', { value: '' }, same), ...FONT_CHOICES.map((f) => h('option', { value: f }, f))) as HTMLSelectElement;
+  const size = h('input', { type: 'number', min: '2', max: '400', step: '0.5', placeholder: same, title: tr ? 'Boyut (pt)' : 'Size (pt)', 'aria-label': tr ? 'Boyut' : 'Size', oninput: () => { const n = Number(size.value); fmt.size = size.value && Number.isFinite(n) ? n : undefined; look(); } }) as HTMLInputElement;
+  const tri = (label: string, name: string, key: 'bold' | 'italic') => {
+    const b = h('button', { type: 'button', class: `fmt-${key}`, title: name, 'aria-label': name, 'aria-pressed': 'mixed', onmousedown: (e: Event) => e.preventDefault(), onclick: () => { fmt[key] = nextTri(fmt[key]); b.setAttribute('aria-pressed', fmt[key] === undefined ? 'mixed' : String(fmt[key])); look(); } }, label);
+    return b;
+  };
+  const color = h('input', { type: 'color', value: '#000000', title: tr ? 'Renk' : 'Colour', 'aria-label': tr ? 'Renk' : 'Colour', oninput: () => { fmt.color = color.value; color.classList.add('set'); look(); } }) as HTMLInputElement;
+  const aligns = (['left', 'center', 'right'] as const).map((a) => h('button', { type: 'button', class: 'fmt-align', 'data-align': a, title: tr ? { left: 'Sola hizala', center: 'Ortala', right: 'Sağa hizala' }[a] : { left: 'Align left', center: 'Centre', right: 'Align right' }[a], 'aria-pressed': String(a === 'left'), onmousedown: (e: Event) => e.preventDefault(), onclick: () => { fmt.align = a; look(); } }, { left: '⇤', center: '↔', right: '⇥' }[a]));
+  aligns.forEach((b) => b.addEventListener('click', () => aligns.forEach((q) => q.setAttribute('aria-pressed', String(q === b)))));
+  const bar = h('div', { class: 'fmtbar', role: 'toolbar', 'aria-label': tr ? 'Metin biçimi' : 'Text format', style: { left: `${(x - 2) * app.zoom}px`, top: `${Math.max(0, (y - 2) * app.zoom - 34)}px` } },
+    font, size, tri('K', tr ? 'Kalın' : 'Bold', 'bold'), tri('İ', tr ? 'İtalik' : 'Italic', 'italic'), color, ...aligns,
+    h('button', { type: 'button', class: 'fmt-ok', title: tr ? 'Uygula (Enter)' : 'Apply (Enter)', onmousedown: (e: Event) => e.preventDefault(), onclick: () => { void commit(); } }, '✓'));
+  // the editor shows the chosen format as closely as the browser can
+  function look() {
+    ta.style.fontFamily = fmt.font === 'Times' ? 'serif' : fmt.font === 'Courier' ? 'monospace' : fmt.font ? 'sans-serif' : '';
+    ta.style.fontWeight = fmt.bold === undefined ? '' : fmt.bold ? '700' : '400';
+    ta.style.fontStyle = fmt.italic === undefined ? '' : fmt.italic ? 'italic' : 'normal';
+    ta.style.color = fmt.color ?? '';
+    ta.style.textAlign = fmt.align ?? '';
+    if (fmt.size) { ta.style.fontSize = `${fmt.size * app.zoom}px`; ta.style.lineHeight = `${Math.max(lh, fmt.size * 1.2) * app.zoom}px`; }
+    grow();
+  }
+  v.el.append(bar, ta);
   setTimeout(() => { ta.focus(); ta.select(); });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(ta.scrollHeight, (y2 - y + 4) * app.zoom)}px`; ta.style.width = `${Math.max(ta.scrollWidth + 4, (x2 - x + 24) * app.zoom)}px`; };
   ta.addEventListener('input', grow);
   let done = false;
-  const close = () => { done = true; ta.remove(); };
+  const close = () => { done = true; ta.remove(); bar.remove(); };
   const commit = async () => {
     if (done) return;
-    const next = ta.value.split('\n').map((s) => s.replace(/\s+/g, ' ').trim());
+    const typed = ta.value;
     close();
-    // as many new lines as old ones: extra lines join the last one, missing ones empty theirs
-    if (next.length > lines.length) next.splice(lines.length - 1, next.length, next.slice(lines.length - 1).filter(Boolean).join(' '));
-    const steps = lines.flatMap((l, i) => {
-      const nw = next[i] ?? '';
-      if (nw === l.text) return [];
-      const { find, replace } = changedPart(l.text, nw);
-      const pad = Math.max(2, l.rect.height * 0.3);
-      return [{ tool: 'replace_text', args: { find, replace, pages: String(v.n), limit: 1, area: { x: l.rect.x - pad, y: l.rect.y - pad, width: l.rect.width + pad * 2, height: l.rect.height + pad * 2 } } }];
-    });
+    const steps = editSteps(lines, typed, v.n, fmt);
     if (!steps.length) return;
     const r = steps.length === 1 ? await run(steps[0].tool, steps[0].args, { quiet: true }) : await run('run_pipeline', { steps }, { quiet: true });
     // say so when the result is not simply the old line with new words
     if (!r.isError) editWarning(r);
   };
-  ta.addEventListener('keydown', (e) => {
+  const keys = (e: KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void commit(); }
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     e.stopPropagation();
-  });
-  ta.addEventListener('blur', () => void commit());
-}
-
-/** The smallest whole-word part of a line that changed, so the rest of the line is left untouched. */
-function changedPart(old: string, nw: string): { find: string; replace: string } {
-  const whole = { find: old, replace: nw };
-  let p = 0;
-  while (p < old.length && p < nw.length && old[p] === nw[p]) p++;
-  let s = 0;
-  while (s < old.length - p && s < nw.length - p && old[old.length - 1 - s] === nw[nw.length - 1 - s]) s++;
-  let a = p;
-  while (a > 0 && !/\s/.test(old[a - 1])) a--;
-  let b = old.length - s;
-  while (b < old.length && !/\s/.test(old[b])) b++;
-  // keep the cut on whole words in the new text too
-  let nb = nw.length - (old.length - b);
-  if (nb < a) return whole;
-  let find = old.slice(a, b), replace = nw.slice(a, nb);
-  const lead = /^\s*/.exec(find)![0], trail = /\s*$/.exec(find)![0];
-  if (!replace.startsWith(lead) || !replace.endsWith(trail)) return whole;
-  find = find.trim();
-  replace = replace.slice(lead.length, replace.length - trail.length);
-  if (!find) return whole;
-  // a short part that repeats on the line could hit the wrong copy
-  const fold = (t: string) => t.toLocaleLowerCase('tr');
-  if (fold(old).split(fold(find)).length > 2) return whole;
-  return { find, replace };
+  };
+  ta.addEventListener('keydown', keys);
+  bar.addEventListener('keydown', keys);
+  // leaving the editor applies it; moving between the text and its format bar does not
+  const left = (e: FocusEvent) => { const to = e.relatedTarget as Node | null; if (to && (to === ta || bar.contains(to))) return; void commit(); };
+  ta.addEventListener('blur', left);
+  bar.addEventListener('focusout', left);
+  for (const ev of ['pointerdown', 'mousedown', 'click'] as const) bar.addEventListener(ev, (e) => e.stopPropagation());
 }
 
 /** Drop points closer than 0.8 pt to keep ink paths small. */

@@ -1609,7 +1609,32 @@ async function main() {
     const mr = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 10, y: 20 })).data as any).image;
     check(Math.abs(mr.x - 10) < 0.5 && Math.abs(mr.y - 20) < 0.5 && Math.abs(mr.width - lr[0].width) < 0.5, `on a turned page the picture goes where it is told: ${mr.x},${mr.y}`);
     await call('save_pdf', { path: 'resimli-out.pdf' });
-    await call('render_page', { page: 1, path: 'resimli.png' });
+    await call('close_document', {});
+  }
+
+  // smaller files by smaller pictures: sampled down to what the page needs, text and layout untouched
+  {
+    await call('open_pdf', { path: 'resimli-out.pdf' });
+    const big = await call('render_page', { page: 1, dpi: 300 });
+    await fs.writeFile(path.join(out, 'buyuk.png'), (big as any).images[0].data);
+    await call('close_document', {});
+    await call('create_pdf', { pages: 2, name: 'agir.pdf' });
+    await call('add_text', { page: 1, x: 40, y: 30, text: 'Ağır belge: başlık yazısı' });
+    await call('add_image', { pages: '1', path: 'buyuk.png', x: 60, y: 80, width: 400 });
+    await call('add_image', { pages: '2', path: 'buyuk.png', x: 60, y: 80, width: 200 });
+    const before = ((await call('list_page_images', {})).data as any).images as any[];
+    const size0 = ctx.ws.get().bytes.length;
+    const dry = await call('reduce_images', { maxPpi: 100, dryRun: true });
+    check((dry.data as any).changed.length === 2 && (dry.data as any).changed[0].pages.join() === '1' && ctx.ws.get().bytes.length === size0 && /nothing changed/.test(dry.text), `reduce pictures, dry run: ${dry.text.split('\n').slice(0, 2).join(' / ')}`);
+    const red = await call('reduce_images', { maxPpi: 100 });
+    const after = ((await call('list_page_images', {})).data as any).images as any[];
+    const size1 = ctx.ws.get().bytes.length;
+    // each picture keeps 100 pixels per inch at the size it is shown
+    check(size1 < size0 * 0.7 && after.length === 2 && Math.abs(after[0].ppi - 100) <= 2 && Math.abs(after[1].ppi - 100) <= 2 && Math.abs(after[0].width - before[0].width) < 0.5 && Math.abs(after[1].x - before[1].x) < 0.5 && after[0].pixelWidth < before[0].pixelWidth / 2 && /Ağır belge/.test((await call('get_text', { pages: '1' })).text),
+      `pictures sampled down, the page as it was: ${Math.round(size0 / 1024)} KB → ${Math.round(size1 / 1024)} KB, ${before[0].pixelWidth} → ${after[0].pixelWidth} px (${red.text.split('\n')[1]})`);
+    check(/nothing changed/.test((await call('reduce_images', { maxPpi: 100 })).text), 'a second pass finds nothing left to reduce');
+    await call('undo', {});
+    check(ctx.ws.get().bytes.length === size0, 'reducing pictures can be undone');
     await call('close_document', {});
   }
 

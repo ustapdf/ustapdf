@@ -58,7 +58,7 @@ export interface Engine {
   /** Render to raw RGBA pixels (for comparisons and colour sampling) */
   renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number }): Promise<PagePixels>;
   /** Encode raw RGBA pixels as PNG/JPEG */
-  encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg' | 'image/webp'): Promise<Uint8Array>;
+  encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg' | 'image/webp', quality?: number): Promise<Uint8Array>;
   /** Decode an image file the host understands (WEBP, GIF, AVIF…) to RGBA pixels */
   decodeImage?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
   /** fonts=true also resolves real font names (bold/italic detection), at the cost of parsing the page */
@@ -244,12 +244,12 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       return { width: w, height: h, data: img.data as Uint8ClampedArray, scale, pageWidth: base.width, pageHeight: base.height, region: reg };
     },
 
-    async encodePixels(px, mime = 'image/png') {
+    async encodePixels(px, mime = 'image/png', quality = 0.88) {
       const { canvas, context } = host.create(px.width, px.height);
       const img = context.createImageData(px.width, px.height);
       img.data.set(px.data);
       context.putImageData(img, 0, 0);
-      return host.encode(canvas, mime, 0.88);
+      return host.encode(canvas, mime, quality);
     },
     ...(host.decode ? { decodeImage: (b: Uint8Array) => host.decode!(b) } : {}),
 

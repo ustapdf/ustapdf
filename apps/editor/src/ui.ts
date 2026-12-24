@@ -195,6 +195,7 @@ export const ICONS: Record<string, string> = {
   split_document: '<path d="M6 10V3h12v7M6 14v7h12v-7"/><path d="M3 12h18" stroke-dasharray="2 2"/>',
   crop_pages: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
   crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
+  reduce_images: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M14 10l-4 4M10 10v4h4"/>',
   resize_pages: '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M9 15l6-6M11 9h4v4M9 11v4h4"/>',
   reverse_pages: '<path d="M8 4v16M4.5 7.5L8 4l3.5 3.5M16 20V4M12.5 16.5L16 20l3.5-3.5"/>',
   booklet: '<path d="M12 5v15"/><path d="M12 5C9 3.5 6 3.5 3 4.5v14c3-1 6-1 9 .5 3-1.5 6-1.5 9-.5v-14c-3-1-6-1-9 .5z"/>',

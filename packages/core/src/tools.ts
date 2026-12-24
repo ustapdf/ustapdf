@@ -15,6 +15,7 @@ import * as markup from './ops/markup.js';
 import * as formedit from './ops/formedit.js';
 import * as docview from './ops/docview.js';
 import * as pageimages from './ops/pageimages.js';
+import * as reduceimages from './ops/reduceimages.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -1654,6 +1655,37 @@ export const tools: ToolDef[] = [
       const r = await change(ctx, a.doc, 'optimize', (b) => document.optimize(b));
       const after = ctx.ws.get(a.doc).bytes.byteLength;
       r.text += `\n${Math.round(before / 1024)} KB → ${Math.round(after / 1024)} KB (${Math.round((1 - after / before) * 100)}% smaller)`;
+      return r;
+    },
+  }),
+  tool({
+    name: 'reduce_images', title: 'Reduce file size (pictures)', category: 'convert', needsEngine: true,
+    description: 'Make the file smaller by making its pictures smaller, the way "Reduce file size" works in other editors: every picture that has more pixels than it needs at the size it is shown is sampled down to maxPpi and stored as JPEG; text stays text, drawings stay drawings, the pages look the same at normal zoom. Usual values: 150 ppi for screens and e-mail (default), 96 for the smallest file, 220-300 for printing. Line art, stencils, indexed and CMYK pictures are left as they are. dryRun=true reports the saving without changing anything. For scans that are one picture per page this is the tool to use; compress_as_images is stronger but turns every page into a picture.',
+    input: z.object({
+      doc, maxPpi: z.number().min(36).max(1200).optional().describe('Pictures shown at more pixels per inch than this are sampled down to it (default 150)'),
+      quality: z.number().min(0.2).max(0.95).optional().describe('JPEG quality, default 0.75'),
+      recompress: z.boolean().optional().describe('Also store pictures that need no sampling down again as JPEG when that is smaller (default true)'),
+      dryRun: z.boolean().optional(),
+    }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const kb = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+      const found = await reduceimages.reduceImages(ctx.engine, d.bytes, a);
+      const lines = [
+        ...found.changed.slice(0, 12).map((c) => `  p${c.pages.slice(0, 4).join(',')}${c.pages.length > 4 ? '…' : ''}: ${c.width}×${c.height} px at ${c.ppi} ppi → ${c.newWidth}×${c.newHeight} px, ${kb(c.before)} → ${kb(c.after)}`),
+        found.changed.length > 12 ? `  … and ${found.changed.length - 12} more` : '',
+        found.kept ? `Left as they are (already small enough): ${found.kept}` : '',
+        found.skipped.length ? `Not touched: ${found.skipped.map((s) => `${s.count} × ${s.reason}`).join(', ')}` : '',
+      ].filter(Boolean).join('\n');
+      const data = { before: found.before, after: found.after, changed: found.changed, kept: found.kept, skipped: found.skipped };
+      if (!found.changed.length) return { text: `No picture would get smaller at ${a.maxPpi ?? 150} ppi: nothing changed.${lines ? `\n${lines}` : ''}`, data };
+      if (a.dryRun) return { text: `${found.changed.length} picture(s) would get smaller, about ${kb(found.before)} → ${kb(found.after)} (nothing changed):\n${lines}`, data };
+      // a file that did not get smaller is not worth the loss
+      if (found.after >= found.before) return { text: `The file would not get smaller (${kb(found.before)} → ${kb(found.after)}): nothing changed.`, data };
+      const r = await change(ctx, a.doc, `reduced ${found.changed.length} picture(s) to ${a.maxPpi ?? 150} ppi`, async () => found.bytes);
+      r.text += `\n${kb(found.before)} → ${kb(found.after)} (${Math.round((1 - found.after / found.before) * 100)}% smaller)\n${lines}`;
+      r.data = { ...(r.data as object), ...data };
       return r;
     },
   }),

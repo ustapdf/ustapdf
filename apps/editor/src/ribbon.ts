@@ -125,7 +125,7 @@ const CATS: Record<Cat, Group[]> = {
     { title: t.g_recognize, items: [{ tool: 'ocr', big: true }, { tool: 'fix_text_encoding' }] },
     { title: t.export, items: [{ tool: 'export_document', big: true }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
     { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' }] },
-    { title: t.g_improve, items: [{ tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
+    { title: t.g_improve, items: [{ tool: 'reduce_images', big: true }, { tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
     { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' }] },
   ],
   model3d: [{ title: t.models3d, items: [{ mode: 'model3d', big: true }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }] }],
@@ -150,7 +150,7 @@ const SHORT: Record<string, [string, string]> = {
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
   ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
-  compress_as_images: ['Sıkıştır', 'Compress'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
+  compress_as_images: ['Sayfaları resme çevirerek sıkıştır', 'Compress as page images'], reduce_images: ['Dosyayı küçült', 'Reduce file size'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
   check_pdfa: ['PDF/A denetle', 'Check PDF/A'], check_accessibility: ['Erişilebilirlik denetimi', 'Accessibility check'], auto_tag: ['Otomatik etiketle', 'Auto-tag'],
   list_3d_models: ['3B modeller', '3D models'], extract_3d_model: ['3B modeli çıkar', 'Extract 3D model'],
 };

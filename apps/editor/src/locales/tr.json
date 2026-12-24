@@ -620,7 +620,8 @@
     "export_form_data": "Form verisini dışa aktar",
     "import_form_data": "Form verisini içe aktar",
     "list_page_images": "Sayfadaki resimler",
-    "edit_page_image": "Sayfadaki resmi değiştir"
+    "edit_page_image": "Sayfadaki resmi değiştir",
+    "reduce_images": "Dosya boyutunu küçült (resimler)"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -747,7 +748,8 @@
     "export_form_data": "Form alanlarının değerlerini bir veri dosyasına yazar: fdf ya da xfdf (Acrobat bunları forma geri okur), csv (bir satır alan adı, bir satır değer; hesap tablosu için) ya da json.",
     "import_form_data": "Formu bir veri dosyasından doldurur: FDF ya da XFDF (Acrobat'tan ya da export_form_data'dan), JSON ({\"alan\": \"değer\"}) ya da CSV (bir satır alan adı, ardından bir satır değer). Biçim dosyadan tanınır. Bu formun alanı olmayan adlar bildirilir.",
     "list_page_images": "Bir sayfanın çizdiği resimleri çizim sırasıyla listeler: her birinin sayfada kapladığı kutu, piksel boyutu, o boyuttaki çözünürlüğü (ppi) ve ne kadar döndürüldüğü. Sıra numarası edit_page_image aracına verilir. İç içe çizimlerin (form XObject) içindeki resimler listelenmez. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın.",
-    "edit_page_image": "Sayfanın parçası olan bir resmi değiştirir (sayfa ve sıra numarası list_page_images'tan): siler, başka bir PNG ya da JPEG ile değiştirir (eskisinin kutusuna sığdırılır; stretch=true kutuyu doldurur), angle kadar saat yönünde döndürür (90, 180, 270 ya da herhangi bir açı) ya da taşır (x, y = kutusunun yeni sol üst köşesi; width = yeni genişlik, yükseklik buna uyar). Sayfanın geri kalanına dokunulmaz. Sayfanın eski kutusuna kırptığı bir resim, taşındıktan sonra yalnızca o kutunun içinde görünür. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın."
+    "edit_page_image": "Sayfanın parçası olan bir resmi değiştirir (sayfa ve sıra numarası list_page_images'tan): siler, başka bir PNG ya da JPEG ile değiştirir (eskisinin kutusuna sığdırılır; stretch=true kutuyu doldurur), angle kadar saat yönünde döndürür (90, 180, 270 ya da herhangi bir açı) ya da taşır (x, y = kutusunun yeni sol üst köşesi; width = yeni genişlik, yükseklik buna uyar). Sayfanın geri kalanına dokunulmaz. Sayfanın eski kutusuna kırptığı bir resim, taşındıktan sonra yalnızca o kutunun içinde görünür. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın.",
+    "reduce_images": "Dosyayı, içindeki resimleri küçülterek küçültür; başka düzenleyicilerdeki \"Dosya boyutunu küçült\" gibi çalışır: gösterildiği boyut için gereğinden çok pikseli olan her resim maxPpi değerine indirilir ve JPEG olarak saklanır; yazı yazı olarak, çizimler çizim olarak kalır, sayfalar olağan yakınlaştırmada aynı görünür. Alışılmış değerler: ekran ve e-posta için 150 ppi (varsayılan), en küçük dosya için 96, baskı için 220-300. Çizgi resimler, şablon maskeler, indeksli ve CMYK resimlere dokunulmaz. dryRun=true hiçbir şeyi değiştirmeden kazancı bildirir. Her sayfası tek resim olan taramalar için doğru araç budur; compress_as_images daha güçlüdür ama her sayfayı resme çevirir."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -914,7 +916,9 @@
     "Which picture of that page, from list_page_images": "O sayfanın hangi resmi (list_page_images'tan)",
     "New picture file path": "Yeni resim dosyasının yolu",
     "New picture as base64 (alternative to path)": "base64 olarak yeni resim (path yerine)",
-    "rotate: degrees clockwise (default 90)": "rotate: saat yönünde derece (varsayılan 90)"
+    "rotate: degrees clockwise (default 90)": "rotate: saat yönünde derece (varsayılan 90)",
+    "Pictures shown at more pixels per inch than this are sampled down to it (default 150)": "İnç başına bundan çok pikselle gösterilen resimler bu değere indirilir (varsayılan 150)",
+    "Also store pictures that need no sampling down again as JPEG when that is smaller (default true)": "İndirme gerektirmeyen resimleri de, daha küçük oluyorsa JPEG olarak yeniden sakla (varsayılan true)"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -1136,6 +1140,8 @@
     "maxLength": "Karakter sınırı",
     "range": "Aralık",
     "calc": "Hesaplama",
-    "stretch": "Kutuyu doldur"
+    "stretch": "Kutuyu doldur",
+    "maxPpi": "En çok ppi",
+    "recompress": "Yeniden sıkıştır"
   }
 }

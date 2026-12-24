@@ -268,6 +268,20 @@ export async function sigSecTests(call: Call, check: Check, ctx: ToolContext, ou
       const v5 = await verify('sec-ek-5.pdf', update(base, rootRef, [[sigRef.objectNumber, redefine(sigDict, { Reason: '(Bedel 9.000.000 TL olarak onaylandi)' })]]));
       check(v5.sigs.length === 1 && !v5.sigs[0].intact && /not the one that was signed/.test(v5.text), 'a signature dictionary redefined after signing is not evaluated as the signed one');
 
+      // what a reader is shown is decided by the cross-reference table, not by the order in the file:
+      // (a) two definitions of the content stream — the table points to the forged one, the original comes last
+      const original = new RegExp(`[\\r\\n]${contentRef.objectNumber} 0 obj\\s([\\s\\S]*?endstream)\\s*endobj`).exec(lat(base))?.[1];
+      check(!!original, 'the signed content stream is found in the file');
+      const prevX = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(lat(base.subarray(base.length - 64)))![1]);
+      const tail = (rows: string, size: number, at: number) => `xref\n0 1\n0000000000 65535 f \n${rows}trailer\n<< /Size ${size} /Root ${rootRef} /Prev ${prevX} >>\nstartxref\n${at}\n%%EOF\n`;
+      const forged = `\n${contentRef.objectNumber} 0 obj\n${text('Bedel 9.000.000 TL')}\nendobj\n`;
+      const twice = `${forged}${contentRef.objectNumber} 0 obj\n${original}\nendobj\n`;
+      const v6 = await verify('sec-ek-6.pdf', new Uint8Array(Buffer.concat([base, raw(twice + tail(`${contentRef.objectNumber} 1\n${String(base.length + 1).padStart(10, '0')} 00000 n \n`, next, base.length + twice.length))])));
+      check(changed(v6) && /two definitions after signing/.test(v6.text), `a forged object that only the cross-reference table points to is reported as a change: ${v6.sigs[0]?.problems?.join(' | ')}`);
+      // (b) the content stream is marked as deleted
+      const v7 = await verify('sec-ek-7.pdf', new Uint8Array(Buffer.concat([base, raw('\n' + tail(`${contentRef.objectNumber} 1\n0000000000 00001 f \n`, next, base.length + 1))])));
+      check(changed(v7) && /marked as deleted/.test(v7.text), `an object deleted through the cross-reference table is reported as a change: ${v7.sigs[0]?.problems?.join(' | ')}`);
+
       // what PAdES allows: a document time-stamp, validation data, a second signature
       crl = crlOf(inter, 'ffff', new Date());
       await call('timestamp_pdf', { tsaUrl: 'http://tsa.invalid/' });

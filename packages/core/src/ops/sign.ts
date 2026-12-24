@@ -9,6 +9,7 @@
  * carry signatures are signed with an incremental update, so earlier signatures stay valid.
  */
 import forge from 'node-forge';
+import { xrefProblems } from './xref.js';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, PDFPage, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { FontProvider } from '../fonts.js';
 import { resolveFont } from '../fonts.js';
@@ -78,7 +79,7 @@ export function createCertificate(o: CreateCertificateOptions): { p12: Uint8Arra
     { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
-  const asn = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], o.password, { algorithm: '3des', friendlyName: o.name.normalize('NFD').replace(/[^\x20-\x7e]/g, '') || 'UstaPDF' });
+  const asn = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], o.password, { algorithm: 'aes256', friendlyName: o.name.normalize('NFD').replace(/[^\x20-\x7e]/g, '') || 'UstaPDF' });
   return { p12: fromLatin1(forge.asn1.toDer(asn).getBytes()), certificatePem: forge.pki.certificateToPem(cert), info: certInfo(cert) };
 }
 
@@ -1019,6 +1020,8 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
           continue;
         }
         try { later = compareRevisions(rev, await wholeDoc()); } catch (e: any) { later = { changes: [`later revisions could not be compared (${e?.message ?? e})`], remarks: [] }; }
+        // and a reader must be shown the very objects that were compared (xref.ts)
+        try { later.changes.push(...await xrefProblems(bytes, end, (await wholeDoc()).context)); } catch (e: any) { later.changes.push(`the cross-reference tables could not be checked (${e?.message ?? e})`); }
       }
     }
 

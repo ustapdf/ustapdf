@@ -4,6 +4,7 @@ import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { ASSET_BASE, engine, pdfjs, ws } from './host';
 import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-tools';
+import { addRedactMark, cropDialog } from './page-extras';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -689,7 +690,7 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field', 'cloud', 'textbox']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field', 'cloud', 'textbox', 'crop']);
 const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot', 'caret', 'polygon']);
 
 export function updateOverlays() {
@@ -814,7 +815,11 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
       return void run('whiteout', { page, rects: [r] }, { quiet: true });
     case 'redact':
       if (tiny(r)) return;
-      return void run('redact', { areas: [{ page, rects: [r] }] });
+      // only marked here: looked over and removed together from the bar above the page
+      return addRedactMark(page, r);
+    case 'crop':
+      if (r.width < 20 || r.height < 20) return;
+      return void cropDialog(v, r);
     case 'link': {
       if (tiny(r)) return;
       const target = await ask(t.linkUrl, 'https://… / 3');

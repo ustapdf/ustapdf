@@ -80,6 +80,7 @@ function unpack(data: Uint8Array, width: number, height: number, comps: number, 
   return out;
 }
 
+export const imageFile = (doc: PDFDocument, stream: PDFRawStream) => imageToFile(doc, stream);
 function imageToFile(doc: PDFDocument, stream: PDFRawStream): { ext: ExtractedImage['ext']; bytes: Uint8Array; cs: string; bpc: number } | string {
   const d = stream.dict;
   const fl = filters(d);

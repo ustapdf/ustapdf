@@ -24,6 +24,7 @@
     "printFailed": "The document could not be printed.",
     "printChanged": "The document changed while it was being prepared; nothing was printed.",
     "printUnsupported": "Printing is not available here. Save or share the document and print it from another app.",
+    "t_crop": "Crop with the mouse",
     "t_squiggly": "Squiggly underline",
     "t_cloud": "Cloud",
     "t_polygon": "Polygon",

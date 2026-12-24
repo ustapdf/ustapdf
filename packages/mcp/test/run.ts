@@ -1584,6 +1584,35 @@ async function main() {
     await call('close_document', {});
   }
 
+  // the pictures already on a page: list, move, turn, replace, delete
+  {
+    await call('create_pdf', { pages: 2, name: 'resimli.pdf' });
+    await call('add_text', { page: 1, x: 60, y: 60, text: 'Resimli sayfa' });
+    await call('add_image', { pages: '1', path: 'page1.png', x: 100, y: 200, width: 200 });
+    await call('add_image', { pages: '1', path: 'redacted.png', x: 350, y: 500, width: 100 });
+    const l0 = ((await call('list_page_images', {})).data as any).images as any[];
+    check(l0.length === 2 && Math.abs(l0[0].x - 100) < 0.5 && Math.abs(l0[0].y - 200) < 0.5 && Math.abs(l0[0].width - 200) < 0.5 && l0[0].angle === 0 && l0[0].ppi > 0 && l0[1].index === 1, `pictures on the page: ${l0.map((i) => `#${i.index} ${i.x},${i.y} ${i.width}×${i.height} ${i.ppi}ppi`).join(' | ')}`);
+    const mv = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 40, y: 300, width: 100 })).data as any).image;
+    check(Math.abs(mv.x - 40) < 0.5 && Math.abs(mv.y - 300) < 0.5 && Math.abs(mv.width - 100) < 0.5 && Math.abs(mv.height - l0[0].height / 2) < 0.5, `a picture moves and shrinks: ${mv.x},${mv.y} ${mv.width}×${mv.height}`);
+    const rt = ((await call('edit_page_image', { page: 1, index: 0, action: 'rotate', angle: 90 })).data as any).image;
+    check(rt.angle === 90 && Math.abs(rt.width - mv.height) < 0.5 && Math.abs(rt.height - mv.width) < 0.5 && Math.abs(rt.x + rt.width / 2 - (mv.x + mv.width / 2)) < 0.5, `a picture turns about its centre: ${rt.width}×${rt.height}, ${rt.angle}°`);
+    const rp = ((await call('edit_page_image', { page: 1, index: 1, action: 'replace', path: 'page1.png' })).data as any).image;
+    check(rp.pixelWidth === l0[0].pixelWidth && rp.x >= l0[1].x - 0.5 && rp.x + rp.width <= l0[1].x + l0[1].width + 0.5 && rp.y >= l0[1].y - 0.5 && rp.y + rp.height <= l0[1].y + l0[1].height + 0.5, `a picture is replaced inside the old one's box: ${JSON.stringify(rp)} in ${JSON.stringify(l0[1])} first ${l0[0].pixelWidth}`);
+    await call('edit_page_image', { page: 1, index: 0, action: 'delete' });
+    const l1 = ((await call('list_page_images', {})).data as any).images as any[];
+    check(l1.length === 1 && l1[0].pixelWidth === l0[0].pixelWidth && /Resimli sayfa/.test((await call('get_text', { pages: '1' })).text), 'a picture is deleted and the text of the page stays');
+    await call('edit_page_image', { page: 1, index: 5, action: 'delete' }, true);
+    await call('edit_page_image', { page: 2, index: 0, action: 'rotate' }, true);
+    await call('edit_page_image', { page: 1, index: 0, action: 'replace' }, true);
+    await call('rotate_pages', { pages: '1', angle: 90 });
+    const lr = ((await call('list_page_images', {})).data as any).images as any[];
+    const mr = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 10, y: 20 })).data as any).image;
+    check(Math.abs(mr.x - 10) < 0.5 && Math.abs(mr.y - 20) < 0.5 && Math.abs(mr.width - lr[0].width) < 0.5, `on a turned page the picture goes where it is told: ${mr.x},${mr.y}`);
+    await call('save_pdf', { path: 'resimli-out.pdf' });
+    await call('render_page', { page: 1, path: 'resimli.png' });
+    await call('close_document', {});
+  }
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

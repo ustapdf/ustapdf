@@ -14,6 +14,7 @@ import * as annots from './ops/annotations.js';
 import * as markup from './ops/markup.js';
 import * as formedit from './ops/formedit.js';
 import * as docview from './ops/docview.js';
+import * as pageimages from './ops/pageimages.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -917,6 +918,37 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const image = await readInput(ctx, a, 'image');
       return change(ctx, a.doc, 'add image', (b) => content.addImage(b, { ...a, image }));
+    },
+  }),
+  tool({
+    name: 'list_page_images', title: 'Pictures on the page', category: 'inspect',
+    description: `List the pictures a page draws, in drawing order: the box each takes on the page, its size in pixels, the resolution at that size (ppi) and how far it is turned. The index is what edit_page_image takes. Pictures inside a nested drawing (a form XObject) are not listed. ${COORDS}`,
+    input: z.object({ doc, pages: pagesSel() }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const list = await pageimages.listPageImages(ctx.ws.get(a.doc).bytes, a.pages);
+      return {
+        text: list.length ? `${list.length} picture(s):\n${list.map((i) => `p${i.page} #${i.index} · ${i.pixelWidth}×${i.pixelHeight} px · at ${i.x},${i.y} size ${i.width}×${i.height} pt · ${i.ppi} ppi${i.angle ? ` · turned ${i.angle}°` : ''}`).join('\n')}` : 'The pages draw no pictures of their own.',
+        data: { images: list },
+      };
+    },
+  }),
+  tool({
+    name: 'edit_page_image', title: 'Change a picture on the page', category: 'content',
+    description: `Change a picture that is already part of a page (page and index from list_page_images): delete it, replace it with another PNG or JPEG (fitted inside the old one's box; stretch=true fills the box), rotate it clockwise by angle (90, 180, 270 or any), or move it (x, y = new top-left corner of its box; width = new width, the height follows). The rest of the page is untouched. A picture that the page clips to its old box shows only inside that box after a move. ${COORDS}`,
+    input: z.object({
+      doc, page: pageNum, index: z.number().int().min(0).describe('Which picture of that page, from list_page_images'), action: z.enum(['delete', 'replace', 'rotate', 'move']),
+      ...fileOrData('New picture'), stretch: z.boolean().optional(), angle: z.number().optional().describe('rotate: degrees clockwise (default 90)'),
+      x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(),
+    }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const image = a.action === 'replace' ? await readInput(ctx, a, 'new picture') : undefined;
+      let at: pageimages.PageImage | undefined;
+      const what = { delete: 'deleted', replace: 'replaced', rotate: 'rotated', move: 'moved' }[a.action];
+      const r = await change(ctx, a.doc, `${what} picture ${a.index} on page ${a.page}`, async (b) => { const x = await pageimages.editPageImage(b, { ...a, image }); at = x.image; return x.bytes; });
+      if (at && a.action !== 'delete') { r.text += `\nNow at ${at.x},${at.y} size ${at.width}×${at.height} pt, ${at.pixelWidth}×${at.pixelHeight} px`; r.data = { ...(r.data as object), image: at }; }
+      return r;
     },
   }),
   tool({

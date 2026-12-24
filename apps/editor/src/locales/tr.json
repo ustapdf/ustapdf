@@ -24,6 +24,7 @@
     "printFailed": "Belge yazdırılamadı.",
     "printChanged": "Belge hazırlanırken değişti; hiçbir şey yazdırılmadı.",
     "printUnsupported": "Burada yazdırma yok. Belgeyi kaydedip ya da paylaşıp başka bir uygulamadan yazdırın.",
+    "t_crop": "Fareyle kırp",
     "t_squiggly": "Dalgalı alt çizgi",
     "t_cloud": "Bulut",
     "t_polygon": "Çokgen",
@@ -617,7 +618,9 @@
     "remove_form_fields": "Form alanlarını kaldır",
     "set_tab_order": "Alanların sekme sırası",
     "export_form_data": "Form verisini dışa aktar",
-    "import_form_data": "Form verisini içe aktar"
+    "import_form_data": "Form verisini içe aktar",
+    "list_page_images": "Sayfadaki resimler",
+    "edit_page_image": "Sayfadaki resmi değiştir"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -742,7 +745,9 @@
     "remove_form_fields": "Form alanlarını adlarıyla, sayfalardaki kutularıyla birlikte siler. İçlerine yazılanlar da gider; değerleri sayfa içeriği olarak korumak için bunun yerine includeForms ile flatten kullanın.",
     "set_tab_order": "Sekme tuşunun her sayfadaki form alanlarında hangi sırayla ilerleyeceğini belirler: satırlara göre (soldan sağa, yukarıdan aşağıya), sütunlara göre ya da verilen adların sırasıyla (adı verilmeyen alanlar arkadan gelir).",
     "export_form_data": "Form alanlarının değerlerini bir veri dosyasına yazar: fdf ya da xfdf (Acrobat bunları forma geri okur), csv (bir satır alan adı, bir satır değer; hesap tablosu için) ya da json.",
-    "import_form_data": "Formu bir veri dosyasından doldurur: FDF ya da XFDF (Acrobat'tan ya da export_form_data'dan), JSON ({\"alan\": \"değer\"}) ya da CSV (bir satır alan adı, ardından bir satır değer). Biçim dosyadan tanınır. Bu formun alanı olmayan adlar bildirilir."
+    "import_form_data": "Formu bir veri dosyasından doldurur: FDF ya da XFDF (Acrobat'tan ya da export_form_data'dan), JSON ({\"alan\": \"değer\"}) ya da CSV (bir satır alan adı, ardından bir satır değer). Biçim dosyadan tanınır. Bu formun alanı olmayan adlar bildirilir.",
+    "list_page_images": "Bir sayfanın çizdiği resimleri çizim sırasıyla listeler: her birinin sayfada kapladığı kutu, piksel boyutu, o boyuttaki çözünürlüğü (ppi) ve ne kadar döndürüldüğü. Sıra numarası edit_page_image aracına verilir. İç içe çizimlerin (form XObject) içindeki resimler listelenmez. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın.",
+    "edit_page_image": "Sayfanın parçası olan bir resmi değiştirir (sayfa ve sıra numarası list_page_images'tan): siler, başka bir PNG ya da JPEG ile değiştirir (eskisinin kutusuna sığdırılır; stretch=true kutuyu doldurur), angle kadar saat yönünde döndürür (90, 180, 270 ya da herhangi bir açı) ya da taşır (x, y = kutusunun yeni sol üst köşesi; width = yeni genişlik, yükseklik buna uyar). Sayfanın geri kalanına dokunulmaz. Sayfanın eski kutusuna kırptığı bir resim, taşındıktan sonra yalnızca o kutunun içinde görünür. Koordinatlar, görüntülenen sayfada PDF noktasıdır (1/72 inç): başlangıç SOL ÜST, y aşağı doğru artar (render_page görüntüleriyle aynı; A4 595x842). Konum bulmak için grid=true ile render_page, get_text_layout ya da search_text kullanın."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -905,7 +910,11 @@
     "The value is calculated: op with fields, or expr in simplified field notation (\"a + b * 2\")": "Değer hesaplanır: alanlarla op ya da yalın alan gösterimiyle expr (\"a + b * 2\")",
     "Data file path": "Veri dosyasının yolu",
     "Data as base64 (alternative to path)": "base64 olarak veri (path yerine)",
-    "Only report what is in the document and what these settings would remove": "Yalnızca belgede ne olduğunu ve bu ayarların neyi kaldıracağını bildir"
+    "Only report what is in the document and what these settings would remove": "Yalnızca belgede ne olduğunu ve bu ayarların neyi kaldıracağını bildir",
+    "Which picture of that page, from list_page_images": "O sayfanın hangi resmi (list_page_images'tan)",
+    "New picture file path": "Yeni resim dosyasının yolu",
+    "New picture as base64 (alternative to path)": "base64 olarak yeni resim (path yerine)",
+    "rotate: degrees clockwise (default 90)": "rotate: saat yönünde derece (varsayılan 90)"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -1126,6 +1135,7 @@
     "readOnly": "Salt okunur",
     "maxLength": "Karakter sınırı",
     "range": "Aralık",
-    "calc": "Hesaplama"
+    "calc": "Hesaplama",
+    "stretch": "Kutuyu doldur"
   }
 }

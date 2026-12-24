@@ -33,6 +33,7 @@ import { applyPrefs, showPrefs } from './prefs';
 import { mountContextMenus } from './context';
 import { mountAnnotSelect } from './annot-select';
 import { mountFieldEdit } from './field-edit';
+import { mountPageExtras } from './page-extras';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -316,6 +317,7 @@ function redo() {
 mountFind(searchInput, viewwrap);
 mountAnnotSelect(viewer);
 mountFieldEdit();
+mountPageExtras();
 mountContextMenus(viewer, thumbs, { print: () => { void printDocument(); }, find: () => openFind() });
 
 /* ------------------------------------------------------------------ keyboard */

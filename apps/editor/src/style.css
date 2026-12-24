@@ -630,3 +630,9 @@ ul.tree.comments { padding-left: 0; }
 .fldbox.sel .annh { display: block; }
 .field-form h5 { margin: 10px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #666); }
 .field-form .field-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
+
+/* areas marked for redaction, and the part of a page kept by a crop */
+.redmark { position: absolute; z-index: 6; box-sizing: border-box; border: 1.5px solid #c62828; background: repeating-linear-gradient(45deg, rgba(198, 40, 40, .22), rgba(198, 40, 40, .22) 6px, rgba(198, 40, 40, .08) 6px, rgba(198, 40, 40, .08) 12px); cursor: pointer; }
+.redmark:hover { background: rgba(198, 40, 40, .35); }
+.redbar { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 20; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--panel, #fff); color: inherit; border: 1px solid #c62828; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font-size: 13px; max-width: calc(100% - 40px); }
+.cropmark { position: absolute; z-index: 5; box-sizing: border-box; border: 1.5px dashed var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .35); pointer-events: none; }

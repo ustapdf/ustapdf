@@ -366,6 +366,16 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(JSON.stringify(changeArgs(choice, { ...choice, options: 'İzmir\n\n Bursa \n' }).options) === '["İzmir","Bursa"]', 'field properties: options are one per line');
 }
 
+/* ---- things on a page: the picture under a point, marked areas, the pages of a crop */
+{
+  const { imageAt, groupAreas, cropPages } = await import('../src/page-hit');
+  const pics = [{ page: 1, index: 0, x: 0, y: 0, width: 600, height: 800 }, { page: 1, index: 1, x: 100, y: 100, width: 50, height: 50 }, { page: 2, index: 0, x: 100, y: 100, width: 50, height: 50 }];
+  check(imageAt(pics, 1, 120, 120)?.index === 1 && imageAt(pics, 1, 300, 300)?.index === 0 && imageAt(pics, 2, 10, 10) === undefined, 'page pictures: the one on top is under the pointer');
+  const box = (x: number) => ({ x, y: 0, width: 1, height: 1 });
+  check(JSON.stringify(groupAreas([{ page: 3, rect: box(1) }, { page: 1, rect: box(2) }, { page: 3, rect: box(3) }]).map((g) => [g.page, g.rects.map((r) => r.x)])) === '[[1,[2]],[3,[1,3]]]', 'redaction marks: grouped by page, pages in order');
+  check(cropPages('this', 4, '') === '4' && cropPages('all', 4, '') === 'all' && cropPages('range', 4, ' 1-3, 5 ') === '1-3,5' && cropPages('range', 4, 'abc') === undefined && cropPages('range', 4, '') === undefined, 'crop: this page, all pages or a typed range');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

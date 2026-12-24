@@ -13,6 +13,7 @@ export * as forms from './ops/forms.js';
 export * as formedit from './ops/formedit.js';
 export * as formscript from './ops/formscript.js';
 export * as docview from './ops/docview.js';
+export * as pageimages from './ops/pageimages.js';
 export * as formdetect from './ops/formdetect.js';
 export * as textenc from './ops/textenc.js';
 export * as document from './ops/document.js';

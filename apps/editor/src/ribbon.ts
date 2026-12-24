@@ -106,7 +106,7 @@ const CATS: Record<Cat, Group[]> = {
       { tool: 'remove_blank_pages' }, { tool: 'reverse_pages' },
     ] },
     { title: t.g_combine, items: [{ tool: 'merge_documents', big: true }, { tool: 'split_document', big: true }, { tool: 'overlay_pdf' }] },
-    { title: t.g_size, items: [{ tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'n_up' }, { tool: 'booklet' }] },
+    { title: t.g_size, items: [{ mode: 'crop' }, { tool: 'crop_pages' }, { tool: 'resize_pages' }, { tool: 'n_up' }, { tool: 'booklet' }] },
   ],
   forms: [
     { title: t.g_fill, items: [{ act: 'fill', label: t.fillForm, icon: 'form', big: true, run: () => { showPanel('form'); onShowTools(); } }] },
@@ -141,7 +141,7 @@ const SHORT: Record<string, [string, string]> = {
   replace_text: ['Metni değiştir', 'Replace text'], add_watermark: ['Filigran', 'Watermark'], add_header_footer: ['Üst/alt bilgi', 'Header/footer'],
   add_page_numbers: ['Sayfa no', 'Page numbers'], add_qr_code: ['QR kod', 'QR code'], add_attachment: ['Dosya ekle', 'Attach file'], link_toc: ['İçindekileri bağla', 'Link contents'],
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
-  merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kırp', 'Crop'], resize_pages: ['Sayfa boyutu', 'Page size'],
+  merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kenar boşluğuyla kırp', 'Crop by margins'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
   remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
   create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],

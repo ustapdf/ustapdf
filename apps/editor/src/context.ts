@@ -5,6 +5,8 @@ import { deleteSelected, markCurrent, pagesArg } from './thumbs';
 import { ask, menu, run, type MenuItem } from './ui';
 import { pageAtPoint } from './viewer';
 import { commentActions, pickAt } from './annot-select';
+import { pictureActions } from './page-extras';
+import { fromView } from './viewer';
 
 export function mountContextMenus(viewer: HTMLElement, thumbs: HTMLElement, hooks: { print(): void; find(): void }) {
   const pageItems = (pages: string, many: boolean): MenuItem[] => [
@@ -35,8 +37,14 @@ export function mountContextMenus(viewer: HTMLElement, thumbs: HTMLElement, hook
     items.push({ label: `${t.print}…`, hint: 'Ctrl+P', onClick: hooks.print });
     // a comment under the pointer (Select tool, no text selected): its own menu
     const { clientX, clientY } = e;
-    if (app.tool === 'select' && !sel?.text.trim()) void pickAt(clientX, clientY).then((hit) => menu(clientX, clientY, hit ? commentActions(hit) : items));
-    else menu(clientX, clientY, items);
+    void (async () => {
+      const hit = app.tool === 'select' && !sel?.text.trim() ? await pickAt(clientX, clientY) : undefined;
+      if (hit) return menu(clientX, clientY, commentActions(hit));
+      // a picture of the page under the pointer: its entries come first
+      const pt = at ? fromView(at.view, { x: at.x, y: at.y, width: 0, height: 0 }) : undefined;
+      const pic = at && pt && !sel?.text.trim() ? await pictureActions(at.view.n, pt.x, pt.y).catch(() => []) : [];
+      menu(clientX, clientY, [...pic, ...items]);
+    })();
   });
 
   thumbs.addEventListener('contextmenu', (e) => {

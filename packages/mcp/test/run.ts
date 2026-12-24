@@ -1476,6 +1476,143 @@ async function main() {
     await call('close_document', {});
   }
 
+  // changing a form after it was made: place, name, rules, removal, tab order, data out and in
+  {
+    await call('create_pdf', { pages: 2, name: 'form-duzen.pdf' });
+    await call('create_form_field', { type: 'text', name: 'fiyat', page: 1, x: 60, y: 300, width: 100, height: 22 });
+    await call('create_form_field', { type: 'text', name: 'adet', page: 1, x: 60, y: 100, width: 100, height: 22 });
+    await call('create_form_field', { type: 'text', name: 'toplam', page: 1, x: 300, y: 100, width: 120, height: 22 });
+    await call('create_form_field', { type: 'checkbox', name: 'onay', page: 1, x: 60, y: 200, width: 14, height: 14 });
+    await call('create_form_field', { type: 'dropdown', name: 'şehir', page: 1, x: 300, y: 200, width: 120, height: 22, options: ['İzmir', 'Ankara'] });
+    await call('create_form_field', { type: 'date', name: 'tarih', page: 1, x: 60, y: 400, width: 120, height: 22, tooltip: 'Sözleşme tarihi' });
+    await call('create_form_field', { type: 'button', name: 'temizle', page: 1, x: 300, y: 400, width: 90, height: 24, caption: 'Temizle', action: 'reset' });
+    await call('create_form_field', { type: 'digital_signature', name: 'imza', page: 1, x: 300, y: 500, width: 180, height: 60 });
+    await call('create_form_field', { type: 'button', name: 'ac', page: 1, x: 60, y: 500, width: 90, height: 24, action: 'url' }, true);
+    const f0 = ((await call('list_form_fields', {})).data as any).fields as any[];
+    const by = (l: any[], n: string) => l.find((x) => x.name === n);
+    check(by(f0, 'tarih')?.type === 'text' && /date/i.test(by(f0, 'tarih').rules ?? '') && by(f0, 'temizle')?.type === 'button' && by(f0, 'imza')?.type === 'signature', `new kinds of field: a date ${by(f0, 'tarih')?.rules}, a button, a real signature field`);
+    check(/tarih/.test((await call('fill_form', { values: { tarih: '32.13.2026' } }, true)).text) && by(((await call('list_form_fields', {})).data as any).fields, 'tarih').value === '', 'a date field refuses what is not a date');
+    await call('fill_form', { values: { tarih: '24.12.2026' } });
+    await call('edit_form_field', { name: 'fiyat', format: { kind: 'number', decimals: 2, separator: '1.234,56', currency: ' ₺' }, range: { min: 0, max: 100000 }, x: 60, y: 60, width: 140, tooltip: 'Birim fiyat', required: true });
+    await call('edit_form_field', { name: 'toplam', calc: { expr: 'fiyat * adet' }, format: { kind: 'number', decimals: 2, separator: '1.234,56', currency: ' ₺' }, readOnly: true });
+    await call('edit_form_field', { name: 'toplam', calc: { op: 'SUM', fields: ['yok'] } }, true);
+    await call('edit_form_field', { name: 'onay', format: { kind: 'number' } }, true);
+    const fill = await call('fill_form', { values: { fiyat: '1250,5', adet: '3' } });
+    const f1 = ((await call('list_form_fields', {})).data as any).fields as any[];
+    check(by(f1, 'fiyat').display === '1.250,50 ₺' && by(f1, 'fiyat').required && Math.abs(by(f1, 'fiyat').widgets[0].y - 60) < 1 && Math.abs(by(f1, 'fiyat').widgets[0].width - 140) < 1 && by(f1, 'toplam').value === '3751.5' && by(f1, 'toplam').display === '3.751,50 ₺' && by(f1, 'toplam').calculated && by(f1, 'toplam').readOnly,
+      `a field takes a format, a range and a calculation, and moves: ${by(f1, 'fiyat').display} × 3 = ${by(f1, 'toplam').display} (${fill.text.split('\n')[0]})`);
+    check(/fiyat/.test((await call('fill_form', { values: { fiyat: '200000' } }, true)).text) && by(((await call('list_form_fields', {})).data as any).fields, 'fiyat').value !== '200000', 'the range refuses a number that is too large');
+    await call('edit_form_field', { name: 'adet', rename: 'miktar' });
+    await call('edit_form_field', { name: 'fiyat', rename: 'miktar' }, true);
+    await call('edit_form_field', { name: 'şehir', options: ['İzmir', 'Bursa', 'Muğla'], page: 2, x: 50, y: 50 });
+    await call('edit_form_field', { name: 'toplam', calc: { expr: 'fiyat * miktar' } });
+    const f2 = ((await call('list_form_fields', {})).data as any).fields as any[];
+    check(!by(f2, 'adet') && by(f2, 'miktar')?.value === '3' && by(f2, 'şehir').options.join() === 'İzmir,Bursa,Muğla' && by(f2, 'şehir').widgets[0].page === 2 && by(f2, 'toplam').value === '3751.5', 'a field is renamed, its options replaced, and it moves to another page');
+    await call('set_tab_order', { order: 'rows' });
+    await call('set_tab_order', { order: 'names', names: ['toplam', 'fiyat'], pages: '1' });
+    await call('set_tab_order', { order: 'names' }, true);
+    for (const format of ['fdf', 'xfdf', 'csv', 'json']) await call('export_form_data', { format, path: `veri.${format}` });
+    const fdf = await fs.readFile(path.join(out, 'veri.fdf'), 'latin1'), xfdf = await fs.readFile(path.join(out, 'veri.xfdf'), 'utf8');
+    check(/^%FDF-1\.2/.test(fdf) && /\/T \(fiyat\) \/V \(1250\.5\)/.test(fdf) && /\/T <FEFF015F/.test(fdf) && /<field name="miktar"><value>3<\/value>/.test(xfdf) && /"onay"/.test(await fs.readFile(path.join(out, 'veri.csv'), 'utf8')), 'form data goes out as FDF, XFDF, CSV and JSON');
+    await call('remove_form_fields', { names: ['temizle', 'yok'] });
+    await call('remove_form_fields', { names: ['yok'] }, true);
+    for (const format of ['fdf', 'xfdf', 'csv', 'json']) {
+      await call('fill_form', { values: { fiyat: '1', miktar: '1', onay: false, tarih: '01.01.2026' } });
+      await fs.writeFile(path.join(out, `gelen.${format}`), (await fs.readFile(path.join(out, `veri.${format}`))).toString('latin1').replace('1250.5', '2000').replace('Off', 'Yes').replace('"onay": false', '"onay": true'), 'latin1');
+      const imp = await call('import_form_data', { path: `gelen.${format}` });
+      const l = ((await call('list_form_fields', {})).data as any).fields as any[];
+      check(by(l, 'fiyat').value === '2000' && by(l, 'miktar').value === '3' && by(l, 'onay').value === true && by(l, 'tarih').value === '24.12.2026' && by(l, 'toplam').value === '6000', `${format.toUpperCase()} data comes back into the form and the total follows: ${imp.text.split('\n')[0].slice(0, 90)}`);
+    }
+    await call('import_form_data', { base64: Buffer.from('{"bilinmeyen": "x"}').toString('base64') }, true);
+    await call('save_pdf', { path: 'form-duzen-out.pdf' });
+    await call('close_document', {});
+    await call('open_pdf', { path: 'form-duzen-out.pdf' });
+    const f3 = ((await call('list_form_fields', {})).data as any).fields as any[];
+    check(f3.length === 7 && !by(f3, 'temizle') && by(f3, 'toplam').display === '6.000,00 ₺' && by(f3, 'imza')?.type === 'signature', `the changed form survives saving and opening: ${f3.map((x) => x.name).join(', ')}`);
+    await call('close_document', {});
+  }
+
+  // the document as a whole: page labels, opening view, fonts, cutting at bookmarks and by size, marks that come off again
+  {
+    await call('images_to_pdf', { paths: Array(6).fill('page1.png'), size: 'A4', name: 'kitap.pdf' });
+    const n = ((await call('get_info', {})).data as any).pageCount as number;
+    check(n >= 6, `a book of ${n} pages`);
+    const lab = await call('set_page_labels', { ranges: [{ from: 1, style: 'roman' }, { from: 3, style: 'decimal' }, { from: n, style: 'LETTERS', prefix: 'Ek-' }] });
+    const labels = (lab.data as any).labels as string[];
+    check(labels[0] === 'i' && labels[1] === 'ii' && labels[2] === '1' && labels[n - 1] === 'Ek-A', `page labels: ${labels.join(', ')}`);
+    await call('set_page_labels', { ranges: [{ from: 99 }] }, true);
+    check(!((await call('set_page_labels', { ranges: [] })).data as any).labels, 'an empty list removes the labels');
+    check(/No opening view/.test((await call('set_open_view', {})).text), 'no opening view at first');
+    const ov = await call('set_open_view', { panel: 'bookmarks', layout: 'twoCoverContinuous', page: 2, zoom: 'width', showTitle: true });
+    check(JSON.stringify((ov.data as any).view) === JSON.stringify({ panel: 'bookmarks', layout: 'twoCoverContinuous', page: 2, zoom: 'width', showTitle: true }), `open view: ${ov.text.split('\n')[0]}`);
+    const ov2 = await call('set_open_view', { zoom: 150, showTitle: false });
+    check((ov2.data as any).view.zoom === 150 && (ov2.data as any).view.page === 2 && !(ov2.data as any).view.showTitle && (ov2.data as any).view.panel === 'bookmarks', 'only what is given changes');
+    check(Object.keys(((await call('set_open_view', { reset: true })).data as any).view).length === 0, 'reset clears the opening view');
+    await call('set_outline', { items: [{ title: 'Giriş: “ilk” bölüm', page: 2 }, { title: 'Orta/kısım', page: 4, children: [{ title: 'Alt', page: 5 }] }] });
+    const sp = await call('split_document', { mode: 'bookmarks' });
+    const parts = (sp.data as any).parts as string[];
+    check(parts.length === 3 && /\(pages 1-1\)/.test(parts[0]) && /Giriş “ilk” bölüm\.pdf \(pages 2-3\)/.test(parts[1]) && new RegExp(`Orta kısım\\.pdf \\(pages 4-${n}\\)`).test(parts[2]), `split at bookmarks: ${parts.join(' | ')}`);
+    check((((await call('split_document', { mode: 'bookmarks', level: 2 })).data as any).parts as string[]).length === 4, 'a deeper level cuts at sub-bookmarks too');
+    const whole = ctx.ws.get().bytes.length;
+    const ss = await call('split_document', { mode: 'size', maxMb: (whole * 0.6) / 1048576, outputDir: 'boyut' });
+    const files = await fs.readdir(path.join(out, 'boyut'));
+    const sizes = await Promise.all(files.map(async (f) => (await fs.stat(path.join(out, 'boyut', f))).size));
+    check(files.length >= 2 && sizes.every((x) => x <= whole * 0.6) && !(ss.data as any).over, `split by size: ${files.length} parts of ${sizes.map((x) => Math.round(x / 1024)).join(', ')} KB, limit ${Math.round(whole * 0.6 / 1024)} KB`);
+    check(/alone are larger/.test((await call('split_document', { mode: 'size', maxMb: 0.0005 })).text), 'a page larger than the limit is a part of its own and is named');
+    await call('split_document', { mode: 'size' }, true);
+    const plain = (await call('get_text', { pages: '1' })).text;
+    await call('add_watermark', { text: 'GİZLİ' });
+    await call('add_header_footer', { header: { left: 'Üst bilgi' }, footer: { center: 'Sayfa {page} / {total}' } });
+    await call('add_page_numbers', { position: 'top-right', format: 'No {page}' });
+    const marked = (await call('get_text', { pages: '1' })).text;
+    check(/GİZLİ/.test(marked) && /Üst bilgi/.test(marked) && /Sayfa 1 \//.test(marked) && /No 1/.test(marked), 'watermark, header, footer and page numbers are on the page');
+    const fonts = ((await call('list_fonts', {})).data as any).fonts as any[];
+    check(fonts.length === 2 && fonts.every((f) => f.pages.length === n) && fonts.some((f) => /Noto/i.test(f.name) && f.embedded) && fonts.some((f) => f.name === 'Helvetica' && !f.embedded), `fonts: ${fonts.map((f) => `${f.name} ${f.type}${f.subset ? ' subset' : ''}`).join('; ')}`);
+    await call('add_header_footer', { footer: { center: 'Yeni alt bilgi {page}' }, replace: true });
+    const again = (await call('get_text', { pages: '1' })).text;
+    check(/Yeni alt bilgi 1/.test(again) && !/Sayfa 1 \//.test(again) && /Üst bilgi/.test(again), 'replace=true changes the footer and leaves the header');
+    const rm = await call('remove_page_marks', { kinds: ['watermark'] });
+    check((rm.data as any).removed.watermark === n && !/GİZLİ/.test((await call('get_text', { pages: '1' })).text) && /Üst bilgi/.test((await call('get_text', { pages: '1' })).text), `the watermark comes off alone: ${rm.text.split('\n')[0]}`);
+    await call('remove_page_marks', {});
+    const clean = (await call('get_text', { pages: '1' })).text;
+    check(!/Üst bilgi|Yeni alt bilgi|No 1/.test(clean) && clean.replace(/\s+/g, ' ').trim() === plain.replace(/\s+/g, ' ').trim(), 'headers and footers come off and the page text is what it was');
+    check(/nothing changed/.test((await call('remove_page_marks', {})).text), 'nothing left to remove is said, not done');
+    await call('set_metadata', { title: 'Gizli başlık', author: 'Biri' });
+    await call('add_note', { page: 1, x: 100, y: 100, text: 'iç not' });
+    const dry = await call('sanitize', { dryRun: true });
+    check(/metadata:Title/.test(dry.text) && /would stay/.test(dry.text) && ((await call('get_info', {})).data as any).metadata.title === 'Gizli başlık', `sanitize reports first and changes nothing: ${dry.text.split('\n').slice(1).join(' / ').slice(0, 160)}`);
+    await call('close_document', {});
+  }
+
+  // the pictures already on a page: list, move, turn, replace, delete
+  {
+    await call('create_pdf', { pages: 2, name: 'resimli.pdf' });
+    await call('add_text', { page: 1, x: 60, y: 60, text: 'Resimli sayfa' });
+    await call('add_image', { pages: '1', path: 'page1.png', x: 100, y: 200, width: 200 });
+    await call('add_image', { pages: '1', path: 'redacted.png', x: 350, y: 500, width: 100 });
+    const l0 = ((await call('list_page_images', {})).data as any).images as any[];
+    check(l0.length === 2 && Math.abs(l0[0].x - 100) < 0.5 && Math.abs(l0[0].y - 200) < 0.5 && Math.abs(l0[0].width - 200) < 0.5 && l0[0].angle === 0 && l0[0].ppi > 0 && l0[1].index === 1, `pictures on the page: ${l0.map((i) => `#${i.index} ${i.x},${i.y} ${i.width}×${i.height} ${i.ppi}ppi`).join(' | ')}`);
+    const mv = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 40, y: 300, width: 100 })).data as any).image;
+    check(Math.abs(mv.x - 40) < 0.5 && Math.abs(mv.y - 300) < 0.5 && Math.abs(mv.width - 100) < 0.5 && Math.abs(mv.height - l0[0].height / 2) < 0.5, `a picture moves and shrinks: ${mv.x},${mv.y} ${mv.width}×${mv.height}`);
+    const rt = ((await call('edit_page_image', { page: 1, index: 0, action: 'rotate', angle: 90 })).data as any).image;
+    check(rt.angle === 90 && Math.abs(rt.width - mv.height) < 0.5 && Math.abs(rt.height - mv.width) < 0.5 && Math.abs(rt.x + rt.width / 2 - (mv.x + mv.width / 2)) < 0.5, `a picture turns about its centre: ${rt.width}×${rt.height}, ${rt.angle}°`);
+    const rp = ((await call('edit_page_image', { page: 1, index: 1, action: 'replace', path: 'page1.png' })).data as any).image;
+    check(rp.pixelWidth === l0[0].pixelWidth && rp.x >= l0[1].x - 0.5 && rp.x + rp.width <= l0[1].x + l0[1].width + 0.5 && rp.y >= l0[1].y - 0.5 && rp.y + rp.height <= l0[1].y + l0[1].height + 0.5, `a picture is replaced inside the old one's box: ${JSON.stringify(rp)} in ${JSON.stringify(l0[1])} first ${l0[0].pixelWidth}`);
+    await call('edit_page_image', { page: 1, index: 0, action: 'delete' });
+    const l1 = ((await call('list_page_images', {})).data as any).images as any[];
+    check(l1.length === 1 && l1[0].pixelWidth === l0[0].pixelWidth && /Resimli sayfa/.test((await call('get_text', { pages: '1' })).text), 'a picture is deleted and the text of the page stays');
+    await call('edit_page_image', { page: 1, index: 5, action: 'delete' }, true);
+    await call('edit_page_image', { page: 2, index: 0, action: 'rotate' }, true);
+    await call('edit_page_image', { page: 1, index: 0, action: 'replace' }, true);
+    await call('rotate_pages', { pages: '1', angle: 90 });
+    const lr = ((await call('list_page_images', {})).data as any).images as any[];
+    const mr = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 10, y: 20 })).data as any).image;
+    check(Math.abs(mr.x - 10) < 0.5 && Math.abs(mr.y - 20) < 0.5 && Math.abs(mr.width - lr[0].width) < 0.5, `on a turned page the picture goes where it is told: ${mr.x},${mr.y}`);
+    await call('save_pdf', { path: 'resimli-out.pdf' });
+    await call('render_page', { page: 1, path: 'resimli.png' });
+    await call('close_document', {});
+  }
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

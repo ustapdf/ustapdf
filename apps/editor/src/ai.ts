@@ -56,7 +56,7 @@ const COMPATIBLE_URLS = ['http://localhost:11434/v1', 'http://localhost:1234/v1'
 const allowedBase = (u: string) => {
   try { const x = new URL(u); return x.origin === 'https://openrouter.ai' || (x.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(x.hostname)); } catch { return false; }
 };
-/** For small (local) models: 114 tool descriptions fill their context and confuse them. */
+/** For small (local) models: 125 tool descriptions fill their context and confuse them. */
 const BASIC_TOOLS = new Set(['list_documents', 'undo', 'get_info', 'get_text', 'search_text', 'get_text_layout', 'render_page', 'merge_documents', 'extract_pages', 'delete_pages', 'rotate_pages', 'move_pages',
   'insert_blank_pages', 'add_text', 'replace_text', 'whiteout', 'add_watermark', 'add_page_numbers', 'highlight_text', 'add_note', 'list_form_fields', 'fill_form', 'find_sensitive_data', 'redact', 'ocr', 'export_text']);
 

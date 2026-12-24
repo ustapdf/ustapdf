@@ -348,6 +348,34 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(commentView(th, { ...DEFAULT_VIEW, text: 'yanıta' }, 'tr').length === 1 && commentView(th, { ...DEFAULT_VIEW, text: 'yok böyle' }, 'tr').length === 0, 'comments list: the text filter looks into the replies too');
 }
 
+/* ---- the field properties window: what it shows and what a change asks for */
+{
+  const { propsOf, changeArgs, namesOf } = await import('../src/field-props');
+  const field: any = { name: 'form.toplam', type: 'text', value: '', readOnly: false, required: true, multiline: false, widgets: [], tooltip: 'Genel toplam',
+    scripts: { format: { kind: 'number', decimals: 2, sep: 2, neg: 0, currency: ' ₺', prepend: false }, range: { min: 0 }, calc: { op: 'SUM', fields: ['ara toplam', 'kdv'] } } };
+  const p = propsOf(field);
+  check(p.kind === 'number' && p.separator === '1.234,56' && p.currency === ' ₺' && p.min === '0' && p.max === '' && p.calc === 'SUM' && p.calcFields === 'ara toplam, kdv' && p.tooltip === 'Genel toplam', 'field properties: the rules of a field fill the window');
+  check(Object.keys(changeArgs(p, { ...p })).length === 0, 'field properties: nothing changed asks for nothing');
+  const c = changeArgs(p, { ...p, name: 'genel', required: false, kind: 'date', pattern: '', min: '', calc: 'expr', expr: ' a + b ' });
+  check(c.rename === 'genel' && c.required === false && JSON.stringify(c.format) === '{"kind":"date","pattern":"dd.mm.yyyy"}' && JSON.stringify(c.range) === '{}' && JSON.stringify(c.calc) === '{"expr":"a + b"}' && !('tooltip' in c), 'field properties: only what changed is sent, an emptied rule removes it');
+  check(JSON.stringify(changeArgs(p, { ...p, calc: 'none' }).calc) === '{}' && JSON.stringify(changeArgs(p, { ...p, max: '99,5' }).range) === '{"min":0,"max":99.5}', 'field properties: a calculation is removed, a range takes a comma');
+  check(namesOf('ara toplam, kdv;indirim').join('|') === 'ara toplam|kdv|indirim', 'field properties: field names may hold spaces');
+  const other = propsOf({ ...field, scripts: { keystroke: { kind: 'mask', mask: '99999' } } });
+  check(other.kind === 'other' && !('format' in changeArgs(other, { ...other, tooltip: 'x' })), 'field properties: a format the window does not edit is left alone');
+  const choice = propsOf({ name: 'şehir', type: 'dropdown', value: null, options: ['İzmir', 'Ankara'], readOnly: false, required: false, widgets: [] } as any);
+  check(JSON.stringify(changeArgs(choice, { ...choice, options: 'İzmir\n\n Bursa \n' }).options) === '["İzmir","Bursa"]', 'field properties: options are one per line');
+}
+
+/* ---- things on a page: the picture under a point, marked areas, the pages of a crop */
+{
+  const { imageAt, groupAreas, cropPages } = await import('../src/page-hit');
+  const pics = [{ page: 1, index: 0, x: 0, y: 0, width: 600, height: 800 }, { page: 1, index: 1, x: 100, y: 100, width: 50, height: 50 }, { page: 2, index: 0, x: 100, y: 100, width: 50, height: 50 }];
+  check(imageAt(pics, 1, 120, 120)?.index === 1 && imageAt(pics, 1, 300, 300)?.index === 0 && imageAt(pics, 2, 10, 10) === undefined, 'page pictures: the one on top is under the pointer');
+  const box = (x: number) => ({ x, y: 0, width: 1, height: 1 });
+  check(JSON.stringify(groupAreas([{ page: 3, rect: box(1) }, { page: 1, rect: box(2) }, { page: 3, rect: box(3) }]).map((g) => [g.page, g.rects.map((r) => r.x)])) === '[[1,[2]],[3,[1,3]]]', 'redaction marks: grouped by page, pages in order');
+  check(cropPages('this', 4, '') === '4' && cropPages('all', 4, '') === 'all' && cropPages('range', 4, ' 1-3, 5 ') === '1-3,5' && cropPages('range', 4, 'abc') === undefined && cropPages('range', 4, '') === undefined, 'crop: this page, all pages or a typed range');
+}
+
 /* ---- the offer to become the default PDF program */
 {
   const { mayAsk, shouldOffer, ASK_AGAIN_AFTER } = await import('../src/default-ask');

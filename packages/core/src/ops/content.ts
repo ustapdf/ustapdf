@@ -4,6 +4,7 @@ import {
   Anchor, anchorPosition, detectImage, PageFrame, pageFrame, parseColor, parsePages, PdfToolError, uniqueSorted,
 } from '../util.js';
 import { load, save } from './common.js';
+import { beginMark, endMark } from './docview.js';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -289,6 +290,8 @@ export async function addWatermark(bytes: Uint8Array, fonts: FontProvider, o: Wa
       for (let cy = stepY / 2 - stepY; cy < f.height + stepY; cy += stepY)
         for (let cx = stepX / 2 - stepX; cx < f.width + stepX; cx += stepX) centres.push([cx, cy]);
     } else centres.push([f.width / 2, f.height / 2]);
+    // marked as a watermark, so that it can be taken off again (remove_page_marks, Acrobat)
+    beginMark(page, 'watermark');
     for (const [cx, cy] of centres) {
       // bottom-left corner of the block, relative to its centre, rotated
       const v = rotVec(-bw / 2, bh / 2, angle);
@@ -296,6 +299,7 @@ export async function addWatermark(bytes: Uint8Array, fonts: FontProvider, o: Wa
       if (font) page.drawText(o.text!, { x: p.x, y: p.y, size, font, color: parseColor(o.color ?? '#808080'), opacity, rotate: degrees(f.rotation + angle) });
       else page.drawImage(img!, { x: p.x, y: p.y, width: bw, height: bh, opacity, rotate: degrees(f.rotation + angle) });
     }
+    endMark(page);
   }
   return save(doc);
 }
@@ -340,7 +344,8 @@ export async function addHeaderFooter(bytes: Uint8Array, fonts: FontProvider, o:
       .replace(/\{date\}/g, date).replace(/\{title\}/g, title)
       .replace(/\{bates\}/g, (o.batesPrefix ?? '') + String(n).padStart(o.batesDigits ?? 6, '0'));
     for (const [band, slots] of [['top', o.header], ['bottom', o.footer]] as const) {
-      if (!slots) continue;
+      if (!slots || !['left', 'center', 'right'].some((p) => slots[p as 'left'])) continue;
+      beginMark(page, band === 'top' ? 'header' : 'footer');
       for (const pos of ['left', 'center', 'right'] as const) {
         const tpl = slots[pos];
         if (!tpl) continue;
@@ -352,6 +357,7 @@ export async function addHeaderFooter(bytes: Uint8Array, fonts: FontProvider, o:
         const y = band === 'top' ? margin - h / 2 : f.height - margin - h / 2;
         await drawTextBlock(doc, fonts, page, text, x, y, { ...o.font, size, color: o.color ?? '#333333' });
       }
+      endMark(page);
     }
   }
   return save(doc);

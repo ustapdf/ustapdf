@@ -1,5 +1,5 @@
 import {
-  PDFCheckBox, PDFDropdown, PDFOptionList, PDFRadioGroup, PDFTextField, PDFButton, PDFSignature, PDFField, PDFDocument, PDFForm, PDFFont, PDFHexString,
+  PDFCheckBox, PDFDropdown, PDFOptionList, PDFRadioGroup, PDFTextField, PDFButton, PDFSignature, PDFField, PDFDocument, PDFForm, PDFFont, PDFHexString, PDFName, PDFString,
 } from '@cantoo/pdf-lib';
 import { FieldValueError, calculationOrder, describeScripts, displayValue, normalizeInput, readFieldScripts, runCalculations, type FieldScripts } from './formscript.js';
 import { FontProvider, resolveFont } from '../fonts.js';
@@ -21,6 +21,10 @@ export interface FieldInfo {
   display?: string;
   /** filled in by a calculation: do not type into it */
   calculated?: boolean;
+  /** the rules as data (format, range, calculation), for a properties window */
+  scripts?: FieldScripts;
+  /** the text shown when the pointer rests on the field */
+  tooltip?: string;
   widgets: { page: number; x: number; y: number; width: number; height: number }[];
 }
 
@@ -58,6 +62,11 @@ function widgetsOf(doc: PDFDocument, f: PDFField) {
   return out;
 }
 
+function tooltipOf(f: PDFField): string | undefined {
+  const tu = f.acroField.dict.lookup(PDFName.of('TU'));
+  return tu instanceof PDFString || tu instanceof PDFHexString ? tu.decodeText() || undefined : undefined;
+}
+
 export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
   const doc = await loadToRead(bytes);
   let fields: PDFField[] = [];
@@ -81,6 +90,7 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
     return {
       name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength,
       rules: sc ? describeScripts(sc) : undefined, display: display !== undefined && display !== value ? display : undefined, calculated: sc?.calc ? true : undefined,
+      scripts: sc, tooltip: tooltipOf(f),
       widgets: widgetsOf(doc, f),
     };
   });
@@ -197,10 +207,15 @@ export async function flattenForm(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 export interface NewField {
-  type: 'text' | 'checkbox' | 'dropdown' | 'listbox' | 'radio' | 'signature';
+  type: 'text' | 'checkbox' | 'dropdown' | 'listbox' | 'radio' | 'signature' | 'date' | 'button' | 'digital_signature';
   name: string; page: number; x: number; y: number; width: number; height: number;
   options?: string[]; value?: string | boolean; multiline?: boolean; required?: boolean; fontSize?: number;
   borderColor?: string; backgroundColor?: string;
+  /** date: how the date is written, e.g. dd.mm.yyyy (default), yyyy-mm-dd, d mmmm yyyy */
+  dateFormat?: string;
+  /** button: the words on it, and what a click does */
+  caption?: string; action?: 'reset' | 'print' | 'url'; url?: string;
+  tooltip?: string;
 }
 
 export async function createField(bytes: Uint8Array, fonts: FontProvider, o: NewField): Promise<Uint8Array> {
@@ -218,6 +233,11 @@ export async function createFields(bytes: Uint8Array, fonts: FontProvider, list:
 }
 
 function placeField(doc: PDFDocument, form: PDFForm, font: PDFFont, o: NewField) {
+  placeOne(doc, form, font, o);
+  if (o.tooltip) form.getFieldMaybe(o.name)?.acroField.dict.set(PDFName.of('TU'), PDFHexString.fromText(o.tooltip));
+}
+
+function placeOne(doc: PDFDocument, form: PDFForm, font: PDFFont, o: NewField) {
   const page = doc.getPage(parsePages(o.page, doc.getPageCount())[0]);
   const f = pageFrame(page);
   const [x1, y1, x2, y2] = f.rectToUser(o.x, o.y, o.width, o.height);
@@ -265,8 +285,40 @@ function placeField(doc: PDFDocument, form: PDFForm, font: PDFFont, o: NewField)
       if (o.value) r.select(String(o.value));
       break;
     }
+    case 'date': {
+      // a text field with Acrobat's own date format: readers check what is typed and show it that way
+      const t = form.createTextField(o.name);
+      t.addToPage(page, place);
+      if (o.fontSize) t.setFontSize(o.fontSize);
+      if (o.required) t.enableRequired();
+      const fmt = JSON.stringify(o.dateFormat || 'dd.mm.yyyy');
+      const js = (code: string) => doc.context.obj({ S: 'JavaScript', JS: PDFHexString.fromText(code) });
+      t.acroField.dict.set(PDFName.of('AA'), doc.context.obj({ F: js(`AFDate_FormatEx(${fmt});`), K: js(`AFDate_KeystrokeEx(${fmt});`) }));
+      if (o.value !== undefined && o.value !== '') t.setText(String(o.value));
+      break;
+    }
+    case 'button': {
+      const b = form.createButton(o.name);
+      b.addToPage(o.caption || o.name, page, { ...place, backgroundColor: o.backgroundColor ? parseColor(o.backgroundColor) : parseColor('#e3e7ee') });
+      if (o.fontSize) b.setFontSize(o.fontSize);
+      const act = o.action === 'reset' ? { S: 'ResetForm' } : o.action === 'print' ? { S: 'Named', N: 'Print' } : o.action === 'url' && o.url ? { S: 'URI', URI: PDFString.of(o.url) } : undefined;
+      if (o.action === 'url' && !o.url) throw new PdfToolError('A button that opens a web address needs url');
+      if (act) for (const w of b.acroField.getWidgets()) w.dict.set(PDFName.of('A'), doc.context.obj(act));
+      break;
+    }
+    case 'digital_signature': {
+      // an empty signature field: Acrobat and other signing programs sign into it
+      if (form.getFieldMaybe(o.name)) throw new PdfToolError(`There already is a field named "${o.name}"`);
+      const border = o.borderColor === 'none' ? undefined : parseColor(o.borderColor ?? '#7a8699');
+      const w = x2 - x1, h = y2 - y1;
+      const ap = doc.context.register(doc.context.stream(border ? `${border.red} ${border.green} ${border.blue} RG 1 w 0.5 0.5 ${w - 1} ${h - 1} re S` : '', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h] }));
+      const ref = doc.context.register(doc.context.obj({ FT: 'Sig', T: PDFHexString.fromText(o.name), Type: 'Annot', Subtype: 'Widget', Rect: [x1, y1, x2, y2], F: 4, P: page.ref, AP: { N: ap } }));
+      page.node.addAnnot(ref);
+      form.acroForm.addField(ref);
+      break;
+    }
     case 'signature': {
-      // pdf-lib cannot create signature widgets; use a clearly labelled text field as signing area
+      // a clearly labelled text field as the place to sign by hand or by typing a name (digital_signature makes a real signature field)
       const t = form.createTextField(o.name);
       t.addToPage(page, place);
       break;

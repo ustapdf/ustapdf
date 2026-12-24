@@ -21,6 +21,10 @@ export interface FieldInfo {
   display?: string;
   /** filled in by a calculation: do not type into it */
   calculated?: boolean;
+  /** the rules as data (format, range, calculation), for a properties window */
+  scripts?: FieldScripts;
+  /** the text shown when the pointer rests on the field */
+  tooltip?: string;
   widgets: { page: number; x: number; y: number; width: number; height: number }[];
 }
 
@@ -58,6 +62,11 @@ function widgetsOf(doc: PDFDocument, f: PDFField) {
   return out;
 }
 
+function tooltipOf(f: PDFField): string | undefined {
+  const tu = f.acroField.dict.lookup(PDFName.of('TU'));
+  return tu instanceof PDFString || tu instanceof PDFHexString ? tu.decodeText() || undefined : undefined;
+}
+
 export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
   const doc = await loadToRead(bytes);
   let fields: PDFField[] = [];
@@ -81,6 +90,7 @@ export async function listFields(bytes: Uint8Array): Promise<FieldInfo[]> {
     return {
       name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength,
       rules: sc ? describeScripts(sc) : undefined, display: display !== undefined && display !== value ? display : undefined, calculated: sc?.calc ? true : undefined,
+      scripts: sc, tooltip: tooltipOf(f),
       widgets: widgetsOf(doc, f),
     };
   });

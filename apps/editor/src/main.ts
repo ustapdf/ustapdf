@@ -32,6 +32,7 @@ import { findNext, mountFind, openFind } from './find';
 import { applyPrefs, showPrefs } from './prefs';
 import { mountContextMenus } from './context';
 import { mountAnnotSelect } from './annot-select';
+import { mountFieldEdit } from './field-edit';
 import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
@@ -314,6 +315,7 @@ function redo() {
 
 mountFind(searchInput, viewwrap);
 mountAnnotSelect(viewer);
+mountFieldEdit();
 mountContextMenus(viewer, thumbs, { print: () => { void printDocument(); }, find: () => openFind() });
 
 /* ------------------------------------------------------------------ keyboard */

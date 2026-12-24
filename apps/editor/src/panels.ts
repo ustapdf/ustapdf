@@ -4,6 +4,7 @@ import { app, activeDoc, desktop } from './app';
 import { ctx, download, files } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { ask, fileBytes, h, menu, pickFiles, run, toast, type MenuItem } from './ui';
+import { formDataBar } from './field-edit';
 import { commentFacets, commentThreads, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
 import { commentActions, commentsOf, dateText, pickComment, removeComment, replyTo, stateName } from './annot-select';
 import { markAdd, markAt, markCount, markIndent, markMove, markOutdent, markRemove, markRename, markStep, type Mark, type Path } from './outline-edit';
@@ -526,7 +527,7 @@ async function formPanel() {
   const fields = await forms.listFields(d.bytes).catch(() => []);
   if (key !== shownKey) return;
   const usable = fields.filter((f) => f.type !== 'button' && f.type !== 'unknown' && f.type !== 'signature');
-  if (!usable.length) return body.replaceChildren(h('div', { class: 'desc' }, t.noForm));
+  if (!usable.length) return body.replaceChildren(formDataBar(fields.length > 0), h('div', { class: 'desc' }, t.noForm));
   const getters: Record<string, () => unknown> = {};
   const form = h('form', { class: 'tform', style: { padding: '0' } }) as HTMLFormElement;
   for (const f of usable) {
@@ -573,5 +574,5 @@ async function formPanel() {
     if (!Object.keys(values).length && !flat.checked) return;
     void run('fill_form', { values, flatten: flat.checked || undefined });
   });
-  body.replaceChildren(form);
+  body.replaceChildren(formDataBar(true), form);
 }

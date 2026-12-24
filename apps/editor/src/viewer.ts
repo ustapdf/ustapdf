@@ -863,7 +863,8 @@ function detectedOn(d: DocEntry, page: number): Promise<formdetect.DetectedField
 
 const FIELD_TYPES: [string, string, string][] = [
   ['text', 'Metin', 'Text'], ['multiline', 'Çok satırlı metin', 'Multi-line text'], ['checkbox', 'Onay kutusu', 'Check box'],
-  ['dropdown', 'Açılır liste', 'Drop-down list'], ['listbox', 'Liste kutusu', 'List box'], ['radio', 'Seçenek düğmeleri', 'Radio buttons'], ['signature', 'İmza alanı', 'Signature area'],
+  ['dropdown', 'Açılır liste', 'Drop-down list'], ['listbox', 'Liste kutusu', 'List box'], ['radio', 'Seçenek düğmeleri', 'Radio buttons'], ['date', 'Tarih', 'Date'], ['button', 'Düğme', 'Button'],
+  ['signature', 'İmza alanı (çizim için)', 'Signature area (to draw in)'], ['digital_signature', 'Sayısal imza alanı', 'Digital signature field'],
 ];
 
 async function drawField(v: PageView, drawnRect: Rect) {
@@ -882,12 +883,18 @@ async function drawField(v: PageView, drawnRect: Rect) {
   const required = h('input', { type: 'checkbox' }) as HTMLInputElement;
   const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
   const optRow = h('label', { style: { display: 'none' } }, tr ? 'Seçenekler' : 'Options', options);
-  const showOpts = () => { optRow.style.display = ['dropdown', 'listbox', 'radio'].includes(type.value) ? '' : 'none'; };
+  const caption = h('input', { style: { width: '100%' }, placeholder: tr ? 'Ör. Temizle' : 'e.g. Clear' }) as HTMLInputElement;
+  const action = h('select', {}, h('option', { value: 'reset' }, tr ? 'Formu temizle' : 'Clear the form'), h('option', { value: 'print' }, tr ? 'Yazdır' : 'Print'), h('option', { value: 'url' }, tr ? 'Web adresi aç' : 'Open a web address')) as HTMLSelectElement;
+  const url = h('input', { style: { width: '100%' }, placeholder: 'https://' }) as HTMLInputElement;
+  const urlRow = h('label', { style: { display: 'none' } }, tr ? 'Adres' : 'Address', url);
+  const btnRows = h('div', { style: { display: 'none' } }, h('label', {}, tr ? 'Düğme yazısı' : 'Words on the button', caption), h('label', {}, tr ? 'Tıklanınca' : 'On click', action), urlRow);
+  action.addEventListener('change', () => { urlRow.style.display = action.value === 'url' ? '' : 'none'; });
+  const showOpts = () => { optRow.style.display = ['dropdown', 'listbox', 'radio'].includes(type.value) ? '' : 'none'; btnRows.style.display = type.value === 'button' ? '' : 'none'; };
   type.addEventListener('change', showOpts);
   const body = h('div', { class: 'field-form' },
     h('label', {}, tr ? 'Tür' : 'Type', type),
     h('label', {}, tr ? 'Alan adı' : 'Field name', name),
-    optRow,
+    optRow, btnRows,
     h('label', { class: 'check' }, required, tr ? 'Zorunlu' : 'Required'),
     note);
   if (drawnRect.width <= 24 && drawnRect.height <= 24 && !tiny(drawnRect)) type.value = 'checkbox';
@@ -926,10 +933,12 @@ async function drawField(v: PageView, drawnRect: Rect) {
         const used = new Set((await forms.listFields(activeDoc()!.bytes)).map((f) => f.name));
         let fieldName = base, k = 2;
         while (used.has(fieldName)) fieldName = `${base} ${k++}`;
+        if (type.value === 'button' && action.value === 'url' && !/^https?:\/\/\S+$/.test(url.value.trim())) { note.textContent = tr ? 'https:// ile başlayan bir adres yazın.' : 'Enter an address that starts with https://.'; url.focus(); return false; }
         const multiline = type.value === 'multiline';
         const r2 = await run('create_form_field', {
           type: multiline ? 'text' : type.value, name: fieldName, page, x: place.x, y: place.y, width: place.width, height: place.height,
-          ...(multiline ? { multiline: true } : {}), ...(opts.length ? { options: opts } : {}), ...(required.checked ? { required: true } : {}),
+          ...(multiline ? { multiline: true } : {}), ...(opts.length ? { options: opts } : {}),
+          ...(type.value === 'button' ? { caption: caption.value.trim() || base, action: action.value, ...(action.value === 'url' ? { url: url.value.trim() } : {}) } : {}), ...(required.checked ? { required: true } : {}),
           ...(place.fontSize ? { fontSize: multiline ? 10 : place.fontSize } : {}), ...(place.borderColor ? { borderColor: place.borderColor } : {}),
         }, { quiet: true });
         ok = !r2.isError;

@@ -621,3 +621,12 @@ ul.tree.comments { padding-left: 0; }
 .stamppics { display: flex; gap: 8px; flex-wrap: wrap; }
 .stamppic { display: inline-flex; align-items: flex-start; }
 .stamppic img { max-width: 96px; max-height: 64px; display: block; }
+
+/* form fields as objects (field tool) */
+.fldbox { position: absolute; z-index: 6; box-sizing: border-box; border: 1px solid var(--accent); background: rgba(26, 115, 232, .10); border-radius: 2px; cursor: move; touch-action: none; overflow: visible; }
+.fldbox .fldname { position: absolute; left: 2px; top: 1px; max-width: calc(100% - 4px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; line-height: 1.1; color: var(--accent); pointer-events: none; }
+.fldbox .annh { display: none; }
+.fldbox.sel { border: 1.5px dashed var(--accent); background: rgba(26, 115, 232, .18); }
+.fldbox.sel .annh { display: block; }
+.field-form h5 { margin: 10px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #666); }
+.field-form .field-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }

@@ -8,6 +8,7 @@ import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
 import { secureTests } from './secure.js';
 import { cleanSecTests } from './cleansec.js';
+import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
 import { ebcdicDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
@@ -1730,6 +1731,7 @@ async function main() {
 
   await secureTests(call, check, ctx, out);
   await cleanSecTests(call, check, ctx, out);
+  await sigSecTests(call, check, ctx, out);
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

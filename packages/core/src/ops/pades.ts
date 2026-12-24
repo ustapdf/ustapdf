@@ -289,13 +289,36 @@ export function attrValues(attrs: Asn1[] | Asn1 | undefined, type: string): Asn1
 
 const stripZeros = (s: string) => s.replace(/^\x00+/, '');
 
+/** Digest algorithms that no longer protect a signature (collisions are practical). */
+export const WEAK_DIGESTS: Record<string, string> = { [OID.sha1]: 'SHA-1', '1.2.840.113549.2.5': 'MD5', '1.2.840.113549.2.2': 'MD2' };
+
+/**
+ * Strict RSASSA-PKCS1-v1_5 verification (RFC 8017 §8.2.2 by comparison): the signature block must be
+ * exactly 00 01 FF…FF 00 DigestInfo(digestOid, digest) — nothing after the digest, no short padding,
+ * no other DigestInfo encoding than the two in use (algorithm parameters NULL, or absent).
+ * A lenient parse here lets a forged block with trailing bytes pass for keys with a small exponent.
+ */
+export function pkcs1v15Verify(pub: forge.pki.rsa.PublicKey, digestOid: string, digestValue: string, signature: string): boolean {
+  const k = Math.ceil(pub.n.bitLength() / 8);
+  if (signature.length !== k) return false;
+  let em: string;
+  try { em = (forge.pki.rsa as any).decrypt(signature, pub, true, false) as string; } catch { return false; }
+  for (const withNull of [true, false]) {
+    const t = der(seq(algId(digestOid, withNull), octets(digestValue)));
+    if (k < t.length + 11) continue;
+    if (em === '\x00\x01' + '\xff'.repeat(k - t.length - 3) + '\x00' + t) return true;
+  }
+  return false;
+}
+
 /** Verify one SignerInfo. `content` is the detached content, or the encapsulated content. */
 export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string | { digest: string }): { cert?: forge.pki.Certificate; digestMatches: boolean; signatureValid: boolean; signingTime?: Date; problems: string[] } {
   const problems: string[] = [];
   const cert = certs.find((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial))) ?? (certs.length === 1 ? certs[0] : undefined);
   if (!cert) return { digestMatches: false, signatureValid: false, problems: ['signer certificate not included'] };
   const mk = DIGESTS[si.digestOid];
-  if (!mk) return { cert, digestMatches: false, signatureValid: false, problems: [`unsupported digest algorithm ${si.digestOid}`] };
+  if (!mk) return { cert, digestMatches: false, signatureValid: false, problems: [WEAK_DIGESTS[si.digestOid] ? `weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: the signature cannot be relied on` : `unsupported digest algorithm ${si.digestOid}`] };
+  if (WEAK_DIGESTS[si.digestOid]) problems.push(`weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: a different document with the same digest can be made, so this signature does not prove the content`);
   const contentDigest = typeof content === 'string' ? digest(si.digestOid, content) : content.digest;
   let toVerify: string;
   let digestMatches = true;
@@ -314,12 +337,7 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
   else {
     try {
       if (si.sigAlgOid === '1.2.840.113549.1.1.10') signatureValid = pub.verify(toVerify, si.signature, forge.pss.create({ md: mk(), mgf: forge.mgf.mgf1.create(mk()), saltLength: 32 }));
-      else {
-        // PKCS#1 v1.5: forge checks the DigestInfo; compare the digest only so any hash OID form passes
-        const dec = (forge.pki.rsa as any).decrypt(si.signature, pub, true) as string;
-        const di = fromDer(dec);
-        signatureValid = (kids(di)[1]?.value as string) === toVerify;
-      }
+      else signatureValid = pkcs1v15Verify(pub, si.digestOid, toVerify, si.signature);
     } catch { signatureValid = false; }
   }
   return { cert, digestMatches, signatureValid, signingTime, problems };
@@ -424,6 +442,7 @@ export function checkTimestamp(tokenDer: string, data: { hash?: string; content?
   const expected = data.hash ?? (data.content !== undefined && DIGESTS[miOid] ? digest(miOid, data.content) : '');
   const imprintMatches = expected === imprint;
   if (!imprintMatches) problems.push('the time-stamp does not cover this data');
+  if (WEAK_DIGESTS[miOid]) problems.push(`weak digest algorithm ${WEAK_DIGESTS[miOid]} in the time-stamp`);
   const v = sd.signers[0] ? verifySignerInfo(sd.signers[0], sd.certs, sd.eContent) : undefined;
   if (!v) problems.push('the time-stamp has no signer');
   else {
@@ -471,6 +490,32 @@ export function sameName(a: forge.pki.Certificate['subject'], b: forge.pki.Certi
 /** `issuer` issued `child`: names match and the signature verifies. */
 export function issuedBy(child: forge.pki.Certificate, issuer: forge.pki.Certificate): boolean {
   try { return sameName(child.issuer, issuer.subject) && issuer.verify(child); } catch { return false; }
+}
+
+/** Extended key usage OIDs of a certificate ([] when the extension is absent). */
+export function extKeyUsages(c: forge.pki.Certificate): string[] {
+  const ext = ((c as any).extensions ?? []).find((e: any) => e.id === '2.5.29.37');
+  if (!ext?.value) return [];
+  try { return kids(fromDer(ext.value)).map((x) => oidOf(x)).filter(Boolean); } catch { return []; }
+}
+export const EKU = { timeStamping: '1.3.6.1.5.5.7.3.8', ocspSigning: '1.3.6.1.5.5.7.3.9' };
+
+/**
+ * Why `issuer` may not issue certificates, or undefined when it may. `below`: how many CA
+ * certificates sit between it and the end-entity certificate (for pathLenConstraint).
+ * `anchor`: a certificate from the trust list — one without basicConstraints (old X.509 v1 roots)
+ * is taken as it is; an explicit "not a CA" is still honoured.
+ */
+export function caProblem(issuer: forge.pki.Certificate, below: number, anchor = false): string | undefined {
+  const exts = ((issuer as any).extensions ?? []) as any[];
+  const bc = exts.find((e) => e.id === '2.5.29.19' || e.name === 'basicConstraints');
+  const ku = exts.find((e) => e.id === '2.5.29.15' || e.name === 'keyUsage');
+  if (!bc) { if (!anchor) return 'is not a certificate authority (no basicConstraints)'; } else {
+    if (bc.cA !== true) return 'is not a certificate authority (basicConstraints cA is not set)';
+    if (typeof bc.pathLenConstraint === 'number' && below > bc.pathLenConstraint) return `may have at most ${bc.pathLenConstraint} certificate authority(ies) below it (pathLenConstraint), the chain has ${below}`;
+  }
+  if (ku && ku.keyCertSign !== true) return 'is not allowed to sign certificates (keyUsage has no keyCertSign)';
+  return undefined;
 }
 
 export function isSelfSigned(c: forge.pki.Certificate): boolean {

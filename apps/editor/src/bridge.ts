@@ -16,7 +16,7 @@ let seq = 0;
 let inbox: Promise<void> = Promise.resolve();
 let serverActive: string | undefined;
 /** how this editor's build compares with the server's: -1 the editor is older, 1 the server is older */
-export interface BridgeVersions { cmp: number; server?: BuildInfo; client?: McpClientInfo }
+export interface BridgeVersions { cmp: number; server?: BuildInfo; client?: McpClientInfo; /** the server could not show that it is the user's own (an old server, or another program on the port): nothing was exchanged */ refused?: boolean }
 let onStatus: (on: boolean, v?: BridgeVersions) => void = () => {};
 let versions: BridgeVersions | undefined;
 
@@ -47,21 +47,55 @@ export const bridge = {
   },
 };
 
+const port = () => { const p = localStorage.getItem('ustapdf.bridgePort') ?? ''; return /^\d{1,5}$/.test(p) ? p : '7801'; };
+
 function url(): string {
   // a development server (only) can be pointed elsewhere, e.g. at a test server, with VITE_USTAPDF_BRIDGE in
-  // .env.development.local: never read by a release build
+  // .env.development.local or localStorage: never read by a release build, which talks to this machine only
   const env = (import.meta as any).env;
-  const custom = localStorage.getItem('ustapdf.bridge') ?? (env?.DEV ? env.VITE_USTAPDF_BRIDGE : undefined);
+  const custom = env?.DEV ? localStorage.getItem('ustapdf.bridge') ?? env.VITE_USTAPDF_BRIDGE : undefined;
   if (custom) return custom;
   // served by the MCP server itself: same origin
-  if (location.protocol.startsWith('http') && location.pathname.startsWith('/') && location.port === (localStorage.getItem('ustapdf.bridgePort') ?? '7801')) {
+  if (location.protocol.startsWith('http') && location.pathname.startsWith('/') && location.port === port()) {
     return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/bridge`;
   }
-  return `ws://127.0.0.1:${localStorage.getItem('ustapdf.bridgePort') ?? '7801'}/bridge`;
+  return `ws://127.0.0.1:${port()}/bridge`;
 }
 
-function send(m: unknown) {
-  if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m));
+/*
+ * Whose server is it? The server makes a key when it starts. The desktop editor reads it from a file only this
+ * user can read; the browser editor gets it in the address the server itself opens (#key=…, taken out of the
+ * address at once). The key never travels: each side proves it holds it (HMAC over two fresh nonces). Until
+ * the server has proved it, the editor sends nothing and takes nothing, so another program listening on the
+ * port — or another user of this computer — gets no document.
+ */
+const fromAddress = /[#&]key=([\w-]{20,200})/.exec(location.hash)?.[1];
+if (fromAddress) {
+  try { sessionStorage.setItem('ustapdf.bridgeKey', fromAddress); } catch { /* private mode: kept for this page only */ }
+  history.replaceState(null, '', location.pathname + location.search);
+}
+async function bridgeKey(): Promise<string | undefined> {
+  const desk = (window as any).ustapdfDesktop;
+  if (desk?.bridgeKey) return (await desk.bridgeKey(Number(port())).catch(() => null)) ?? undefined;
+  let kept: string | null = null;
+  try { kept = sessionStorage.getItem('ustapdf.bridgeKey'); } catch { /* none */ }
+  return fromAddress ?? kept ?? undefined;
+}
+async function proof(key: string, who: 'editor' | 'server', first: string, second: string): Promise<string> {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(`${who}|${first}|${second}`)));
+  let bin = '';
+  for (const b of sig) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+/** this connection: has the server proved itself, and the two nonces of the handshake */
+let trusted = false;
+let myNonce = '', theirNonce = '', keyInUse: string | undefined;
+let wait = 4000; // before the next try
+
+function send(m: unknown, before = false) {
+  if (sock?.readyState === WebSocket.OPEN && (trusted || before)) sock.send(JSON.stringify(m));
 }
 
 export function startBridge(statusCb: (on: boolean, v?: BridgeVersions) => void) {
@@ -119,15 +153,17 @@ function connect() {
     retry = setTimeout(connect, 4000);
     return;
   }
+  trusted = false; myNonce = ''; theirNonce = ''; keyInUse = undefined;
   sock.onopen = () => {};
   sock.onclose = () => {
+    trusted = false;
     for (const r of requests.values()) r.reject(new Error('connection to the MCP server closed'));
     requests.clear();
     if (connected) toast(t.bridgeOff);
     connected = false;
-    versions = undefined;
-    onStatus(false);
-    retry = setTimeout(connect, 4000);
+    if (!versions?.refused) { versions = undefined; onStatus(false); }
+    retry = setTimeout(connect, wait);
+    wait = 4000;
   };
   sock.onerror = () => sock?.close();
   sock.onmessage = (ev) => {
@@ -138,7 +174,33 @@ function connect() {
   };
 }
 
+/** The server did not show that it is this user's: nothing is exchanged; said once, tried again later. */
+function refuse(m: any) {
+  versions = { cmp: 1, server: m?.build, client: m?.client, refused: true };
+  onStatus(false, versions);
+  wait = 30000;
+  sock?.close();
+}
+
 async function handle(m: any) {
+  if (!trusted) {
+    if (m.type === 'challenge' && typeof m.nonce === 'string' && !theirNonce) {
+      keyInUse = await bridgeKey();
+      if (!keyInUse || !crypto?.subtle) { wait = 15000; sock?.close(); return; } // no key here: not our server, or the editor was not opened by it
+      theirNonce = m.nonce.slice(0, 200);
+      const r = new Uint8Array(18);
+      crypto.getRandomValues(r);
+      myNonce = Array.from(r, (b) => b.toString(16).padStart(2, '0')).join('');
+      send({ type: 'auth', nonce: myNonce, proof: await proof(keyInUse, 'editor', theirNonce, myNonce) }, true);
+      return;
+    }
+    // a server from before the key (it greets at once), or one that cannot prove it holds the key
+    if (m.type !== 'hello' || !keyInUse || typeof m.proof !== 'string' || m.proof !== await proof(keyInUse, 'server', myNonce, theirNonce)) {
+      if (m.type === 'hello') refuse(m);
+      return;
+    }
+    trusted = true;
+  }
   switch (m.type) {
     case 'mcpclient': {
       // the AI app (Claude, Codex, Cursor…) introduced itself to the server after we connected
@@ -185,7 +247,7 @@ async function handle(m: any) {
         if (d) {
           if (d.bytes.byteLength === bytes.byteLength && d.version > 0 && sameBytes(d.bytes, bytes)) break;
           await ws.commit(d, bytes, m.label ?? 'Claude', ORIGIN);
-          if (m.path) d.path = m.path;
+          if (m.path && !d.path) d.path = m.path; // where a document lies is the user's choice: an edit never moves it
           d.dirty = !!m.dirty;
           break;
         }

@@ -1,5 +1,6 @@
 /*
- * Updates (#7): asked once, then looked for at most once a day. When the user agrees to an update, the
+ * Updates (#7): looked for every time the program starts, unless the user turned that off in the settings:
+ * fixes for security problems reach people only as updates. When the user agrees to an update, the
  * app downloads the file for this installation, checks it against the published checksum and installs
  * it (electron/update.cjs says what that means on each system). Nothing is installed without a click.
  */
@@ -11,10 +12,11 @@ import { h, modal } from './ui';
 const KEY = 'ustapdf.updates'; // 'on' | 'off'
 const LAST = 'ustapdf.updates.last';
 const SKIP = 'ustapdf.updates.skip';
+const ASKED = 'ustapdf.updates.asked'; // someone who had said no was asked once more, with the reason
 
 const L = lang === 'tr' ? {
-  askTitle: 'Güncellemeler', ask: 'UstaPDF yeni sürüm çıktığında size haber versin mi? Bunun için günde en fazla bir kez GitHub’dan sürüm listesi istenir; sizinle ilgili hiçbir bilgi gönderilmez.',
-  yes: 'Evet, haber ver', no: 'Hayır',
+  askTitle: 'Güncellemeler', ask: 'Güncelleme denetimi kapalı. Güvenlik düzeltmeleri size yalnızca güncellemeyle ulaşır. UstaPDF her açılışta yeni sürüm olup olmadığına baksın mı? Bunun için GitHub’dan sürüm listesi istenir; sizinle ya da belgelerinizle ilgili hiçbir bilgi gönderilmez. Ayarlardan her zaman kapatabilirsiniz.',
+  yes: 'Evet, her açılışta bak', no: 'Kapalı kalsın',
   title: (v: string) => `UstaPDF ${v} çıktı`, current: (v: string) => `Kurulu sürüm: ${v}`,
   download: 'Sürüm sayfasını aç', later: 'Sonra', skip: 'Bu sürümü atla',
   none: (v: string) => `UstaPDF güncel (${v}).`,
@@ -25,8 +27,8 @@ const L = lang === 'tr' ? {
   opened: (f: string) => `Kurulum dosyası açıldı: ${f}. Kurulumu sistem tamamlar ve gerekirse parolanızı sorar. Bittiğinde UstaPDF'i yeniden başlatın.`,
   kinds: { 'win-setup': 'Kurulum kendiliğinden yapılır ve yeni sürüm açılır.', 'win-portable': 'Yeni sürüm, kullandığınız dosyanın yanına ayrı bir dosya olarak indirilir ve açılır; eski dosya yerinde kalır, silebilirsiniz.', appimage: 'AppImage dosyası yenisiyle değiştirilir ve yeniden açılır.', deb: 'Paket indirilir ve sistemin kurucusunda açılır.', mac: 'Disk görüntüsü indirilir ve açılır; UstaPDF\'i Uygulamalar klasörüne sürüklersiniz.' } as Record<string, string>,
 } : {
-  askTitle: 'Updates', ask: 'Should UstaPDF tell you when a new version is out? It then asks GitHub for the list of releases at most once a day; nothing about you is sent.',
-  yes: 'Yes, tell me', no: 'No',
+  askTitle: 'Updates', ask: 'The update check is off. Security fixes reach you only as updates. Should UstaPDF look for a new version every time it starts? It asks GitHub for the list of releases; nothing about you or your documents is sent. You can turn it off in the settings at any time.',
+  yes: 'Yes, check at every start', no: 'Keep it off',
   title: (v: string) => `UstaPDF ${v} is out`, current: (v: string) => `Installed: ${v}`,
   download: 'Open the release page', later: 'Later', skip: 'Skip this version',
   none: (v: string) => `UstaPDF is up to date (${v}).`,
@@ -41,17 +43,20 @@ const L = lang === 'tr' ? {
 /** Called at start-up (desktop only). */
 export function initUpdates() {
   if (!desktop?.updateCheck) return;
+  // on unless turned off (Settings, About): set at once, so that the settings show it as it is
+  if (!localStorage.getItem(KEY)) { localStorage.setItem(KEY, 'on'); localStorage.setItem(ASKED, '1'); }
   setTimeout(async () => {
     let pref = localStorage.getItem(KEY);
-    if (!pref) {
+    // someone who said no when updates were only news is asked once more, now that they are how fixes arrive
+    if (pref === 'off' && !localStorage.getItem(ASKED)) {
       await modal(L.askTitle, h('p', { style: { maxWidth: '440px' } }, L.ask), [
-        { label: L.no, onClick: () => { pref = 'off'; } },
+        { label: L.no },
         { label: L.yes, primary: true, onClick: () => { pref = 'on'; } },
       ]);
-      localStorage.setItem(KEY, pref ?? 'off');
+      localStorage.setItem(KEY, pref);
     }
+    localStorage.setItem(ASKED, '1');
     if (pref !== 'on') return;
-    if (Date.now() - Number(localStorage.getItem(LAST) ?? 0) < 24 * 3600e3) return;
     await checkForUpdates(false);
   }, 8000);
 }

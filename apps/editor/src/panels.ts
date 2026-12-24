@@ -230,7 +230,8 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       form.append(h('label', { title: tip, 'data-key': key }, label, fi));
     } else if (type === 'string') {
       const long = /text|content|markdown|description/i.test(key);
-      const inp = (long ? h('textarea', { rows: 3, placeholder: desc ?? '' }) : h('input', { placeholder: desc ?? '' })) as HTMLInputElement;
+      // a password is typed unseen and is not kept by the browser's form memory
+      const inp = (long ? h('textarea', { rows: 3, placeholder: desc ?? '' }) : h('input', /password|passphrase/i.test(key) ? { type: 'password', autocomplete: 'new-password', placeholder: desc ?? '' } : { placeholder: desc ?? '' })) as HTMLInputElement;
       if (key === 'pages' && tl.category === 'pages') inp.value = pagesArg();
       getters[key] = () => (inp.value === '' ? undefined : inp.value);
       form.append(h('label', { title: tip, 'data-key': key }, label, inp));
@@ -464,7 +465,7 @@ export async function docSection(kind: DocSection, d: DocEntry): Promise<HTMLEle
       listEl.replaceChildren(...rows.slice(0, 2000).map((a) => h('li', { class: 'comment' },
         h('div', { class: 'chead' },
           link(`${t.page} ${a.page} · ${annotationName(a.type)}`, () => { app.goto(a.page, [a.rect]); if (a.type !== 'Link') { app.setTool('select'); void pickComment(a.page, a.index); } }),
-          a.status ? h('span', { class: `cstatus st-${a.status.state.toLowerCase()}`, title: a.status.author ?? '' }, stateName(a.status.state)) : null,
+          a.status ? h('span', { class: `cstatus st-${/^(accepted|completed|rejected|cancelled|none|marked|unmarked)$/i.test(a.status.state) ? a.status.state.toLowerCase() : 'other'}`, title: a.status.author ?? '' }, stateName(a.status.state)) : null,
           a.type !== 'Link' ? h('button', { class: 'link', title: t.cmReply, 'aria-label': t.cmReply, onclick: () => replyTo(a) }, '↩') : null,
           h('button', { class: 'link', title: t.more, 'aria-label': t.more, onclick: (e: MouseEvent) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); menu(r.left, r.bottom, commentActions(a)); } }, '⋯'),
           h('button', { class: 'link', title: t.del, 'aria-label': t.del, onclick: () => removeComment(a) }, '✕')),

@@ -23,6 +23,8 @@ function bundled(app) {
   return null;
 }
 
+const { digestOf, fromRelease, download: fetchChecked } = require('./update.cjs');
+
 async function download(app) {
   const want = `-${process.platform}-${process.arch}.mcpb`;
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'UstaPDF' } });
@@ -32,12 +34,13 @@ async function download(app) {
   // prefer a release of this version, else the newest one with a bundle for this platform
   const ordered = [...releases.filter((r) => r.tag_name.replace(/^v/, '').split('-')[0] === version), ...releases];
   for (const r of ordered) {
-    const a = (r.assets || []).find((x) => x.name.endsWith(want));
-    if (!a) continue;
-    const bin = await fetch(a.browser_download_url, { headers: { 'User-Agent': 'UstaPDF' } });
-    if (!bin.ok) throw new Error(`${a.name}: HTTP ${bin.status}`);
-    const file = path.join(app.getPath('userData'), a.name);
-    await fs.writeFile(file, Buffer.from(await bin.arrayBuffer()));
+    if (r.draft) continue;
+    const a = (r.assets || []).find((x) => typeof x.name === 'string' && x.name.endsWith(want));
+    // only a file of this project's releases, with the checksum GitHub publishes for it (as for updates)
+    const sha256 = a && digestOf(a);
+    if (!a || !sha256 || !fromRelease(a.browser_download_url)) continue;
+    const file = path.join(app.getPath('userData'), path.basename(a.name));
+    await fetchChecked(a.browser_download_url, file, sha256);
     return file;
   }
   throw new Error(`no UstaPDF extension for ${process.platform}-${process.arch} on the releases page`);

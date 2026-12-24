@@ -1,7 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
-import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
+import { pageFrame, parsePages, PdfToolError, uniqueSorted, userRegex } from '../util.js';
 import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
@@ -124,7 +124,7 @@ export interface SearchHit {
   start: number; end: number;
 }
 
-export interface SearchOptions { pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
+export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
 
 export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: SearchOptions = {}): Promise<SearchHit[] & { truncated?: boolean }> {
   const e = needEngine(engine);
@@ -134,9 +134,7 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
   const q = o.regex || o.caseSensitive ? query : fold(query);
   let source = o.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   if (o.wholeWord) source = `(?<![\\p{L}\\p{N}])(?:${source})(?![\\p{L}\\p{N}])`;
-  let re: RegExp;
-  try { re = new RegExp(source, o.caseSensitive ? 'gu' : 'giu'); }
-  catch (err: any) { throw new PdfToolError(`Invalid regular expression: ${err.message}`); }
+  const re = o.regex && !o.builtIn ? userRegex(source, o.caseSensitive ? 'gu' : 'giu') : new RegExp(source, o.caseSensitive ? 'gu' : 'giu');
   // the page content is read only for pages that have a match
   let doc: Awaited<ReturnType<typeof load>> | undefined | null;
   const glyphsOf = async (page: number): Promise<PageGlyphs | undefined> => {
@@ -203,7 +201,7 @@ const iban = (s: string) => {
 };
 
 export const SENSITIVE_PATTERNS: Record<string, { regex: string; validate?: (s: string) => boolean; label: string }> = {
-  email: { regex: '[\\p{L}\\p{N}._%+-]+@[\\p{L}\\p{N}.-]+\\.[a-z]{2,}', label: 'E-mail address' },
+  email: { regex: '(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{1,64}@[\\p{L}\\p{N}.-]{1,253}\\.[a-z]{2,24}', label: 'E-mail address' },
   phone: { regex: '(?<!\\d)(?:\\+\\d{1,3}[ \\t.-]?)?(?:\\(?\\d{2,4}\\)?[ \\t.-]?){2,4}\\d{2,4}(?!\\d)', validate: (s) => s.replace(/\D/g, '').length >= 10 && s.replace(/\D/g, '').length <= 13, label: 'Phone number' },
   tckn: { regex: '(?<!\\d)[1-9]\\d{10}(?!\\d)', validate: tckn, label: 'T.C. Kimlik No' },
   iban: { regex: '\\b[a-z]{2}\\d{2}(?:[ \\t]?[a-z0-9]{4}){2,7}(?:[ \\t]?[a-z0-9]{1,4})?\\b', validate: iban, label: 'IBAN' },
@@ -248,7 +246,7 @@ export async function findSensitive(engine: Engine | undefined, bytes: Uint8Arra
     const p = SENSITIVE_PATTERNS[k];
     if (!p) throw new PdfToolError(`Unknown kind "${k}". Known: ${Object.keys(SENSITIVE_PATTERNS).join(', ')}`);
     const v = p.validate;
-    for (const h of await searchText(engine, bytes, p.regex, { regex: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
+    for (const h of await searchText(engine, bytes, p.regex, { regex: true, builtIn: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
   }
   // drop a hit that lies inside a longer hit of another kind (a phone number inside an IBAN): same place, not same text
   return out.filter((h, i) => !out.some((o, j) => j !== i && o.page === h.page && o.start <= h.start && o.end >= h.end && o.end - o.start > h.end - h.start));
@@ -279,6 +277,15 @@ function scrubStructure(doc: Awaited<ReturnType<typeof load>>, pages: Set<string
   visit(root.get(PDFName.of('K')), 0);
 }
 
+/**
+ * What a page keeps beside its content that can still show what was taken out of it: its thumbnail
+ * (a small picture of the page as it was) and the private data of the program that made it.
+ * Every way of redacting a page goes through here.
+ */
+function dropPageLeftovers(node: PDFDict) {
+  for (const k of ['Thumb', 'PieceInfo']) node.delete(PDFName.of(k));
+}
+
 async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<number, RenderOptions & { adjust?: (px: Uint8ClampedArray) => void }>, o: { metadata?: boolean } = {}): Promise<Uint8Array> {
   const doc = await load(bytes);
   const ctx = doc.context;
@@ -299,7 +306,8 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
     const W = +f.width.toFixed(3), H = +f.height.toFixed(3);
     // Keep the page object (so bookmarks/links pointing to it stay valid) but replace everything drawn on it.
     const node = page.node;
-    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'Thumb', 'PieceInfo', 'B', 'Metadata', 'StructParents', 'AA']) node.delete(PDFName.of(k));
+    for (const k of ['Annots', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox', 'Rotate', 'Group', 'B', 'Metadata', 'StructParents', 'AA']) node.delete(PDFName.of(k));
+    dropPageLeftovers(node);
     node.set(PDFName.of('MediaBox'), ctx.obj([0, 0, W, H]));
     node.set(PDFName.of('Resources'), ctx.obj({ XObject: { Im0: img.ref } }));
     node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`)));
@@ -452,6 +460,7 @@ function applyRemoval(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, 
   setPageContent(doc, page, boxes.length ? `${plan.content}\nq 0 g\n${boxes.join('\n')}\nf Q` : plan.content);
   const list = page.node.Annots();
   if (list) for (let k = list.size() - 1; k >= 0; k--) if (plan.annots.has(k)) list.remove(k);
+  dropPageLeftovers(page.node);
 }
 
 /**

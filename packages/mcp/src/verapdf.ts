@@ -145,9 +145,11 @@ export async function installJre(dir: string, log: Log, platform: string = proce
   if (!pkg) throw new Error(`no Temurin JRE for ${platform}/${arch}`);
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-jre-'));
   try {
-    const file = path.join(tmp, pkg.name);
+    if (!/^https:\/\/(github\.com|objects\.githubusercontent\.com|api\.adoptium\.net)\//.test(String(pkg.link))) throw new Error('unexpected Java download address');
+    if (!/^[0-9a-f]{64}$/i.test(String(pkg.checksum ?? ''))) throw new Error('the Java download has no checksum to verify it with');
+    const file = path.join(tmp, path.basename(String(pkg.name)));
     const sum = await download(pkg.link, file, log);
-    if (pkg.checksum && sum !== pkg.checksum) throw new Error('Java download is corrupt (checksum mismatch)');
+    if (sum !== String(pkg.checksum).toLowerCase()) throw new Error('Java download is corrupt (checksum mismatch)');
     const target = path.join(dir, 'jre');
     await fsp.rm(target, { recursive: true, force: true });
     await extract(file, target);

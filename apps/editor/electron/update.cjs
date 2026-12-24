@@ -114,8 +114,15 @@ async function download(url, file, sha256, onProgress = () => {}, signal) {
   return file;
 }
 
+/** SHA-256 of a file on disk. */
+const sha256Of = (file) => new Promise((resolve, reject) => {
+  const h = crypto.createHash('sha256');
+  fs.createReadStream(file).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex'))).on('error', reject);
+});
+
 /** Where the downloaded file goes. */
 async function targetFor(app, kind, name, env = process.env) {
+  name = path.basename(String(name)); // a name from the release list is a name, never a path
   if (kind === 'win-setup') return path.join(app.getPath('temp'), 'UstaPDF-update', name);
   if (kind === 'appimage') return `${env.APPIMAGE}.new`;
   if (kind === 'win-portable') {
@@ -181,6 +188,9 @@ function register(ipcMain, app, shell) {
   ipcMain.handle('ustapdf:update-cancel', () => { abort?.abort(); });
   ipcMain.handle('ustapdf:update-install', async () => {
     if (!ready) throw new Error('No downloaded update');
+    // checked again at the moment it is run: the file has been lying in a folder since the download
+    const now = await sha256Of(ready.file).catch(() => '');
+    if (now !== ready.sha256) { await fs.promises.rm(ready.file, { force: true }).catch(() => {}); ready = undefined; throw new Error('The downloaded file was changed after it was checked. Nothing was installed; download it again.'); }
     const r = await install(ready.kind, ready.file, { shell });
     ready = undefined;
     if (r.restart) setTimeout(() => app.quit(), 300);
@@ -188,4 +198,4 @@ function register(ipcMain, app, shell) {
   });
 }
 
-module.exports = { register, compare, currentVersion, installKind, pickAsset, digestOf, fromRelease, download, targetFor, install };
+module.exports = { register, compare, currentVersion, installKind, pickAsset, digestOf, fromRelease, download, targetFor, install, sha256Of };

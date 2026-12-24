@@ -5,6 +5,10 @@
  * shows them, marks the ones that cannot be taken back, and asks. Until the user has said yes, no tool that
  * changes anything runs, whatever the model does: the editor refuses it here, and after a yes only the tools
  * that were in the plan run. Looking (reading, rendering, searching) is free, so that the plan can be exact.
+ *
+ * A plan is the model's own words about what it will do; what really runs is the call. So every call that writes
+ * a file, removes something for good or signs is shown again with its real arguments and asked by itself, with
+ * the plan on or off: a document that talks the model into something cannot hide it behind a harmless sentence.
  */
 import { toolMap } from '@ustapdf/core';
 import type { ToolSpec } from './ai-chat';
@@ -59,10 +63,36 @@ export function readPlan(input: unknown): { steps: PlanStep[]; summary: string }
     if (!t) return { error: `There is no tool "${name}". Name each step's tool exactly.` };
     if (name === 'run_pipeline') return { error: 'List the tools inside the run_pipeline one by one; run_pipeline itself is not a step.' };
     if (!changes(name)) continue; // reading needs no approval and is not shown
-    steps.push({ tool: name, what: String(s.what ?? '').trim().slice(0, 300), irreversible: /IRREVERSIBLE/.test(t.description), writes: !!t.output || name === 'save_pdf' || name === 'batch_process' });
+    steps.push({ tool: name, what: String(s.what ?? '').trim().slice(0, 300), irreversible: isFinal(name), writes: isWrite(name) });
   }
   if (!steps.length) return { error: 'None of these steps changes anything: tools that only read need no plan. Call them directly.' };
   return { steps, summary: String(a.summary ?? '').trim().slice(0, 400) };
+}
+
+/** Does a file get written, is something removed for good, or is a signature made? Then the call itself is shown and asked, plan or no plan. */
+const isFinal = (name: string) => /IRREVERSIBLE/.test(toolMap.get(name)?.description ?? '');
+const isWrite = (name: string) => !!toolMap.get(name)?.output || name === 'save_pdf' || name === 'batch_process';
+const SIGNS = new Set(['sign_pdf', 'timestamp_pdf', 'add_ltv', 'create_certificate']);
+export const asksEachTime = (name: string): boolean => isFinal(name) || isWrite(name) || SIGNS.has(name);
+
+export interface AskedCall { tool: string; args: string; irreversible: boolean; writes: boolean }
+
+/** The arguments as the user is shown them: whole, except that a password is never spelled out and a long value is cut. */
+export function shownArgs(input: unknown): string {
+  const text = JSON.stringify(input ?? {}, (k, v) => {
+    if (/password|passphrase|secret/i.test(k) && v) return '•••';
+    if (typeof v === 'string' && v.length > 300) return `${v.slice(0, 300)}… (${v.length})`;
+    return v;
+  }, 1) ?? '{}';
+  return text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text;
+}
+
+/** The calls in this request that are asked one by one, with the arguments they will really run with (the steps of a run_pipeline too). */
+export function askedCalls(name: string, input: unknown): AskedCall[] {
+  const calls = name === 'run_pipeline'
+    ? ((input as { steps?: { tool?: unknown; args?: unknown }[] })?.steps ?? []).map((s) => ({ tool: String(s?.tool ?? ''), args: s?.args }))
+    : [{ tool: name, args: input }];
+  return calls.filter((c) => asksEachTime(c.tool)).map((c) => ({ tool: c.tool, args: shownArgs(c.args), irreversible: isFinal(c.tool), writes: isWrite(c.tool) }));
 }
 
 /** Why this call may not run now, if it may not: it changes something and the user has not approved it. */

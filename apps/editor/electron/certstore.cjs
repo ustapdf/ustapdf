@@ -1,6 +1,7 @@
 // Windows certificate store / smart-card signing for the desktop app (#9). The PowerShell script
 // is the same as in packages/mcp/src/certstore.ts (test/watch.cjs checks they match).
 const { execFile } = require('node:child_process');
+const { powershell } = require('./sysexe.cjs');
 
 const CERTSTORE_PS = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -44,7 +45,7 @@ switch ($env:USTAPDF_CS_OP) {
 
 function runPs(env, timeout) {
   return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(CERTSTORE_PS, 'utf16le').toString('base64')],
+    execFile(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(CERTSTORE_PS, 'utf16le').toString('base64')],
       { env: { ...process.env, ...env }, timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout, stderr) => {
         if (err) {
@@ -55,11 +56,13 @@ function runPs(env, timeout) {
   });
 }
 
-function register(ipcMain) {
+function register(ipcMain, ask) {
   if (process.platform !== 'win32') return;
+  let listed = []; // what the last listing showed: only these can sign, and the question names them
   ipcMain.handle('ustapdf:certstore-list', async () => {
     const json = await runPs({ USTAPDF_CS_OP: 'list' }, 60000);
     const arr = json ? [].concat(JSON.parse(json)) : [];
+    listed = arr.map((c) => ({ id: String(c.id).toUpperCase(), subject: String(c.subject ?? '') }));
     return arr.map((c) => ({ id: c.id, subject: c.subject, issuer: c.issuer, notAfter: c.notAfter, der: c.der }));
   });
   ipcMain.handle('ustapdf:certstore-chain', async (_e, id) => {
@@ -69,6 +72,12 @@ function register(ipcMain) {
   });
   ipcMain.handle('ustapdf:certstore-sign', async (_e, id, digestB64) => {
     if (!/^[0-9A-F]{40}$/i.test(String(id)) || !/^[A-Za-z0-9+/=]{20,200}$/.test(String(digestB64))) throw new Error('bad signing request');
+    // a digest is 32, 48 or 64 bytes (SHA-256/384/512): nothing else is signed
+    if (![32, 48, 64].includes(Buffer.from(String(digestB64), 'base64').length)) throw new Error('bad signing request');
+    const cert = listed.find((c) => c.id === String(id).toUpperCase());
+    if (!cert) throw new Error('choose the certificate in the signing window first');
+    // the person, not the page, says yes to each signature: asked by this side, naming the certificate
+    if (ask && !(await ask(cert))) throw new Error('signing was cancelled');
     return runPs({ USTAPDF_CS_OP: 'sign', USTAPDF_CS_ID: id, USTAPDF_CS_DIGEST: digestB64 }, 300000);
   });
 }

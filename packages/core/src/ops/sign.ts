@@ -9,6 +9,7 @@
  * carry signatures are signed with an incremental update, so earlier signatures stay valid.
  */
 import forge from 'node-forge';
+import { xrefProblems } from './xref.js';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, PDFPage, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { FontProvider } from '../fonts.js';
 import { resolveFont } from '../fonts.js';
@@ -78,7 +79,7 @@ export function createCertificate(o: CreateCertificateOptions): { p12: Uint8Arra
     { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
-  const asn = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], o.password, { algorithm: '3des', friendlyName: o.name.normalize('NFD').replace(/[^\x20-\x7e]/g, '') || 'UstaPDF' });
+  const asn = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], o.password, { algorithm: 'aes256', friendlyName: o.name.normalize('NFD').replace(/[^\x20-\x7e]/g, '') || 'UstaPDF' });
   return { p12: fromLatin1(forge.asn1.toDer(asn).getBytes()), certificatePem: forge.pki.certificateToPem(cert), info: certInfo(cert) };
 }
 
@@ -444,77 +445,336 @@ export async function addLtv(bytes: Uint8Array, o: { http?: HttpFn; timestamp?: 
 
 /* ------------------------------------------------------------------ revision comparison */
 
-const SIG_TYPES = new Set(['Sig', 'DocTimeStamp']);
+type Ctx = PDFDocument['context'];
+const N = (k: string) => PDFName.of(k);
 const nameOf = (o: unknown) => (o instanceof PDFName ? o.decodeText() : undefined);
+const isStream = (o: unknown): o is { dict: PDFDict } => !!o && typeof o === 'object' && !(o instanceof PDFDict) && (o as any).dict instanceof PDFDict;
+const streamBytes = (o: any): Uint8Array | undefined => { try { return o.contents ?? o.getContents?.(); } catch { return undefined; } };
 
-function isSigWidget(o: unknown, ctx: any): boolean {
-  const d = o instanceof PDFRef ? ctx.lookup(o) : o;
-  if (!(d instanceof PDFDict)) return false;
-  return nameOf(d.get(PDFName.of('Subtype'))) === 'Widget' && nameOf(d.get(PDFName.of('FT'))) === 'Sig';
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
-function serial(o: unknown): string {
-  if (o instanceof PDFRawStream || (o as any)?.getContents) {
-    const st = o as any;
-    const c = st.contents ?? st.getContents?.();
-    return `${st.dict.toString()}#${c ? latin1(c).length + ':' + forge.util.bytesToHex(forge.md.sha1.create().update(latin1(c)).digest().getBytes()) : ''}`;
+/** The same definition of one object in two parses of the file (references are not followed). */
+function sameObject(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const sa = isStream(a), sb = isStream(b);
+  if (sa !== sb) return false;
+  if (sa && sb) {
+    if (a.dict.toString() !== b.dict.toString()) return false;
+    const ca = streamBytes(a), cb = streamBytes(b);
+    return !!ca && !!cb && sameBytes(ca, cb);
   }
-  return String((o as any)?.toString?.() ?? o);
+  // objects the parser could not read print only their length
+  const da = (a as any).data, db = (b as any).data;
+  if (da instanceof Uint8Array || db instanceof Uint8Array) return da instanceof Uint8Array && db instanceof Uint8Array && sameBytes(da, db);
+  return String(a) === String(b);
 }
 
-/** Differences between the revision ending at `end` and the whole file that are not signatures / validation data. */
-async function changesSince(bytes: Uint8Array, end: number): Promise<string[]> {
-  const oldDoc = await PDFDocument.load(bytes.subarray(0, end), { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000, throwOnInvalidObject: false } as any);
-  const newDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000, throwOnInvalidObject: false } as any);
-  const oc = oldDoc.context, nc = newDoc.context;
-  const problems: string[] = [];
-  const pageRefs = new Set(newDoc.getPages().map((p) => p.ref.toString()));
-  const allowedArrayGrowth = (oldA: PDFArray, newA: PDFArray) => {
-    const before = oldA.asArray().map((x) => x.toString());
-    const after = newA.asArray();
-    if (after.length < before.length) return false;
-    for (let i = 0; i < before.length; i++) if (after[i].toString() !== before[i]) return false;
-    return after.slice(before.length).every((x) => isSigWidget(x, nc));
+/** What a signature field's widget may carry. Everything else (actions above all) is refused. */
+const WIDGET_KEYS = new Set(['Type', 'Subtype', 'FT', 'T', 'TU', 'TM', 'V', 'F', 'Ff', 'Rect', 'P', 'AP', 'AS', 'MK', 'DA', 'Q', 'M', 'NM', 'BS', 'Border', 'H', 'Lock', 'SV', 'StructParent', 'C', 'DR', 'Parent']);
+const FIELD_KEYS = new Set(['FT', 'T', 'TU', 'TM', 'V', 'Kids', 'Ff', 'Lock', 'SV']);
+/** Entries of a widget that only it uses: not followed, see compareRevisions. */
+const WIDGET_OWN = new Set(['V', 'AP', 'P', 'MK', 'DR', 'Lock', 'SV', 'Parent']);
+/** A later signature's box up to this share of the page is a remark; a larger one counts as a change. */
+const VISIBLE_SHARE = 0.15;
+
+/**
+ * What the whole file shows that the signed revision did not, apart from what PAdES allows to be
+ * added: later signatures and document time-stamps, and validation data (DSS).
+ *
+ * It works by allow-list. The file is walked from its trailer the way a reader opens it; every
+ * object met on the way must have the definition it had in the signed revision — a new object
+ * number does not excuse it. Only these may differ, each checked for its shape:
+ *  - the catalog's /DSS (and nothing under it is looked at: it is reached from there alone or the
+ *    walk meets it elsewhere and reports it), /Extensions without streams, /Perms naming a new
+ *    signature, /Version;
+ *  - the form: /Fields may grow by new signature fields, /SigFlags, /DR may gain entries;
+ *  - a page: /Annots may grow by widgets of new signature fields;
+ *  - a signature field that was empty may get its value and appearance;
+ *  - the information dictionary's /ModDate, /Producer, /Creator.
+ * A new signature's widget is confined to its /Rect by the way readers draw annotations; its box
+ * is reported (`remarks`), and counts as a change when it covers much of the page.
+ */
+function compareRevisions(oldDoc: PDFDocument, newDoc: PDFDocument): { changes: string[]; remarks: string[] } {
+  const oc: Ctx = oldDoc.context, nc: Ctx = newDoc.context;
+  const changes: string[] = [], remarks: string[] = [];
+  const say = (m: string) => { if (!changes.includes(m)) changes.push(m); };
+  const remark = (m: string) => { if (!remarks.includes(m)) remarks.push(m); };
+  const res = (c: Ctx, o: unknown) => (o instanceof PDFRef ? c.lookup(o) : o);
+  const dictOf = (c: Ctx, o: unknown) => { const v = res(c, o); return v instanceof PDFDict ? v : undefined; };
+  const arrOf = (c: Ctx, o: unknown) => { const v = res(c, o); return v instanceof PDFArray ? v : undefined; };
+  const isNew = (r: PDFRef) => oc.lookup(r) === undefined;
+  const dirtyCache = new Map<string, boolean>();
+  const dirty = (r: PDFRef) => { const k = r.toString(); let d = dirtyCache.get(k); if (d === undefined) { d = !sameObject(oc.lookup(r), nc.lookup(r)); dirtyCache.set(k, d); } return d; };
+  const keysOf = (...ds: (PDFDict | undefined)[]) => [...new Set(ds.flatMap((d) => (d ? d.keys().map((k) => k.decodeText()) : [])))];
+  const same = (a: unknown, b: unknown) => String(a) === String(b);
+  /** no stream anywhere under it: cannot draw or run anything */
+  const inert = (v: unknown, depth = 0): boolean => {
+    if (depth > 8) return false;
+    const o = res(nc, v);
+    if (isStream(o)) return false;
+    if (o instanceof PDFDict) return o.values().every((x) => inert(x, depth + 1));
+    if (o instanceof PDFArray) return o.asArray().every((x) => inert(x, depth + 1));
+    return true;
   };
-  for (const [ref, obj] of nc.enumerateIndirectObjects()) {
-    const prev = oc.lookup(ref);
-    if (prev === undefined) continue; // new objects only matter once something existing points at them
-    if (serial(prev) === serial(obj)) continue;
-    const label = pageRefs.has(ref.toString()) ? `page ${newDoc.getPages().findIndex((p) => p.ref.toString() === ref.toString()) + 1}` : `object ${ref.objectNumber}`;
-    if (obj instanceof PDFArray && prev instanceof PDFArray) {
-      if (allowedArrayGrowth(prev, obj)) continue;
-      problems.push(`${label} (array) modified`);
-      continue;
+  /** direct values only (no references) */
+  const plain = (v: unknown, depth = 0): boolean => {
+    if (depth > 8 || v instanceof PDFRef || isStream(v)) return false;
+    if (v instanceof PDFDict) return v.values().every((x) => plain(x, depth + 1));
+    if (v instanceof PDFArray) return v.asArray().every((x) => plain(x, depth + 1));
+    return true;
+  };
+  const pageNo = new Map<string, number>();
+  try { newDoc.getPages().forEach((p, i) => pageNo.set(p.ref.toString(), i + 1)); } catch { /* page numbers are for the messages only */ }
+  const pageLabel = (r: unknown) => (r instanceof PDFRef && pageNo.has(r.toString()) ? `page ${pageNo.get(r.toString())}` : 'a page');
+  const text = (v: unknown) => { const o = res(nc, v); return o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : ''; };
+  const numbers = (c: Ctx, v: unknown): number[] | undefined => {
+    const a = arrOf(c, v);
+    if (!a) return undefined;
+    const out = a.asArray().map((x) => { const n = res(c, x); return n instanceof PDFNumber ? n.asNumber() : NaN; });
+    return out.every(Number.isFinite) ? out : undefined;
+  };
+  const pageBox = (page: PDFRef): number[] | undefined => {
+    let d = dictOf(nc, page);
+    for (let i = 0; d && i < 32; i++) {
+      const b = numbers(nc, d.get(N('CropBox'))) ?? numbers(nc, d.get(N('MediaBox')));
+      if (b?.length === 4) return b;
+      d = dictOf(nc, d.get(N('Parent')));
     }
-    if (!(obj instanceof PDFDict) || !(prev instanceof PDFDict)) {
-      if ((obj as any)?.dict && nameOf((obj as any).dict.get(PDFName.of('Type'))) === 'XRef') continue;
-      problems.push(`${label} modified`);
-      continue;
+    return undefined;
+  };
+
+  /** A signature dictionary this update brought: a new object with /ByteRange and /Contents. */
+  const newSigDict = (v: unknown): boolean => {
+    if (!(v instanceof PDFRef) || !isNew(v)) return false;
+    const d = nc.lookup(v);
+    if (!(d instanceof PDFDict)) return false;
+    const t = nameOf(d.get(N('Type')));
+    if (t !== undefined && t !== 'Sig' && t !== 'DocTimeStamp') return false;
+    const c = d.get(N('Contents'));
+    return (c instanceof PDFHexString || c instanceof PDFString) && d.get(N('ByteRange')) instanceof PDFArray;
+  };
+
+  /** Why `e` is not the widget of a new signature field, or undefined when it is one. */
+  const newSigWidget = (e: unknown, page?: PDFRef, parent?: PDFRef): string | undefined => {
+    if (!(e instanceof PDFRef) || !isNew(e)) return 'an annotation was added or replaced';
+    const d = nc.lookup(e);
+    if (!(d instanceof PDFDict)) return 'an annotation was added';
+    const subtype = nameOf(d.get(N('Subtype')));
+    if (subtype !== 'Widget') return `an annotation was added (${subtype ?? 'unknown kind'})`;
+    const type = nameOf(d.get(N('Type')));
+    if (d.get(N('Type')) !== undefined && type !== 'Annot') return 'an annotation was added';
+    const up = d.get(N('Parent'));
+    if (up !== undefined) {
+      if (!(up instanceof PDFRef)) return 'a form field was added';
+      if (parent ? up !== parent : !!newSigField(up, e)) return 'a form field was added that is not a plain signature field';
     }
-    const type = nameOf(obj.get(PDFName.of('Type')));
-    if (type && SIG_TYPES.has(type)) continue;
-    const keys = new Set([...obj.keys(), ...prev.keys()].map((k) => k.decodeText()));
-    const changed = [...keys].filter((k) => String(obj.get(PDFName.of(k))) !== String(prev.get(PDFName.of(k))));
-    let allowed: string[] = [];
-    if (type === 'Catalog') allowed = ['DSS', 'Extensions', 'AcroForm', 'Version', 'Perms'];
-    else if (type === 'Page') allowed = ['Annots'];
-    else if (obj.get(PDFName.of('Fields')) || prev.get(PDFName.of('Fields'))) allowed = ['Fields', 'SigFlags', 'DR', 'DA'];
-    else if (type === 'DSS' || obj.get(PDFName.of('VRI'))) continue;
-    else if (obj.get(PDFName.of('Producer')) || obj.get(PDFName.of('ModDate'))) allowed = ['Producer', 'ModDate', 'Creator'];
-    const bad = changed.filter((k) => {
-      if (!allowed.includes(k)) return true;
-      if (k === 'Annots' || k === 'Fields') {
-        const na = obj.lookup(PDFName.of(k)), pa = prev.lookup(PDFName.of(k));
-        if (na instanceof PDFArray && pa instanceof PDFArray) return !allowedArrayGrowth(pa, na);
-        if (na instanceof PDFArray && !pa) return !na.asArray().every((x) => isSigWidget(x, nc));
-        // the array is an indirect object: compared on its own
-        return !(obj.get(PDFName.of(k)) instanceof PDFRef && String(obj.get(PDFName.of(k))) === String(prev.get(PDFName.of(k))));
-      }
-      return false;
-    });
-    if (bad.length) problems.push(`${label}: ${bad.map((k) => `/${k}`).join(', ')} changed`);
+    const ft = nameOf(d.get(N('FT'))) ?? (up instanceof PDFRef ? nameOf(dictOf(nc, up)?.get(N('FT'))) : undefined);
+    if (ft !== 'Sig') return `a form field was added (${ft ?? 'not a signature field'})`;
+    for (const k of keysOf(d)) {
+      if (!WIDGET_KEYS.has(k)) return `the added signature field carries /${k}, which a signature field does not need`;
+      if (!WIDGET_OWN.has(k) && !plain(d.get(N(k)))) return `the added signature field's /${k} points at other objects`;
+    }
+    const v = d.get(N('V'));
+    if (v !== undefined && !newSigDict(v)) return 'the added signature field does not hold a new signature';
+    const p = d.get(N('P'));
+    if (p !== undefined && (!(p instanceof PDFRef) || (page && p !== page))) return 'the added signature field names another page';
+    const fl = d.get(N('F'));
+    if (fl instanceof PDFNumber && fl.asNumber() & 24) return 'the added signature field does not scale or turn with the page (NoZoom / NoRotate)';
+    const r = d.get(N('Rect'));
+    if (r !== undefined && numbers(nc, r)?.length !== 4) return 'the added signature field has no usable /Rect';
+    return undefined;
+  };
+
+  /** Why `e` is not a new signature field (with its widgets), or undefined when it is one. */
+  function newSigField(e: unknown, kid?: PDFRef): string | undefined {
+    if (!(e instanceof PDFRef) || !isNew(e)) return 'a form field was added or replaced';
+    const d = nc.lookup(e);
+    if (!(d instanceof PDFDict)) return 'a form field was added';
+    if (d.get(N('Subtype')) !== undefined) return kid ? 'a form field was added that is not a plain signature field' : newSigWidget(e);
+    if (nameOf(d.get(N('FT'))) !== 'Sig') return 'a form field was added that is not a signature field';
+    for (const k of keysOf(d)) {
+      if (!FIELD_KEYS.has(k)) return `the added signature field carries /${k}, which a signature field does not need`;
+      if (k !== 'V' && k !== 'Kids' && k !== 'Lock' && k !== 'SV' && !plain(d.get(N(k)))) return `the added signature field's /${k} points at other objects`;
+    }
+    const v = d.get(N('V'));
+    if (v !== undefined && !newSigDict(v)) return 'the added signature field does not hold a new signature';
+    const kidsArr = d.get(N('Kids'));
+    const list = kidsArr === undefined ? [] : kidsArr instanceof PDFArray ? kidsArr.asArray() : undefined;
+    if (!list) return 'a form field was added that is not a plain signature field';
+    if (kid && !list.includes(kid)) return 'a form field was added that is not a plain signature field';
+    for (const k of list) { const why = newSigWidget(k, undefined, e); if (why) return why; }
+    return undefined;
   }
-  return problems;
+
+  /** A signature's box on a page: nothing for an empty box, a remark for a small one, a change for a large one. */
+  const visible = (widget: PDFDict, page: PDFRef | undefined, how: string) => {
+    const r = numbers(nc, widget.get(N('Rect')));
+    if (!r || r.length !== 4) return;
+    const x0 = Math.min(r[0], r[2]), x1 = Math.max(r[0], r[2]), y0 = Math.min(r[1], r[3]), y1 = Math.max(r[1], r[3]);
+    const w = x1 - x0, h = y1 - y0;
+    if (!(w > 0 && h > 0)) return; // an empty box shows nothing
+    const where = pageLabel(page);
+    const box = page ? pageBox(page) : undefined;
+    const bx0 = box ? Math.min(box[0], box[2]) : 0, bx1 = box ? Math.max(box[0], box[2]) : 0, by0 = box ? Math.min(box[1], box[3]) : 0, by1 = box ? Math.max(box[1], box[3]) : 0;
+    const area = (bx1 - bx0) * (by1 - by0);
+    const share = area > 0 ? (w * h) / area : 1;
+    const inside = !!box && x0 >= bx0 - 1 && x1 <= bx1 + 1 && y0 >= by0 - 1 && y1 <= by1 + 1;
+    const name = text(widget.get(N('T')));
+    const what = `${how} on ${where}${name ? ` (field "${name}")` : ''}`;
+    if (inside && share <= VISIBLE_SHARE) remark(`${what}: a box of ${Math.round(w)} × ${Math.round(h)} pt at ${Math.round(x0)}, ${Math.round(y0)} (${Math.max(1, Math.round(share * 100))}% of the page) — what lies under it was signed, the box was not`);
+    else say(`${what} that covers ${inside ? `${Math.round(share * 100)}% of the page` : 'the page beyond its edges'}`);
+  };
+
+  const stack: [unknown, string][] = [];
+  const seen = new Set<string>();
+  const push = (v: unknown, where: string) => { if (v !== undefined) stack.push([v, where]); };
+  const pushChildren = (o: unknown, where: string) => {
+    const d = isStream(o) ? o.dict : o;
+    if (d instanceof PDFDict) for (const v of d.values()) push(v, where);
+    else if (d instanceof PDFArray) for (const v of d.asArray()) push(v, where);
+  };
+
+  /** An array that may only grow, and only by what `added` accepts. Entries that stay are walked. */
+  const grows = (ov: unknown, nv: unknown, where: string, what: string, added: (e: unknown) => void) => {
+    const oa = ov === undefined ? [] : arrOf(oc, ov)?.asArray();
+    const na = nv === undefined ? [] : arrOf(nc, nv)?.asArray();
+    if (!oa || !na) { if (same(ov, nv)) push(nv, where); else say(`${where}: ${what} were replaced`); return; }
+    if (na.length < oa.length || oa.some((x, i) => !same(x, na[i]))) { say(`${where}: ${what} were removed or replaced`); return; }
+    for (let i = 0; i < oa.length; i++) push(na[i], where);
+    for (const e of na.slice(oa.length)) added(e);
+  };
+
+  const pageRule = (ref: PDFRef, prev: PDFDict, obj: PDFDict) => {
+    const where = pageNo.has(ref.toString()) ? pageLabel(ref) : `object ${ref.objectNumber} (a page)`;
+    for (const k of keysOf(prev, obj)) {
+      if (k === 'Annots') continue;
+      if (same(prev.get(N(k)), obj.get(N(k)))) push(obj.get(N(k)), where);
+      else say(`${where}: /${k} changed`);
+    }
+    grows(prev.get(N('Annots')), obj.get(N('Annots')), where, 'annotations', (e) => {
+      const why = newSigWidget(e, ref);
+      if (why) say(`${where}: ${why}`);
+      else visible(nc.lookup(e as PDFRef) as PDFDict, ref, 'a later signature added a visible appearance');
+    });
+  };
+
+  /** FT and V of a field, its own or inherited. */
+  const fieldOf = (c: Ctx, d: PDFDict) => {
+    let ft: string | undefined, hasV = false;
+    for (let cur: PDFDict | undefined = d, i = 0; cur && i < 16; i++, cur = dictOf(c, cur.get(N('Parent')))) {
+      ft ??= nameOf(cur.get(N('FT')));
+      if (cur.get(N('V')) !== undefined) hasV = true;
+    }
+    return { ft, hasV };
+  };
+
+  /** A signature field that was empty in the signed revision gets its signature (and its appearance). */
+  const emptySigRule = (prev: unknown, obj: unknown, where: string): boolean => {
+    if (!(prev instanceof PDFDict) || !(obj instanceof PDFDict)) return false;
+    const f = fieldOf(oc, prev);
+    if (f.ft !== 'Sig' || f.hasV) return false;
+    const changed = keysOf(prev, obj).filter((k) => !same(prev.get(N(k)), obj.get(N(k))));
+    if (changed.some((k) => !['V', 'AP', 'M', 'F', 'Ff', 'AS', 'MK'].includes(k))) return false;
+    if (changed.includes('V') && !newSigDict(obj.get(N('V')))) return false;
+    const fl = obj.get(N('F'));
+    if (changed.includes('F') && (!(fl instanceof PDFNumber) || fl.asNumber() & 24)) return false;
+    if (changed.some((k) => (k === 'M' || k === 'Ff' || k === 'AS') && !plain(obj.get(N(k))))) return false;
+    for (const k of keysOf(obj)) if (!changed.includes(k)) push(obj.get(N(k)), where);
+    if (changed.includes('AP') || changed.includes('MK')) {
+      const p = obj.get(N('P'));
+      visible(obj, p instanceof PDFRef ? p : undefined, 'a later signature filled a signature field with a visible appearance');
+    }
+    return true;
+  };
+
+  const formRule = (ov: unknown, nv: unknown) => {
+    const where = 'the form';
+    if (nv === undefined) { if (ov !== undefined) say('the form (AcroForm) was removed'); return; }
+    const od = dictOf(oc, ov), nd = dictOf(nc, nv);
+    if (!nd || (ov !== undefined && !od)) { say('the form (AcroForm) was replaced'); return; }
+    for (const k of keysOf(od, nd)) {
+      if (k === 'Fields') continue;
+      const o = od?.get(N(k)), n = nd.get(N(k));
+      if (od && same(o, n)) { if (k !== 'DR' || !(n instanceof PDFRef) || !dirty(n)) { push(n, where); continue; } }
+      if (k === 'SigFlags' && res(nc, n) instanceof PDFNumber) continue;
+      if (k === 'DR' && n !== undefined) {
+        // resources for field appearances may gain entries; the ones that were there stay as they were
+        const odr = dictOf(oc, o), ndr = dictOf(nc, n);
+        let kept = !!ndr && (o === undefined || !!odr);
+        for (const g of kept && odr ? keysOf(odr) : []) {
+          const og = odr!.get(N(g)), ng = ndr!.get(N(g));
+          if (same(og, ng) && !(ng instanceof PDFRef && dirty(ng))) { push(ng, where); continue; }
+          const ogd = dictOf(oc, og), ngd = dictOf(nc, ng);
+          if (!ogd || !ngd) { kept = false; break; }
+          for (const e of keysOf(ogd)) { if (same(ogd.get(N(e)), ngd.get(N(e)))) push(ngd.get(N(e)), where); else kept = false; }
+        }
+        if (kept) continue;
+      }
+      if (!od && (k === 'DA' || k === 'Q') && plain(n)) continue;
+      say(`${where}: /${k} changed`);
+    }
+    grows(od?.get(N('Fields')), nd.get(N('Fields')), where, 'fields', (e) => { const why = newSigField(e); if (why) say(`${where}: ${why}`); });
+  };
+
+  // ---- the trailer: catalog, information dictionary, encryption
+  const oRoot = oc.trailerInfo.Root, nRoot = nc.trailerInfo.Root;
+  const oCat = dictOf(oc, oRoot), nCat = dictOf(nc, nRoot);
+  if (!(nRoot instanceof PDFRef) || !same(oRoot, nRoot) || !oCat || !nCat) return { changes: ['the document catalog was replaced'], remarks };
+  seen.add(nRoot.toString());
+  if (!same(oc.trailerInfo.Encrypt, nc.trailerInfo.Encrypt)) say('the encryption settings changed');
+  {
+    const oi = dictOf(oc, oc.trailerInfo.Info), ni = dictOf(nc, nc.trailerInfo.Info);
+    for (const k of keysOf(oi, ni)) {
+      if (k === 'ModDate' || k === 'Producer' || k === 'Creator') continue;
+      const o = oi ? res(oc, oi.get(N(k))) : undefined, n = ni ? res(nc, ni.get(N(k))) : undefined;
+      if (!sameObject(o, n)) say(`document information: /${k} changed`);
+    }
+  }
+  for (const k of keysOf(oCat, nCat)) {
+    const o = oCat.get(N(k)), n = nCat.get(N(k));
+    const where = 'the document catalog';
+    if (k === 'AcroForm') { formRule(o, n); continue; }
+    if (k === 'DSS') {
+      if (n === undefined) { say('the validation data (DSS) was removed'); continue; }
+      const d = dictOf(nc, n);
+      if (!d || keysOf(d).some((x) => !['Type', 'VRI', 'Certs', 'OCSPs', 'CRLs'].includes(x))) say('the validation data (DSS) carries entries that are not validation data');
+      continue;
+    }
+    const unchanged = same(o, n);
+    if (k === 'Extensions' && inert(n)) continue;
+    if (k === 'Version' && n instanceof PDFName) continue;
+    if (k === 'Perms' && !unchanged) {
+      const d = dictOf(nc, n);
+      if (d && !(n instanceof PDFRef && !isNew(n)) && d.values().every((x) => newSigDict(x))) continue;
+    }
+    if (unchanged) push(n, where);
+    else say(`${where}: /${k} ${n === undefined ? 'was removed' : o === undefined ? 'was added' : 'changed'}`);
+  }
+
+  // ---- everything a reader reaches from there
+  while (stack.length) {
+    const [v, where] = stack.pop()!;
+    if (!(v instanceof PDFRef)) { pushChildren(v, where); continue; }
+    const key = v.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const obj = nc.lookup(v), prev = oc.lookup(v);
+    if (obj === undefined && prev === undefined) continue; // points nowhere, as before
+    if (prev instanceof PDFDict && obj instanceof PDFDict && nameOf(prev.get(N('Type'))) === 'Page' && nameOf(obj.get(N('Type'))) === 'Page') { pageRule(v, prev, obj); continue; }
+    if (dirty(v)) {
+      if (emptySigRule(prev, obj, where)) continue;
+      const kind = nameOf((isStream(obj) ? obj.dict : obj instanceof PDFDict ? obj : undefined)?.get(N('Type')));
+      const what = kind === 'Pages' ? `the page list (object ${v.objectNumber})` : kind === 'Page' ? `a page (object ${v.objectNumber})` : `object ${v.objectNumber}`;
+      say(`${what} was ${prev === undefined ? 'added' : 'modified'} and is used by ${where}`);
+      continue;
+    }
+    pushChildren(obj, pageNo.has(key) ? pageLabel(v) : where);
+  }
+  return { changes, remarks };
 }
 
 /* ------------------------------------------------------------------ verification */
@@ -534,24 +794,114 @@ export interface SignatureReport {
   intact: boolean;
   /** the signature covers the whole file (nothing was added after signing) */
   coversWholeDocument: boolean;
-  /** only validation data / time-stamps were added after it (allowed by PAdES) */
+  /** only validation data / time-stamps / signatures were added after it (allowed by PAdES) */
   laterChangesAreValidationData?: boolean;
-  /** the certificate was valid at signing time */
+  /** the certificate was valid at `validatedAt` */
   certificateValidAtSigning?: boolean;
-  /** RFC 3161 time-stamp of the signature (or the document time-stamp itself) */
-  timestamp?: { time: string; tsa?: string; valid: boolean };
+  /** the time the certificate and its chain were checked for, and where that time comes from */
+  validatedAt?: string;
+  timeSource?: 'trusted time-stamp' | 'trusted document time-stamp' | 'time-stamp (authority not checked)' | 'signer\'s claim' | 'now';
+  /** RFC 3161 time-stamp of the signature (or the document time-stamp itself); `trusted`: its authority chains to the trust list */
+  timestamp?: { time: string; tsa?: string; valid: boolean; trusted?: boolean };
   /** validation data for this signature is stored in the document (DSS) */
   ltv: boolean;
   trust: string;
   /** certificate chain to a trusted root, validity, revocation, qualified status */
   chain?: trust.ChainReport;
+  /** the signature is in the file, but a later change took its field out of the form */
+  removed?: boolean;
   problems: string[];
 }
 
+/**
+ * The /ByteRange of a signature must be [0 a b c] with the gap a…b being exactly this signature's
+ * /Contents string. Anything else lets unsigned bytes into the file between the two signed parts
+ * (signature wrapping). Returns the problem, or the signature value read from the gap.
+ */
+function signedRange(bytes: Uint8Array, br: PDFArray, contents: Uint8Array): { problem: string } | { a: number; b: number; end: number; value: Uint8Array } {
+  const items = br.asArray();
+  if (items.length !== 4) return { problem: `invalid byte range: a signature covers the file in two parts around its own value, this one names ${items.length / 2} part(s)` };
+  const n = items.map((x) => (x instanceof PDFNumber ? x.asNumber() : NaN));
+  if (n.some((x) => !Number.isSafeInteger(x) || x < 0)) return { problem: 'invalid byte range' };
+  const [start, a, b, c] = n;
+  if (start !== 0) return { problem: 'invalid byte range: the signed part does not start at the beginning of the file' };
+  if (!(a < b) || b + c > bytes.length) return { problem: 'invalid byte range' };
+  const notContents = { problem: 'invalid byte range: the part left out of the signature is not exactly the signature value (/Contents) — unsigned content sits inside the signed range' };
+  if (b - a < 2 || bytes[a] !== 0x3c || bytes[b - 1] !== 0x3e) return notContents;
+  const hexLen = b - a - 2;
+  const value = new Uint8Array(Math.ceil(hexLen / 2));
+  for (let i = 0; i < hexLen; i++) {
+    const ch = bytes[a + 1 + i];
+    const d = ch >= 0x30 && ch <= 0x39 ? ch - 0x30 : ch >= 0x41 && ch <= 0x46 ? ch - 0x37 : ch >= 0x61 && ch <= 0x66 ? ch - 0x57 : -1;
+    if (d < 0) return notContents;
+    value[i >> 1] |= i & 1 ? d : d << 4;
+  }
+  const trim = (u: Uint8Array) => { let e = u.length; while (e > 0 && u[e - 1] === 0) e--; return u.subarray(0, e); };
+  if (!sameBytes(trim(value), trim(contents))) return notContents;
+  return { a, b, end: b + c, value };
+}
+
+/** Every "/ByteRange [0 a b c]" written in the file whose gap is a hex string: the signatures the bytes hold, whatever the last revision says. */
+function rawByteRanges(bytes: Uint8Array): number[][] {
+  const out: number[][] = [];
+  const needle = '/ByteRange';
+  const B = (globalThis as any).Buffer;
+  const buf = B ? B.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : undefined;
+  const find = (from: number): number => {
+    if (buf) return buf.indexOf(needle, from, 'latin1');
+    for (let i = bytes.indexOf(0x2f, from); i >= 0; i = bytes.indexOf(0x2f, i + 1)) {
+      let k = 1;
+      while (k < needle.length && bytes[i + k] === needle.charCodeAt(k)) k++;
+      if (k === needle.length) return i;
+    }
+    return -1;
+  };
+  for (let i = find(0); i >= 0; i = find(i + needle.length)) {
+    const m = /^\/ByteRange\s*\[\s*(\d{1,15})\s+(\d{1,15})\s+(\d{1,15})\s+(\d{1,15})\s*\]/.exec(latin1(bytes.subarray(i, i + 120)));
+    if (!m) continue;
+    const [z, a, b, c] = m.slice(1).map(Number);
+    if (z !== 0 || !(a < b) || b + c > bytes.length || bytes[a] !== 0x3c || bytes[b - 1] !== 0x3e) continue;
+    out.push([z, a, b, c]);
+  }
+  return out;
+}
+
+interface FoundField { name: string; v: PDFDict; vRef?: PDFRef; fieldRef?: PDFRef; pageRef?: PDFRef }
+
+/** Signature fields with a value, read from the form tree without pdf-lib's form layer (which may create an AcroForm). */
+function signatureFields(doc: PDFDocument): FoundField[] {
+  const c = doc.context;
+  const out: FoundField[] = [];
+  const seen = new Set<PDFDict>();
+  const acro = doc.catalog.lookup(N('AcroForm'));
+  const top = acro instanceof PDFDict ? acro.lookup(N('Fields')) : undefined;
+  const visit = (item: unknown, names: string[], ft: string | undefined, depth: number) => {
+    const d = item instanceof PDFRef ? c.lookup(item) : item;
+    if (!(d instanceof PDFDict) || seen.has(d) || depth > 32) return;
+    seen.add(d);
+    const t = d.lookup(N('T'));
+    const path = t instanceof PDFString || t instanceof PDFHexString ? [...names, t.decodeText()] : names;
+    const type = nameOf(d.lookup(N('FT'))) ?? ft;
+    const vRaw = d.get(N('V'));
+    const v = d.lookup(N('V'));
+    if (type === 'Sig' && v instanceof PDFDict) {
+      const kid = d.lookup(N('Kids'));
+      const w = kid instanceof PDFArray && kid.size() ? kid.lookup(0) : d;
+      const p = w instanceof PDFDict ? w.get(N('P')) : undefined;
+      out.push({ name: path.join('.'), v, vRef: vRaw instanceof PDFRef ? vRaw : undefined, fieldRef: item instanceof PDFRef ? item : undefined, pageRef: p instanceof PDFRef ? p : undefined });
+    }
+    const kids = d.lookup(N('Kids'));
+    if (kids instanceof PDFArray) for (const k of kids.asArray()) visit(k, path, type, depth + 1);
+  };
+  if (top instanceof PDFArray) for (const f of top.asArray()) visit(f, [], undefined, 0);
+  return out;
+}
+
 export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki.Certificate[] } = {}): Promise<{ signatures: SignatureReport[]; summary: string; dss?: { certs: number; ocsps: number; crls: number }; trustList: number }> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any);
+  const load = (b: Uint8Array) => PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any);
+  const doc = await load(bytes);
   const roots = o.roots ?? [];
-  const reports: SignatureReport[] = [];
+  const now = new Date();
   const pages = doc.getPages();
   const dssDict = doc.catalog.lookupMaybe(PDFName.of('DSS'), PDFDict);
   const count = (k: string) => dssDict?.lookupMaybe(PDFName.of(k), PDFArray)?.size() ?? 0;
@@ -569,35 +919,112 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
   };
   const dssCerts = trust.parseCertificates(dssStreams('Certs')).certs;
   const dssRev = { ocsps: dssStreams('OCSPs'), crls: dssStreams('CRLs') };
-  const chainOf = (cert: forge.pki.Certificate, certs: forge.pki.Certificate[], extra: trust.Revocation, at: Date, timestamped: boolean) =>
-    trust.validateChain(cert, [...certs, ...dssCerts], roots, { ocsps: [...dssRev.ocsps, ...extra.ocsps], crls: [...dssRev.crls, ...extra.crls] }, at, timestamped);
+  const chainOf = (cert: forge.pki.Certificate, certs: forge.pki.Certificate[], extra: trust.Revocation, at: Date, timestamped: boolean, when?: string) =>
+    trust.validateChain(cert, [...certs, ...dssCerts], roots, { ocsps: [...dssRev.ocsps, ...extra.ocsps], crls: [...dssRev.crls, ...extra.crls] }, at, timestamped, when);
+
+  // the file as it is now and as it was when a signature was made: parsed apart from `doc`, whose form layer may add to it
+  let whole: Promise<PDFDocument> | undefined;
+  let lastRev: { end: number; doc: Promise<PDFDocument> } | undefined;
+  const wholeDoc = () => (whole ??= load(bytes));
+  const revision = (end: number) => {
+    if (end === bytes.length) return wholeDoc();
+    if (lastRev?.end !== end) lastRev = { end, doc: load(bytes.subarray(0, end)) };
+    return lastRev.doc;
+  };
+
+  /** The time-stamp authority of a token: its chain to the trust list and its right to time-stamp. */
+  const authority = (tokenDer: string, time: Date) => {
+    const sd = cms.parseSignedData(tokenDer);
+    const cert = sd.certs.find((c) => c.serialNumber.replace(/^0+/, '') === sd.signers[0]?.serial.replace(/^0+/, '')) ?? sd.certs[0];
+    if (!cert) return { trusted: false, why: 'its certificate is not in the time-stamp' };
+    const chain = chainOf(cert, sd.certs, { ocsps: [], crls: sd.crls }, time, true, 'at the time of the time-stamp');
+    const forStamping = cms.extKeyUsages(cert).includes(cms.EKU.timeStamping);
+    const why = !forStamping ? 'its certificate is not issued for time-stamping (no timeStamping extended key usage)' : chain.trusted ? undefined : chain.problems[0] ?? 'it does not chain to the trust list';
+    return { cert, chain, forStamping, trusted: chain.trusted && forStamping, why };
+  };
+
+  interface Item { name: string; v: PDFDict; vRef?: PDFRef; fieldRef?: PDFRef; page?: number; order: number; removed?: boolean }
+  const items: Item[] = [];
   let fields: any[] = [];
   try { fields = doc.getForm().getFields(); } catch { /* no form */ }
-  const sigEndByField = new Map<string, number>();
   for (const f of fields) {
     const d: PDFDict = f.acroField.dict;
     if (d.get(PDFName.of('FT')) !== PDFName.of('Sig')) continue;
     const v = d.lookup(PDFName.of('V'));
     if (!(v instanceof PDFDict)) continue;
+    const vRaw = d.get(PDFName.of('V'));
+    const pref = f.acroField.getWidgets()[0]?.P();
+    const pi = pref ? pages.findIndex((p) => p.ref === pref) : -1;
+    items.push({ name: f.getName(), v, vRef: vRaw instanceof PDFRef ? vRaw : undefined, fieldRef: f.acroField.ref, page: pi >= 0 ? pi + 1 : undefined, order: items.length });
+  }
+
+  // signatures the bytes hold but the last revision no longer shows: a later change dropped or replaced their field
+  {
+    const shown = new Set<string>();
+    for (const it of items) { const br = it.v.lookup(PDFName.of('ByteRange')); if (br instanceof PDFArray) shown.add(br.asArray().map(String).join(' ')); }
+    const hidden = rawByteRanges(bytes).filter((r) => !shown.has(r.join(' '))).sort((x, y) => x[2] + x[3] - (y[2] + y[3]));
+    const done = new Set<string>();
+    const holds = (d: PDFDocument, r: number[]) => signatureFields(d).find((x) => { const br = x.v.lookup(PDFName.of('ByteRange')); return br instanceof PDFArray && br.asArray().map(String).join(' ') === r.join(' '); });
+    for (const r of hidden) {
+      if (done.has(r.join(' '))) continue;
+      done.add(r.join(' '));
+      try {
+        // still a field's value in the last revision (the form layer above skipped it): an ordinary signature
+        const last = await wholeDoc();
+        const rev = holds(last, r) ? last : await revision(r[2] + r[3]);
+        const f = holds(rev, r);
+        if (!f) continue; // not the value of a signature field in its own revision: not a signature
+        const pi = f.pageRef ? rev.getPages().findIndex((p) => p.ref === f.pageRef) : -1;
+        items.push({ name: f.name, v: f.v, vRef: f.vRef, fieldRef: f.fieldRef, page: pi >= 0 ? pi + 1 : undefined, order: items.length, removed: rev !== last });
+      } catch { /* a revision that cannot be read holds no signature we could show */ }
+    }
+  }
+
+  /** document time-stamps from a trusted authority: what lies before their own value existed at that time */
+  const proven: { before: number; time: Date }[] = [];
+  const done: { order: number; rep: SignatureReport }[] = [];
+  const isStamp = (it: Item) => nameOf(it.v.lookup(PDFName.of('SubFilter'))) === 'ETSI.RFC3161';
+
+  for (const it of [...items.filter(isStamp), ...items.filter((x) => !isStamp(x))]) {
+    const v = it.v;
     const problems: string[] = [];
     const str = (k: string) => { const x = v.lookup(PDFName.of(k)); return x instanceof PDFString || x instanceof PDFHexString ? x.decodeText() : undefined; };
-    const subFilter = (v.lookup(PDFName.of('SubFilter')) as PDFName | undefined)?.decodeText?.();
+    const subFilter = nameOf(v.lookup(PDFName.of('SubFilter')));
     const kind: SignatureReport['kind'] = subFilter === 'ETSI.RFC3161' ? 'timestamp' : 'signature';
-    const rep: SignatureReport = { field: f.getName(), kind, intact: false, coversWholeDocument: false, ltv: false, trust: 'not checked against a trust list (UstaPDF has no certificate store)', problems, reason: str('Reason'), location: str('Location'), subFilter };
-    const widgets = f.acroField.getWidgets();
-    const pref = widgets[0]?.P();
-    if (pref) { const pi = pages.findIndex((p) => p.ref === pref); if (pi >= 0) rep.page = pi + 1; }
+    const rep: SignatureReport = { field: it.name, kind, intact: false, coversWholeDocument: false, ltv: false, trust: 'not checked against a trust list (UstaPDF has no certificate store)', problems, reason: str('Reason'), location: str('Location'), subFilter, page: it.page };
+    done.push({ order: it.order, rep });
+    if (it.removed) { rep.removed = true; rep.laterChangesAreValidationData = false; problems.push('a later change took this signature out of the document: its field was removed or given another value after signing'); }
     const br = v.lookup(PDFName.of('ByteRange'));
     const contents = v.lookup(PDFName.of('Contents'));
-    if (!(br instanceof PDFArray) || !(contents instanceof PDFHexString || contents instanceof PDFString)) { problems.push('malformed signature dictionary'); reports.push(rep); continue; }
-    const range = br.asArray().map((n) => (n as PDFNumber).asNumber());
-    if (range.length % 2 || range.some((n) => !Number.isFinite(n) || n < 0) || range[range.length - 2] + range[range.length - 1] > bytes.length) { problems.push('invalid byte range'); reports.push(rep); continue; }
-    const parts: Uint8Array[] = [];
-    for (let i = 0; i < range.length; i += 2) parts.push(bytes.subarray(range[i], range[i] + range[i + 1]));
-    const end = range[range.length - 2] + range[range.length - 1];
-    sigEndByField.set(f.getName(), end);
-    rep.coversWholeDocument = end === bytes.length;
+    if (!(br instanceof PDFArray) || !(contents instanceof PDFHexString || contents instanceof PDFString)) { problems.push('malformed signature dictionary'); continue; }
     const raw = contents.asBytes();
+    const sr = signedRange(bytes, br, raw);
+    if ('problem' in sr) { problems.push(sr.problem); continue; }
+    const { a, b, end } = sr;
+    const parts = [bytes.subarray(0, a), bytes.subarray(b, end)];
+    rep.coversWholeDocument = end === bytes.length && !it.removed;
+
+    // the dictionary that was signed is the one in the revision that ends where the signature ends;
+    // a later revision can give the same object number another /Reason, /ByteRange or /Contents
+    let later: { changes: string[]; remarks: string[] } | undefined;
+    if (end !== bytes.length) {
+      let rev: PDFDocument;
+      try { rev = await revision(end); } catch (e: any) { problems.push(`the signed revision could not be read (${e?.message ?? e})`); continue; }
+      if (!it.removed) {
+        let signedDict: unknown;
+        if (it.vRef) signedDict = rev.context.lookup(it.vRef);
+        else { const fd = it.fieldRef ? rev.context.lookup(it.fieldRef) : undefined; signedDict = fd instanceof PDFDict ? fd.lookup(PDFName.of('V')) : undefined; }
+        if (!(signedDict instanceof PDFDict) || signedDict.toString() !== v.toString()) {
+          problems.push('the signature dictionary is not the one that was signed: a later change replaced it');
+          rep.laterChangesAreValidationData = false;
+          continue;
+        }
+        try { later = compareRevisions(rev, await wholeDoc()); } catch (e: any) { later = { changes: [`later revisions could not be compared (${e?.message ?? e})`], remarks: [] }; }
+        // and a reader must be shown the very objects that were compared (xref.ts)
+        try { later.changes.push(...await xrefProblems(bytes, end, (await wholeDoc()).context)); } catch (e: any) { later.changes.push(`the cross-reference tables could not be checked (${e?.message ?? e})`); }
+      }
+    }
+
     if (vri) {
       try {
         const keyBytes = kind === 'timestamp' ? stripDer(raw) : latin1(raw);
@@ -606,7 +1033,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
     }
     if (!rep.ltv && dss && (dss.ocsps + dss.crls > 0 || dss.certs > 0)) rep.ltv = true;
     try {
-      const der = stripDer(raw);
+      const der = stripDer(sr.value);
       if (kind === 'timestamp') {
         const ts = cms.checkTimestamp(der, await (async () => { const mi = cms.timestampImprintOid(der); return cms.DIGESTS[mi] ? { hash: await cms.digestBytes(mi, parts) } : { hash: '' }; })());
         rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
@@ -614,64 +1041,90 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
         rep.signer = ts.tsa;
         rep.intact = ts.imprintMatches && ts.signatureValid;
         problems.push(...ts.problems);
-        const sd = cms.parseSignedData(der);
-        const tsaCert = sd.certs.find((c) => c.serialNumber.replace(/^0+/, '') === sd.signers[0]?.serial.replace(/^0+/, '')) ?? sd.certs[0];
-        if (tsaCert) {
-          rep.certificate = certInfo(tsaCert);
-          rep.chain = chainOf(tsaCert, sd.certs, { ocsps: [], crls: sd.crls }, ts.time, true);
-          rep.trust = `time-stamp authority ${rep.chain.summary}`;
+        const tsa = authority(der, ts.time);
+        if (tsa.cert && tsa.chain) {
+          rep.certificate = certInfo(tsa.cert);
+          rep.chain = tsa.chain;
+          rep.trust = `time-stamp authority ${tsa.chain.summary}`;
+          rep.timestamp.trusted = tsa.trusted;
+          if (roots.length && !tsa.forStamping) problems.push('the time-stamp authority\'s certificate is not issued for time-stamping');
+          if (rep.intact && tsa.trusted && !it.removed) proven.push({ before: a, time: ts.time });
         } else rep.trust = 'time-stamp authority certificate not found';
-        reports.push(rep);
-        continue;
+      } else if (subFilter && !/pkcs7\.detached|CAdES\.detached/i.test(subFilter)) {
+        problems.push(`signature format ${subFilter} is not supported by the verifier`);
+      } else {
+        const sd = cms.parseSignedData(der);
+        const si = sd.signers[0];
+        if (!si) { problems.push('no signer information'); continue; }
+        const r = cms.verifySignerInfo(si, sd.certs, cms.DIGESTS[si.digestOid] ? { digest: await cms.digestBytes(si.digestOid, parts) } : '');
+        problems.push(...r.problems);
+        if (!r.cert) continue;
+        const cert = r.cert;
+        rep.certificate = certInfo(cert);
+        rep.signer = cert.subject.getField('CN') ? utf8(cert.subject.getField('CN').value) : rep.certificate.subject;
+        if (!r.digestMatches) problems.push('the signed content does not match the signature (document modified)');
+        if (!r.signatureValid) problems.push('the cryptographic signature is invalid');
+        rep.intact = r.digestMatches && r.signatureValid;
+        if (r.signingTime) rep.signedAt = r.signingTime.toISOString();
+        const tok = cms.attrValues(si.unsignedAttrs, cms.OID.signatureTimeStamp)[0];
+        let stampTrust: ReturnType<typeof authority> | undefined;
+        if (tok) {
+          try {
+            const tokDer = cms.der(tok);
+            const ts = cms.checkTimestamp(tokDer, { content: si.signature });
+            rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
+            if (!rep.timestamp.valid) problems.push(...ts.problems.map((p) => `time-stamp: ${p}`));
+            else {
+              problems.push(...ts.problems.filter((p) => /weak digest/.test(p)).map((p) => `time-stamp: ${p}`));
+              stampTrust = authority(tokDer, ts.time);
+              rep.timestamp.trusted = stampTrust.trusted;
+            }
+          } catch (e: any) { problems.push(`time-stamp: ${e?.message ?? e}`); }
+        }
+        if (!rep.signedAt) { const m = str('M'); if (m) rep.signedAt = m; }
+        // The time the certificate is checked for. A time-stamp counts on cryptography alone only while
+        // there is no trust list; with one, the time must come from an authority that chains to it —
+        // otherwise anyone could date a signature before its certificate was revoked or expired.
+        let at: Date, proved = false, say: string;
+        if (roots.length) {
+          const cover = proven.filter((p) => p.before >= end).sort((x, y) => x.time.getTime() - y.time.getTime())[0];
+          if (rep.timestamp?.valid && stampTrust?.trusted) { at = new Date(rep.timestamp.time); proved = true; rep.timeSource = 'trusted time-stamp'; say = 'signing time proven by a time-stamp from a trusted authority'; }
+          else if (cover) { at = cover.time; proved = true; rep.timeSource = 'trusted document time-stamp'; say = `existence at ${cover.time.toISOString()} proven by a document time-stamp from a trusted authority`; }
+          else {
+            at = now; rep.timeSource = 'now';
+            say = rep.timestamp?.valid ? `the time-stamp is not from a trusted authority (${stampTrust?.why ?? 'not checked'}), so the certificate was checked as of now, not as of the claimed signing time` : 'no trusted time-stamp: the signing time is the signer\'s own claim, so the certificate was checked as of now';
+          }
+        } else {
+          const atStr = rep.timestamp?.valid ? rep.timestamp.time : rep.signedAt;
+          at = atStr && !atStr.startsWith('D:') ? new Date(atStr) : now;
+          proved = !!rep.timestamp?.valid;
+          rep.timeSource = rep.timestamp?.valid ? 'time-stamp (authority not checked)' : 'signer\'s claim';
+          say = rep.timestamp?.valid ? 'the signing time comes from a time-stamp whose authority was not checked (no trust list): not a trusted source' : 'the signing time is the signer\'s own claim: not a trusted source';
+        }
+        if (Number.isNaN(at.getTime())) at = now;
+        rep.validatedAt = at.toISOString();
+        const when = rep.timeSource === 'now' ? 'now' : 'at signing time';
+        rep.certificateValidAtSigning = at >= cert.validity.notBefore && at <= cert.validity.notAfter;
+        if (!rep.certificateValidAtSigning) problems.push(rep.timeSource === 'now' ? `the certificate is not valid now (${cert.validity.notBefore.toISOString().slice(0, 10)} – ${cert.validity.notAfter.toISOString().slice(0, 10)}) and no trusted time-stamp proves when the document was signed` : 'the certificate was not valid at signing time');
+        const arch = trust.archivedRevocation(si);
+        rep.chain = chainOf(cert, sd.certs, { ocsps: arch.ocsps, crls: [...sd.crls, ...arch.crls] }, at, proved, when);
+        rep.trust = rep.certificate.selfSigned && !rep.chain.trusted ? 'self-signed certificate: proves the document is unchanged, but not who signed it' : rep.chain.summary;
+        if (rep.chain.qualified !== 'not marked as qualified') rep.trust += ` · ${rep.chain.qualified} certificate`;
+        rep.trust += ` · ${say}`;
+        if (roots.length && !rep.chain.trusted) problems.push(...rep.chain.problems.filter((p) => !problems.includes(p)));
       }
-      if (subFilter && !/pkcs7\.detached|CAdES\.detached/i.test(subFilter)) { problems.push(`signature format ${subFilter} is not supported by the verifier`); reports.push(rep); continue; }
-      const sd = cms.parseSignedData(der);
-      const si = sd.signers[0];
-      if (!si) { problems.push('no signer information'); reports.push(rep); continue; }
-      const r = cms.verifySignerInfo(si, sd.certs, cms.DIGESTS[si.digestOid] ? { digest: await cms.digestBytes(si.digestOid, parts) } : '');
-      problems.push(...r.problems);
-      if (!r.cert) { reports.push(rep); continue; }
-      const cert = r.cert;
-      rep.certificate = certInfo(cert);
-      rep.signer = cert.subject.getField('CN') ? utf8(cert.subject.getField('CN').value) : rep.certificate.subject;
-      if (!r.digestMatches) problems.push('the signed content does not match the signature (document modified)');
-      if (!r.signatureValid) problems.push('the cryptographic signature is invalid');
-      rep.intact = r.digestMatches && r.signatureValid;
-      if (r.signingTime) rep.signedAt = r.signingTime.toISOString();
-      const tok = cms.attrValues(si.unsignedAttrs, cms.OID.signatureTimeStamp)[0];
-      if (tok) {
-        try {
-          const ts = cms.checkTimestamp(cms.der(tok), { content: si.signature });
-          rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
-          if (!rep.timestamp.valid) problems.push(...ts.problems.map((p) => `time-stamp: ${p}`));
-        } catch (e: any) { problems.push(`time-stamp: ${e?.message ?? e}`); }
-      }
-      if (!rep.signedAt) { const m = str('M'); if (m) rep.signedAt = m; }
-      const atStr = rep.timestamp?.valid ? rep.timestamp.time : rep.signedAt;
-      const at = atStr && !atStr.startsWith('D:') ? new Date(atStr) : new Date();
-      rep.certificateValidAtSigning = at >= cert.validity.notBefore && at <= cert.validity.notAfter;
-      if (!rep.certificateValidAtSigning) problems.push('the certificate was not valid at signing time');
-      const arch = trust.archivedRevocation(si);
-      rep.chain = chainOf(cert, sd.certs, { ocsps: arch.ocsps, crls: [...sd.crls, ...arch.crls] }, at, !!rep.timestamp?.valid);
-      rep.trust = rep.certificate.selfSigned && !rep.chain.trusted ? 'self-signed certificate: proves the document is unchanged, but not who signed it' : rep.chain.summary;
-      if (rep.chain.qualified !== 'not marked as qualified') rep.trust += ` · ${rep.chain.qualified} certificate`;
-      if (roots.length && !rep.chain.trusted) problems.push(...rep.chain.problems.filter((p) => !problems.includes(p)));
     } catch (e: any) {
       problems.push(`could not parse the signature: ${e?.message ?? e}`);
     }
-    reports.push(rep);
+    // what was appended after the signature: later signatures, validation data (DSS) and
+    // document time-stamps are allowed (PAdES); anything else means the document changed
+    if (later) {
+      rep.laterChangesAreValidationData = !later.changes.length;
+      if (later.changes.length) problems.push(`the document was changed after this signature: ${later.changes.slice(0, 4).join('; ')}${later.changes.length > 4 ? ` (+${later.changes.length - 4} more)` : ''}`);
+      problems.push(...later.remarks.slice(0, 4));
+    }
   }
-  // what was appended after each signature: later signatures, validation data (DSS) and
-  // document time-stamps are allowed (PAdES); anything else means the document changed
-  for (const r of reports) {
-    if (r.coversWholeDocument) continue;
-    const end = sigEndByField.get(r.field) ?? 0;
-    let changes: string[];
-    try { changes = await changesSince(bytes, end); } catch (e: any) { changes = [`later revisions could not be compared (${e?.message ?? e})`]; }
-    r.laterChangesAreValidationData = !changes.length;
-    if (!changes.length) continue;
-    r.problems.push(`the document was changed after this signature: ${changes.slice(0, 4).join('; ')}${changes.length > 4 ? ` (+${changes.length - 4} more)` : ''}`);
-  }
+  const reports = done.sort((x, y) => x.order - y.order).map((d) => d.rep);
   const sigs = reports.filter((r) => r.kind === 'signature');
   const ok = sigs.filter((r) => r.intact).length;
   const ts = reports.filter((r) => r.kind === 'timestamp');
@@ -681,7 +1134,8 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
       ts.length ? `${ts.length} document time-stamp(s)${ts.every((t) => t.intact) ? ', valid' : ', not all valid'}.` : '',
       sigs.some((r) => r.timestamp?.valid) ? 'Time-stamped by a TSA.' : '',
       dss ? `Long-term validation data present (${dss.certs} certificate(s), ${dss.ocsps} OCSP, ${dss.crls} CRL).` : '',
-      reports.some((r) => r.intact && !r.coversWholeDocument && !r.laterChangesAreValidationData) ? 'Some signatures do not cover later changes.' : '',
+      reports.some((r) => r.removed) ? 'A later change removed a signature from the document.' : '',
+      reports.some((r) => !r.removed && !r.coversWholeDocument && r.laterChangesAreValidationData === false) ? 'The document was changed after some signatures.' : '',
       roots.length ? `Trust: ${sigs.filter((r) => r.chain?.trusted).length}/${sigs.length} signer(s) chain to the trust list (${roots.length} root(s)).` : 'No trust list configured: certificate chains were not anchored.',
     ].filter(Boolean).join(' ');
   return { signatures: reports, summary, dss, trustList: roots.length };

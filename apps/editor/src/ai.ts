@@ -9,7 +9,7 @@ import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
 import { fileBytes, h, pickFiles } from './ui';
-import { PLAN_PROMPT, PLAN_SPEC, PLAN_TOOL, readPlan, refusal, type PlanStep } from './ai-plan';
+import { askedCalls, PLAN_PROMPT, PLAN_SPEC, PLAN_TOOL, readPlan, refusal, type AskedCall, type PlanStep } from './ai-plan';
 
 interface Provider {
   id: string;
@@ -293,6 +293,36 @@ export function mountAi(): HTMLElement {
     });
   }
 
+  /** One call that writes a file, removes for good or signs: shown with its real arguments, and asked. */
+  function askCall(calls: AskedCall[]): Promise<boolean> {
+    const yes = h('button', { class: 'primary' }, tr ? 'İzin ver' : 'Allow') as HTMLButtonElement;
+    const no = h('button', {}, tr ? 'Vazgeç' : 'Cancel') as HTMLButtonElement;
+    const state = h('span', { class: 'planstate' });
+    const card = h('div', { class: 'msgb plan' },
+      h('div', { class: 'plantitle' }, tr ? '⚠ Yapay zekâ şunu yapmak istiyor' : '⚠ The assistant wants to do this'),
+      ...calls.flatMap((c) => [
+        h('div', {}, h('b', {}, toolTitle(c.tool, c.tool)),
+          ...(c.irreversible ? [' ', h('span', { class: 'planmark final' }, tr ? 'geri alınamaz' : 'cannot be undone')] : []),
+          ...(c.writes ? [' ', h('span', { class: 'planmark' }, tr ? 'dosyaya yazar' : 'writes a file')] : [])),
+        h('pre', { class: 'planargs' }, c.args),
+      ]),
+      h('div', { class: 'row' }, yes, no, state));
+    chat.append(card);
+    chat.scrollTop = chat.scrollHeight;
+    return new Promise((done) => {
+      const answer = (ok: boolean) => {
+        answerPlan = undefined;
+        yes.remove();
+        no.remove();
+        state.textContent = ok ? (tr ? '✓ İzin verildi' : '✓ Allowed') : (tr ? '✗ Vazgeçildi' : '✗ Cancelled');
+        done(ok);
+      };
+      answerPlan = answer;
+      yes.onclick = () => answer(true);
+      no.onclick = () => answer(false);
+    });
+  }
+
   async function send() {
     const text = input.value.trim();
     if (!text || running) return;
@@ -365,8 +395,10 @@ export function mountAi(): HTMLElement {
           const tb = bubble('tool', `⚙ ${toolTitle(block.name, block.name)}…`);
           let r: ToolResult;
           const held = planFirst && !block.invalid ? refusal(block.name, block.input, approved) : undefined;
+          const asked = block.invalid || held ? [] : askedCalls(block.name, block.input);
           if (block.invalid) r = { text: block.invalid, isError: true };
           else if (held) r = { text: held, isError: true };
+          else if (asked.length && !(await askCall(asked))) r = { text: 'Not done: the user was shown this call and said no. Change nothing; ask briefly what they would like instead.', isError: true };
           else if (block.name === 'show_page') {
             const a = block.input as any;
             try {
@@ -378,7 +410,7 @@ export function mountAi(): HTMLElement {
               r = { text: e?.message ?? String(e), isError: true };
             }
           } else {
-            r = await recorded(block.name, block.input, () => logged('ai', block.name, block.input, () => callTool(block.name, block.input, { ...ctx, readScope: readScope() })));
+            r = await recorded(block.name, block.input, () => logged('ai', block.name, block.input, () => callTool(block.name, block.input, { ...ctx, readScope: readScope(), ownTsaOnly: true })));
           }
           tb.textContent = `${r.isError ? '✗' : '✓'} ${toolTitle(block.name, block.name)} — ${r.text.split('\n')[0].slice(0, 160)}`;
           tb.classList.toggle('err', !!r.isError);

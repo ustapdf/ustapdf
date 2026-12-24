@@ -1,9 +1,11 @@
 import { promises as fsp, existsSync } from 'node:fs';
+import { nodeHttp } from './nethttp.js';
 import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { veraPdfValidator } from './verapdf.js';
 import { windowsCertStore } from './certstore.js';
 import { pkcs11CertStore } from './pkcs11.js';
@@ -79,17 +81,41 @@ export interface FileHostOptions {
   sandbox?: boolean;
 }
 
+/** File names the system can run or load on its own. */
+const RUNNABLE = /\.(exe|com|scr|pif|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|mjs|cjs|wsf|wsh|hta|msi|msp|dll|sys|cpl|lnk|url|reg|inf|jar|sh|bash|zsh|fish|command|py|pl|rb|php|desktop|service|plist|app|scf|appref-ms|application|gadget|chm)$/i;
+/** Folders whose files run when the user logs in. */
+const AUTOSTART = /[\\/](Start Menu[\\/]Programs[\\/]Startup|LaunchAgents|LaunchDaemons|autostart|systemd[\\/]user)[\\/]/i;
+
 export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
   const root = path.resolve(o.root);
+  const outside = (r: string) => { const rel = path.relative(root, r); return rel.startsWith('..') || path.isAbsolute(rel); };
   const resolve = (p: string) => {
-    if (!p) throw new PdfToolError('Empty path');
-    let r = p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p;
+    if (!p || p.includes('\0')) throw new PdfToolError('Empty path');
+    // a network share or a device path makes Windows log in to another machine with the user's account
+    if (/^[\\/]{2}/.test(p)) throw new PdfToolError(`Network and device paths are not opened: ${p}`, { next: 'copy the file to a local folder, or map the share to a drive letter' });
+    // "~" alone or "~/…" is the home folder; a name that merely begins with "~" is a name
+    let r = p === '~' || /^~[\\/]/.test(p) ? path.join(os.homedir(), p.slice(1)) : p;
     r = path.resolve(root, r);
-    if (o.sandbox) {
-      const rel = path.relative(root, r);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) throw new PdfToolError(`Path "${p}" is outside the allowed folder ${root}`);
-    }
+    if (/^[\\/]{2}/.test(r)) throw new PdfToolError(`Network and device paths are not opened: ${p}`);
+    if (o.sandbox && outside(r)) throw new PdfToolError(`Path "${p}" is outside the allowed folder ${root}`);
     return r;
+  };
+  /** With the sandbox on: the real place a path leads to (links and junctions followed) must be inside the folder too. */
+  const confined = async (r: string, p: string) => {
+    if (!o.sandbox) return;
+    const realRoot = await fsp.realpath(root).catch(() => root);
+    let cur = r;
+    for (;;) {
+      const real = await fsp.realpath(cur).catch(() => undefined);
+      if (real) {
+        const rel = path.relative(realRoot, path.join(real, path.relative(cur, r)));
+        if (rel.startsWith('..') || path.isAbsolute(rel)) throw new PdfToolError(`Path "${p}" leads outside the allowed folder ${root}`);
+        return;
+      }
+      const up = path.dirname(cur);
+      if (up === cur) return;
+      cur = up;
+    }
   };
   return {
     root,
@@ -97,6 +123,7 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
     basename: (p) => path.basename(p),
     async read(p) {
       const r = resolve(p);
+      await confined(r, p);
       try {
         return new Uint8Array(await fsp.readFile(r));
       } catch (e: any) {
@@ -106,15 +133,22 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
     },
     async write(p, bytes) {
       const r = resolve(p);
+      await confined(r, p);
+      // UstaPDF writes documents, pictures and data: never a program, a script or a settings file that the system runs
+      const name = path.basename(r);
+      if (RUNNABLE.test(name) || name.startsWith('.') || AUTOSTART.test(r)) {
+        throw new PdfToolError(`UstaPDF does not write this kind of file: ${name}`, { why: 'programs, scripts, shortcuts and hidden settings files can run on their own; a document must not be able to plant one', next: 'give a document, picture or data file name' });
+      }
       await fsp.mkdir(path.dirname(r), { recursive: true });
-      // atomic-ish write: temp file then rename, so a crash never leaves a half-written PDF
-      const tmp = `${r}.${process.pid}.tmp`;
-      await fsp.writeFile(tmp, bytes);
-      await fsp.rename(tmp, r);
+      // atomic-ish write: a new temp file (never one that is already there) then rename, so a crash never leaves a half-written PDF
+      const tmp = `${r}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+      await fsp.writeFile(tmp, bytes, { flag: 'wx' });
+      await fsp.rename(tmp, r).catch(async (e) => { await fsp.rm(tmp, { force: true }); throw e; });
       return r;
     },
     async list(dir, pattern) {
       const r = resolve(dir || '.');
+      await confined(r, dir || '.');
       const entries = await fsp.readdir(r, { withFileTypes: true });
       return entries.filter((e) => e.isFile() && (!pattern || pattern.test(e.name))).map((e) => path.join(r, e.name));
     },
@@ -135,6 +169,14 @@ async function nodeOcr(image: Uint8Array, lang: string): Promise<OcrWord[]> {
     }
   }
   const T = tesseract.default ?? tesseract;
+  // the language names a download and a file: only language codes, a few of them, in one order
+  if (!/^[a-z]{3}(_[a-z]{3,8})?(\+[a-z]{3}(_[a-z]{3,8})?){0,5}$/i.test(lang)) throw new PdfToolError(`Unknown OCR language "${lang}"`, { next: 'give language codes such as tur, eng or tur+eng' });
+  lang = [...new Set(lang.toLowerCase().split('+'))].sort().join('+');
+  if (!workers.has(lang) && workers.size >= 4) {
+    const [oldest, w] = workers.entries().next().value!;
+    workers.delete(oldest);
+    void w.then((x: any) => x.terminate(), () => {});
+  }
   if (!workers.has(lang)) {
     // USTAPDF_TESSDATA: language data shipped with the install (Docker image); else the cache
     const cachePath = process.env.USTAPDF_TESSDATA ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'tessdata');
@@ -174,6 +216,7 @@ export async function nodeEngine(): Promise<Engine> {
       const img = new canvasMod.Image();
       img.src = Buffer.from(bytes);
       if (!img.width) throw new Error('This image format cannot be read here');
+      if (img.width * img.height > 200e6) throw new PdfToolError(`The picture is too large to open (${img.width} × ${img.height})`);
       const canvas = canvasMod.createCanvas(img.width, img.height);
       const c = canvas.getContext('2d');
       c.drawImage(img, 0, 0);
@@ -206,6 +249,14 @@ function findSoffice(): string | undefined {
 }
 
 /** Office → PDF with a local LibreOffice (exact layout, charts, .doc/.odt/.rtf…). */
+/** File kinds handed to LibreOffice. */
+const OFFICE_EXT = /\.(docx?|docm|dotx?|rtf|odt|ott|xlsx?|xlsm|xltx?|ods|ots|csv|pptx?|pptm|ppsx?|potx?|odp|otp|txt)$/i;
+/** The environment for a helper program: what it needs to start, none of UstaPDF's settings, keys or PINs. */
+export function plainEnv(): NodeJS.ProcessEnv {
+  const keep = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|COMMONPROGRAMFILES|LANG|LC_[A-Z]+|TZ|USER|USERNAME|LOGNAME|SHELL|XDG_[A-Z_]+|JAVA_HOME|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS)$/i;
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => keep.test(k)));
+}
+
 export function libreOfficeConverter(): OfficeConverter {
   let exe: string | undefined | null = null;
   let queue: Promise<unknown> = Promise.resolve();
@@ -219,12 +270,13 @@ export function libreOfficeConverter(): OfficeConverter {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-office-'));
         try {
           const safe = name.replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'document';
+          if (!OFFICE_EXT.test(safe)) throw new PdfToolError(`LibreOffice is not used for this kind of file: ${safe}`);
           const input = path.join(dir, safe);
           await fsp.writeFile(input, bytes);
           const profile = pathToFileURL(path.join(dir, 'profile')).href;
           await new Promise<void>((resolve, reject) => {
             execFile(soffice, ['--headless', '--norestore', '--nologo', '--nolockcheck', `-env:UserInstallation=${profile}`, '--convert-to', 'pdf', '--outdir', dir, input],
-              { timeout: 180_000, windowsHide: true }, (err, _out, stderr) => (err ? reject(new Error(stderr?.trim() || err.message)) : resolve()));
+              { timeout: 180_000, windowsHide: true, cwd: dir, env: plainEnv() }, (err, _out, stderr) => (err ? reject(new Error(stderr?.trim() || err.message)) : resolve()));
           });
           const out = path.join(dir, safe.replace(/\.[^.]+$/, '') + '.pdf');
           if (!existsSync(out)) throw new Error('LibreOffice produced no PDF');
@@ -264,6 +316,11 @@ export function nodeWorkflows(file = workflowsPath()): WorkflowStore {
   });
 }
 
+/** Two addresses of the same service (scheme, host, port and path), whatever login or query they carry. */
+export function sameServer(a: string, b: string): boolean {
+  try { const x = new URL(a), y = new URL(b); return x.protocol === y.protocol && x.host === y.host && x.pathname === y.pathname; } catch { return false; }
+}
+
 export interface NodeContextOptions extends Partial<FileHostOptions> { origin?: string; workflows?: WorkflowStore }
 
 export async function createNodeContext(o: NodeContextOptions = {}): Promise<ToolContext> {
@@ -300,6 +357,8 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
     } : undefined,
     tsa: process.env.USTAPDF_TSA_URL ? { url: process.env.USTAPDF_TSA_URL, username: process.env.USTAPDF_TSA_USER || undefined, password: process.env.USTAPDF_TSA_PASSWORD || undefined } : undefined,
     workflows: o.workflows ?? nodeWorkflows(),
+    // time-stamp servers and revocation data: no request to this machine or to link-local addresses, also after a redirect
+    http: nodeHttp({ trusted: (u) => !!process.env.USTAPDF_TSA_URL && sameServer(u, process.env.USTAPDF_TSA_URL) }),
     origin: o.origin ?? 'mcp',
   };
 }

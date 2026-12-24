@@ -9,6 +9,8 @@
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { availableTools, callTool, isPdf, PdfToolError, toBase64, toolJsonSchema, Workspace, type FileHost, type ToolContext, type ToolDef, type ToolResult } from '@ustapdf/core';
+import { nodeHttp } from './nethttp.js';
+import { nodeFonts, sameServer } from './host.js';
 import type { ApiAuth } from './auth.js';
 
 const MAX_BODY = 200 * 1024 * 1024;
@@ -26,7 +28,8 @@ class MemoryFiles implements FileHost {
   async write(p: string, bytes: Uint8Array) { const n = this.basename(p); this.out.set(n, bytes); return n; }
 }
 
-interface Job { id: string; status: 'running' | 'done' | 'failed'; created: number; result?: unknown; pdf?: Uint8Array; name?: string }
+interface Job { id: string; status: 'running' | 'done' | 'failed'; created: number; owner?: string; result?: unknown; pdf?: Uint8Array; name?: string }
+const MAX_JOBS = 100;
 
 export interface RestOptions {
   toolset?: string;
@@ -35,21 +38,36 @@ export interface RestOptions {
 }
 
 export function createRestApi(base: ToolContext, o: RestOptions) {
+  const apiCertStore = /^(1|true|yes)$/i.test(process.env.USTAPDF_API_CERTSTORE ?? '');
   const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const list = availableTools({ files: true, engine: !!base.engine, ocr: !!base.engine?.ocr })
     .filter((t) => !cats || cats.has(t.category) || t.category === 'document')
     // tools about the server's own state make no sense per request
-    .filter((t) => !['list_documents', 'select_document', 'close_document', 'undo', 'redo', 'get_history', 'batch_process', 'save_workflow', 'delete_workflow'].includes(t.name));
+    .filter((t) => !['list_documents', 'select_document', 'close_document', 'undo', 'redo', 'get_history', 'batch_process', 'save_workflow', 'delete_workflow', 'list_workflows', 'run_workflow', 'search_folder'].includes(t.name))
+    // signing with the certificates of the machine the server runs on is the operator's to switch on
+    .filter((t) => base.certStore && apiCertStore ? true : t.name !== 'list_signing_certificates');
+  // a request is someone else's: it gets the engine and the fonts shipped with UstaPDF, its own uploads as files,
+  // and network access to public addresses only. Nothing of the operator's is passed on unless named here.
+  const publicHttp = nodeHttp({ publicOnly: true, trusted: (u) => !!base.tsa?.url && sameServer(u, base.tsa.url) });
   const byName = new Map(list.map((t) => [t.name, t]));
   const jobs = new Map<string, Job>();
+  const purge = () => { for (const [id, j] of jobs) if (Date.now() - j.created > 3600e3) jobs.delete(id); };
+  setInterval(purge, 10 * 60e3).unref();
 
-  async function run(tool: ToolDef, args: Record<string, unknown>, uploads: Map<string, Uint8Array>, main?: { name: string; bytes: Uint8Array; password?: string }) {
+  async function run(tool: ToolDef, args: Record<string, unknown>, uploads: Map<string, Uint8Array>, main: { name: string; bytes: Uint8Array; password?: string } | undefined, allows: (t: string) => boolean) {
     const files = new MemoryFiles(uploads);
-    const ctx: ToolContext = { ...base, ws: new Workspace(), files, origin: 'api', readScope: undefined };
+    const ctx: ToolContext = {
+      ws: new Workspace(), files, origin: 'api', backups: false,
+      engine: base.engine, validator: base.validator, office: base.office, trustRoots: base.trustRoots, tsa: base.tsa,
+      fonts: nodeFonts(files), // a font named by a path is one of the uploads, never a file of the server
+      http: publicHttp,
+      certStore: apiCertStore ? base.certStore : undefined,
+      allow: (t) => byName.has(t) && allows(t), // also for the steps of a pipeline
+    };
     // the uploaded "file" is the document to work on only for tools that take one
     const takesDoc = 'doc' in ((toolJsonSchema(tool) as any).properties ?? {});
     if (main && takesDoc && isPdf(main.bytes)) {
-      const r = await callTool('open_pdf', { base64: toBase64(main.bytes), name: main.name, ...(main.password ? { password: main.password } : {}) }, ctx);
+      const r = await callTool('open_pdf', { base64: toBase64(main.bytes), name: main.name, ...(main.password ? { password: main.password } : {}) }, { ...ctx, allow: undefined }); // loading the upload is the request itself, not a tool the key chose
       if (r.isError) return { r, ctx, files, changed: false };
     }
     const v0 = ctx.ws.list().map((d) => `${d.id}:${d.version}`).join();
@@ -137,8 +155,9 @@ curl -H 'Content-Type: application/json' -d '{"args":{"query":"IBAN"},"file":"'$
 
     if (req.method === 'GET' && path === 'tools') { send(200, list.filter((t) => who.allows(t.name)).map((t) => ({ name: t.name, title: t.title, category: t.category, description: t.description, input: toolJsonSchema(t) }))); return true; }
     if (req.method === 'GET' && path.startsWith('jobs/')) {
+      purge();
       const j = jobs.get(path.slice(5));
-      if (!j) { send(404, { ok: false, text: 'No such job (jobs are kept for an hour)' }); return true; }
+      if (!j || j.owner !== who.name) { send(404, { ok: false, text: 'No such job (jobs are kept for an hour)' }); return true; }
       if (j.status === 'done' && j.pdf && wantsPdf(req, url)) { sendPdf(res, j.name!, j.pdf); return true; }
       send(200, { id: j.id, status: j.status, result: j.result });
       return true;
@@ -150,11 +169,12 @@ curl -H 'Content-Type: application/json' -d '{"args":{"query":"IBAN"},"file":"'$
     let input: Awaited<ReturnType<typeof parseRequest>>;
     try { input = await parseRequest(req); } catch (e: any) { send(400, { ok: false, text: e?.message ?? String(e) }); return true; }
 
-    const go = () => run(tool, input.args, input.uploads, input.main);
+    const go = () => run(tool, input.args, input.uploads, input.main, who.allows);
     if (/^(1|true)$/i.test(url.searchParams.get('async') ?? '')) {
-      const job: Job = { id: randomUUID(), status: 'running', created: Date.now() };
+      purge();
+      if (jobs.size >= MAX_JOBS) { send(429, { ok: false, text: 'Too many jobs are waiting; try again later' }, { 'retry-after': '60' }); return true; }
+      const job: Job = { id: randomUUID(), status: 'running', created: Date.now(), owner: who.name };
       jobs.set(job.id, job);
-      for (const [id, j] of jobs) if (Date.now() - j.created > 3600e3) jobs.delete(id);
       go().then((x) => { const r = result(x); job.status = x.r.isError ? 'failed' : 'done'; job.result = r.body; job.pdf = r.pdf?.bytes; job.name = r.pdf?.name; },
         (e) => { job.status = 'failed'; job.result = { ok: false, text: e?.message ?? String(e) }; });
       send(202, { id: job.id, status: 'running', statusUrl: `/api/v1/jobs/${job.id}` }, { location: `/api/v1/jobs/${job.id}` });

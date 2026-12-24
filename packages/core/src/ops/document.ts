@@ -6,6 +6,7 @@ import { pageFrame, parsePages, PdfToolError, round } from '../util.js';
 import { collectGarbage, load, save, loadToRead, restrictedError } from './common.js';
 import { allowsEverything, findRestrictions } from '../restrict.js';
 import { saveEncrypted } from './seal.js';
+import { scriptSites } from './scripts.js';
 
 const dec = (o: unknown) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : o instanceof PDFName ? o.decodeText() : undefined);
 
@@ -323,36 +324,51 @@ export async function isEncrypted(bytes: Uint8Array): Promise<boolean> {
 /**
  * Remove hidden or risky content: document metadata, XMP, JavaScript, auto actions,
  * embedded files and (optionally) comments.
+ *
+ * metadata: every entry of the document information (also dates and entries a program made up), the
+ * XMP of the document and of every object in it (pages, pictures, fonts …), private data of the
+ * programs that made it (/PieceInfo) and page thumbnails, which can show a page as it once was.
+ * javascript: everything show_javascript lists, taken from the same walk (scriptSites), with the
+ * calculation order and the XFA form (XML with scripts of its own). Actions that only navigate stay.
  */
 export async function sanitize(bytes: Uint8Array, o: { metadata?: boolean; javascript?: boolean; attachments?: boolean; comments?: boolean; links?: boolean } = {}): Promise<{ bytes: Uint8Array; removed: string[] }> {
   const opt = { metadata: true, javascript: true, attachments: true, comments: false, links: false, ...o };
   const doc = await load(bytes);
   const removed: string[] = [];
   const cat = doc.catalog;
+  const look = (v: unknown) => (v instanceof PDFRef ? doc.context.lookup(v) : v);
   if (opt.metadata) {
-    for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) {
-      const info = (doc as any).getInfoDict() as PDFDict;
-      if (info.has(PDFName.of(k))) { info.delete(PDFName.of(k)); removed.push(`metadata:${k}`); }
+    const info = (doc as any).getInfoDict() as PDFDict;
+    for (const k of info.keys()) {
+      const name = k.decodeText();
+      if (name === 'Trapped') continue; // a print setting, says nothing about the document
+      info.delete(k);
+      removed.push(`metadata:${name}`);
     }
     if (cat.has(PDFName.of('Metadata'))) { cat.delete(PDFName.of('Metadata')); removed.push('xmp'); }
+    for (const p of doc.getPages()) if (p.node.has(PDFName.of('Thumb'))) { p.node.delete(PDFName.of('Thumb')); removed.push('thumbnails'); }
+    // every object the document reaches: its own XMP and the private data of programs
+    const seen = new Set<unknown>();
+    const stack: unknown[] = [doc.context.trailerInfo.Root];
+    while (stack.length) {
+      let v = stack.pop();
+      if (v instanceof PDFRef) v = doc.context.lookup(v);
+      if (v instanceof PDFStream) v = v.dict;
+      if (!(v instanceof PDFDict) && !(v instanceof PDFArray)) continue;
+      if (seen.has(v)) continue;
+      seen.add(v);
+      if (v instanceof PDFArray) { for (const x of v.asArray()) stack.push(x); continue; }
+      if (look(v.get(PDFName.of('Metadata'))) instanceof PDFStream) { v.delete(PDFName.of('Metadata')); removed.push('objectMetadata'); }
+      if (look(v.get(PDFName.of('PieceInfo'))) instanceof PDFDict) { v.delete(PDFName.of('PieceInfo')); removed.push('pieceInfo'); }
+      for (const [, x] of v.entries()) stack.push(x);
+    }
   }
   if (opt.javascript) {
-    if (cat.has(PDFName.of('OpenAction'))) { cat.delete(PDFName.of('OpenAction')); removed.push('openAction'); }
-    if (cat.has(PDFName.of('AA'))) { cat.delete(PDFName.of('AA')); removed.push('documentActions'); }
-    const names = cat.lookupMaybe(PDFName.of('Names'), PDFDict);
-    if (names?.has(PDFName.of('JavaScript'))) { names.delete(PDFName.of('JavaScript')); removed.push('javascript'); }
-    for (const p of doc.getPages()) {
-      if (p.node.has(PDFName.of('AA'))) { p.node.delete(PDFName.of('AA')); removed.push('pageActions'); }
-      const annots = p.node.Annots();
-      if (!annots) continue;
-      for (let i = 0; i < annots.size(); i++) {
-        const a = annots.lookup(i);
-        if (!(a instanceof PDFDict)) continue;
-        const act = a.lookupMaybe(PDFName.of('A'), PDFDict);
-        const s = act?.get(PDFName.of('S'));
-        if (s instanceof PDFName && ['JavaScript', 'Launch', 'SubmitForm', 'ImportData'].includes(s.decodeText())) { a.delete(PDFName.of('A')); removed.push(`action:${s.decodeText()}`); }
-        if (a.has(PDFName.of('AA'))) { a.delete(PDFName.of('AA')); removed.push('annotActions'); }
-      }
+    for (const site of scriptSites(doc)) { site.remove(); removed.push(...site.labels); }
+    const acro = look(cat.get(PDFName.of('AcroForm')));
+    if (acro instanceof PDFDict) {
+      if (acro.has(PDFName.of('CO'))) { acro.delete(PDFName.of('CO')); removed.push('calculationOrder'); }
+      if (acro.has(PDFName.of('XFA'))) { acro.delete(PDFName.of('XFA')); cat.delete(PDFName.of('NeedsRendering')); removed.push('xfa'); }
     }
   }
   if (opt.attachments) {

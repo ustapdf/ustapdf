@@ -1,6 +1,7 @@
 // A web page as a PDF. The page is loaded in a hidden window of its own that shares nothing with the
 // editor: its own throw-away session (no cookies kept), no permissions, no downloads, no new windows.
 const PAPERS = new Set(['A3', 'A4', 'A5', 'Letter', 'Legal']);
+const { hostKind } = require('./nethttp.cjs');
 
 /** What the editor may ask for, checked. Throws when the address is not a web address. */
 function webOptions(o) {
@@ -41,16 +42,29 @@ function register(ipcMain) {
     ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     ses.setPermissionCheckHandler(() => false);
     ses.on('will-download', (ev) => ev.preventDefault());
-    const w = new BrowserWindow({ show: false, width: 1280, height: 1600, skipTaskbar: true, focusable: false, webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const w = new BrowserWindow({ show: false, width: 1280, height: 1600, skipTaskbar: true, focusable: false, webPreferences: { session: ses, sandbox: true, contextIsolation: true, disableDialogs: true, nodeIntegration: false } });
     w.webContents.setAudioMuted(true);
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     w.webContents.on('will-navigate', (ev, to) => { if (!/^https?:/i.test(to)) ev.preventDefault(); });
+    // a page on the internet may not make this window fetch from this machine or the local network (the editor's
+    // own bridge, a router, an intranet): only a page that is itself there may, because the user asked for it
+    const kinds = new Map();
+    const kindOf = (host) => { if (!kinds.has(host)) kinds.set(host, hostKind(host)); return kinds.get(host); };
+    const startsLocal = !!(await kindOf(new URL(opts.url).hostname));
+    ses.webRequest.onBeforeRequest(async (d, cb) => {
+      let u;
+      try { u = new URL(d.url); } catch { return cb({ cancel: true }); }
+      if (!/^(https?|wss?):$/.test(u.protocol)) return cb({ cancel: !/^(data|blob|about):$/.test(u.protocol) });
+      cb({ cancel: !startsLocal && !!(await kindOf(u.hostname)) });
+    });
     let timer;
     try {
       await Promise.race([w.loadURL(opts.url), new Promise((_r, rej) => { timer = setTimeout(() => rej(new Error('the page took too long to load')), 60000); })]);
+      clearTimeout(timer);
       await new Promise((r) => setTimeout(r, opts.wait));
       const title = w.webContents.getTitle();
-      const data = await w.webContents.printToPDF(opts.pdf);
+      const data = await Promise.race([w.webContents.printToPDF(opts.pdf), new Promise((_r, rej) => { timer = setTimeout(() => rej(new Error('the page took too long to turn into a PDF')), 120000); })]);
+      if (data.length > 300 * 1024 * 1024) throw new Error('the page is too large');
       return { ok: true, data: new Uint8Array(data), name: fileName(title, opts.url), title };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };

@@ -2,7 +2,7 @@ import { isAndroid } from './android'; // first: sets window.ustapdfDesktop befo
 import './raf'; // before anything draws: frames keep coming while the window is covered
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, restrictionsOf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, removedContent, restrictionsOf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
@@ -286,7 +286,7 @@ app.save = async (saveAs = false) => {
   const d = activeDoc();
   if (!d) return;
   if (desktop) {
-    const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0', withBackup: true });
+    const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0' && !removedContent(d), withBackup: true });
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
     if (p) { ws.markSaved(d, p, 'ui'); noteRecent(d.name, p); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
@@ -409,15 +409,20 @@ else startBridge((on, v) => {
   // after an update the AI app may still run the old MCP server (it starts it and keeps it until it restarts)
   const client = clientDisplayName(v?.client) ?? t.aiClient;
   const fill = (s: string) => s.replace(/\{client\}/g, client).replace('{server}', v?.server ? describeBuild(v.server) : t.bridgeUnknownBuild).replace('{editor}', describeBuild(BUILD));
-  const warn = on && v && v.cmp !== 0 ? fill(v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld) : '';
+  const warn = (on || v?.refused) && v && v.cmp !== 0 ? fill(v.cmp > 0 ? t.bridgeServerOld : t.bridgeEditorOld) : '';
   bridgePill.classList.toggle('on', on && !warn);
   bridgePill.classList.toggle('warn', !!warn);
   bridgePill.lastChild!.textContent = warn ? fill(t.bridgeOnOld) : on ? fill(t.bridgeOn) : t.bridgeOff;
   bridgePill.title = warn || t.bridgeTip;
   bridgePill.setAttribute('aria-label', warn || (on ? fill(t.bridgeOn) : t.bridgeTip));
 });
-// ?open=<url> opens a PDF from the same origin (used by the MCP server's open_editor link)
-const openParam = new URLSearchParams(location.search).get('open');
+// ?open=<url> opens a PDF from the same origin (used by the MCP server's open_editor link): never from another
+// site, a data: address or another port, whatever the link that brought the user here says
+const openAsked = new URLSearchParams(location.search).get('open');
+const openParam = (() => {
+  if (!openAsked || !/^https?:$/.test(location.protocol)) return null;
+  try { const u = new URL(openAsked, location.href); return u.origin === location.origin ? u.href : null; } catch { return null; }
+})();
 if (openParam) fetch(openParam).then(async (r) => r.ok && openBytes(new Uint8Array(await r.arrayBuffer()), decodeURIComponent(openParam.split('/').pop() ?? 'document.pdf'))).catch(() => {});
 
 scheduleRefresh();

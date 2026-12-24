@@ -6,7 +6,9 @@ const { execFile } = require('node:child_process');
 const { installKind } = require('./update.cjs');
 
 const DESKTOP_FILE = 'ustapdf.desktop';
-const exec = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 8000 }, (err, out) => resolve(err ? '' : String(out))));
+const { systemProgram } = require('./sysexe.cjs');
+// the system's own reg / xdg-mime, by full path (sysexe.cjs says why)
+const exec = (cmd, args) => new Promise((resolve) => execFile(systemProgram(cmd), args, { windowsHide: true, timeout: 8000 }, (err, out) => resolve(err ? '' : String(out))));
 /** The value of a `reg query` answer: "    Name    REG_SZ    value". */
 const regValue = (out) => (/REG_(?:EXPAND_)?SZ\s+(.*?)\s*$/m.exec(out) || [])[1] || '';
 const samePath = (a, b) => a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();

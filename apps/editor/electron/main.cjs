@@ -1,9 +1,28 @@
 // UstaPDF desktop app (Electron): the web editor plus native open/save dialogs and .pdf file association.
-const { app, BrowserWindow, dialog, ipcMain, shell, Menu, safeStorage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Menu, safeStorage, session } = require('electron');
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs/promises');
+const { pathToFileURL } = require('node:url');
+const { createKnownFiles } = require('./paths.cjs');
+
+// Where the program was started from is where the PDF lies, often a download folder. Nothing is looked for
+// there: relative paths on the command line are settled now, then the working folder is the user's own.
+const startDir = process.cwd();
+try { process.chdir(os.homedir()); } catch { /* stays */ }
+
+// Only the editor's own page, in its own window, may ask this side for anything.
+const handle0 = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, fn) => handle0(channel, (e, ...args) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) throw new Error('not allowed');
+  return fn(e, ...args);
+});
+const indexFile = path.join(__dirname, '..', 'dist', 'index.html');
+const indexUrl = pathToFileURL(indexFile).href;
+let known = createKnownFiles(); // replaced when the app is ready (it needs the user data folder)
 
 let win;
+let imported = false;
 const pendingFiles = [];
 // files to turn into a PDF (Explorer's "Make a PDF with UstaPDF"), waiting for the page
 const pendingConverts = [];
@@ -18,13 +37,14 @@ async function sendConvert(p) {
   }
 }
 
-function pdfArgs(argv) {
-  return argv.slice(1).filter((a) => /\.pdf$/i.test(a) && !a.startsWith('-'));
+function pdfArgs(argv, cwd = startDir) {
+  return argv.slice(1).filter((a) => /\.pdf$/i.test(a) && !a.startsWith('-')).map((a) => path.resolve(cwd, a));
 }
 
 async function sendFile(p) {
   try {
     const data = await fs.readFile(p);
+    known.remember(p); // opened by the user (Explorer, the command line, the Dock)
     win.webContents.send('ustapdf:open-file', { name: path.basename(p), path: p, data: new Uint8Array(data) });
   } catch (e) {
     dialog.showErrorBox('UstaPDF', `${p}\n${e.message}`);
@@ -48,8 +68,18 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
-  win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  win.webContents.on('did-finish-load', () => {
+  win.loadFile(indexFile);
+  win.webContents.on('did-finish-load', async () => {
+    // once, for a version that did not keep the list yet: the files of its recent list and last session are the user's own
+    if (!known.existed() && !imported) {
+      imported = true;
+      try {
+        const old = await win.webContents.executeJavaScript("[localStorage.getItem('ustapdf.recent'), localStorage.getItem('ustapdf.session')]", true);
+        const found = [];
+        JSON.stringify(old.map((x) => { try { return JSON.parse(x); } catch { return null; } }), (k, v) => { if (k === 'path' && typeof v === 'string') found.push(v); return v; });
+        for (const p of found) if (/\.pdf$/i.test(p)) known.remember(p);
+      } catch { /* nothing to bring over */ }
+    }
     for (const p of pendingFiles.splice(0)) sendFile(p);
     for (const p of pendingConverts.splice(0)) sendConvert(p);
   });
@@ -81,24 +111,25 @@ function createWindow() {
     if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // the window shows the editor and nothing else: no other page, local or remote, gets this window and its preload
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('file:')) {
-      e.preventDefault();
-      if (/^https?:/.test(url)) shell.openExternal(url);
-    }
+    if (url.split(/[?#]/)[0] === indexUrl) return;
+    e.preventDefault();
+    if (/^https?:/.test(url)) shell.openExternal(url);
   });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
 }
 
 const single = app.requestSingleInstanceLock();
 if (!single) {
   app.quit();
 } else {
-  app.on('second-instance', (_e, argv) => {
+  app.on('second-instance', (_e, argv, cwd) => {
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.focus();
     const converts = convertArgs(argv);
-    for (const p of pdfArgs(argv)) if (!converts.includes(p)) sendFile(p);
+    for (const p of pdfArgs(argv, cwd || startDir)) if (!converts.includes(p)) sendFile(p);
     for (const p of converts) sendConvert(p);
   });
   // macOS: files opened from Finder
@@ -107,7 +138,14 @@ if (!single) {
     if (win && !win.webContents.isLoading()) sendFile(p);
     else pendingFiles.push(p);
   });
+  // a site that asks for a client certificate gets none: the user's e-signature certificate is not for web pages
+  app.on('select-client-certificate', (e, _wc, _url, _list, cb) => { e.preventDefault(); cb(); });
   app.whenReady().then(() => {
+    known = createKnownFiles(path.join(app.getPath('userData'), 'known-files.json'));
+    // the editor needs the clipboard and nothing else of what a page can ask for (camera, microphone, location…)
+    const fine = (perm) => perm === 'clipboard-sanitized-write';
+    session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(fine(perm)));
+    session.defaultSession.setPermissionCheckHandler((_wc, perm) => fine(perm));
     pendingFiles.push(...pdfArgs(process.argv));
     pendingConverts.push(...convertArgs(process.argv));
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
@@ -120,15 +158,19 @@ if (!single) {
 ipcMain.handle('ustapdf:open-files', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }, { name: '*', extensions: ['*'] }] });
   if (r.canceled) return [];
+  for (const p of r.filePaths) known.remember(p);
   return Promise.all(r.filePaths.map(async (p) => ({ name: path.basename(p), path: p, data: new Uint8Array(await fs.readFile(p)) })));
 });
 
 ipcMain.handle('ustapdf:save-file', async (_e, o) => {
-  let target = o.path;
-  if (o.saveAs || !target) {
-    const r = await dialog.showSaveDialog(win, { defaultPath: o.path ?? o.name, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (!o || typeof o !== 'object' || !(o.data instanceof Uint8Array || o.data instanceof ArrayBuffer || Array.isArray(o.data))) throw new Error('nothing to save');
+  let target = typeof o.path === 'string' ? o.path : undefined;
+  // without a dialog only over a file the user chose before; any other place is asked for
+  if (o.saveAs || !target || !known.has(target)) {
+    const r = await dialog.showSaveDialog(win, { defaultPath: target ?? (typeof o.name === 'string' ? o.name : undefined), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
+    known.remember(target);
   }
   // keep the replaced file as <name>.bak.pdf, once per file per session (#3)
   let backup;
@@ -152,15 +194,41 @@ require('./verapdf.cjs').register(ipcMain, app);
 require('./pkihttp.cjs').register(ipcMain, app, safeStorage);
 require('./claude.cjs').register(ipcMain, app, shell);
 require('./update.cjs').register(ipcMain, app, shell);
-require('./certstore.cjs').register(ipcMain);
+require('./certstore.cjs').register(ipcMain, async (cert) => {
+  // asked here, by the program itself, for every signature made with a certificate of this computer or a card
+  const tr = String(app.getLocale() || '').toLowerCase().startsWith('tr');
+  const r = await dialog.showMessageBox(win, {
+    type: 'question', noLink: true, defaultId: 1, cancelId: 1,
+    buttons: tr ? ['İmzala', 'Vazgeç'] : ['Sign', 'Cancel'],
+    title: 'UstaPDF',
+    message: tr ? 'Belge bu sertifikayla imzalansın mı?' : 'Sign the document with this certificate?',
+    detail: `${cert.subject}\n${cert.id}`,
+  });
+  return r.response === 0;
+});
+
+// The key of the UstaPDF server this user runs (packages/mcp writes it at start, readable by this user only):
+// the editor proves it holds it before the server sends or takes any document, and the server proves the same.
+ipcMain.handle('ustapdf:bridge-key', async (_e, port) => {
+  const n = Number(port);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) return null;
+  const dir = process.env.USTAPDF_CACHE || path.join(os.homedir(), '.ustapdf');
+  try { const k = (await fs.readFile(path.join(dir, `bridge-${n}.key`), 'utf8')).trim(); return /^[\w-]{20,200}$/.test(k) ? k : null; } catch { return null; }
+});
 require('./defaultapp.cjs').register(ipcMain, app, shell);
 require('./print.cjs').register(ipcMain);
 require('./webpdf.cjs').register(ipcMain);
 require('./scan.cjs').register(ipcMain);
 
-ipcMain.handle('ustapdf:recent-add', async (_e, p) => { if (typeof p === 'string' && path.isAbsolute(p)) app.addRecentDocument(p); });
+ipcMain.handle('ustapdf:recent-add', async (_e, p) => { if (known.has(p)) app.addRecentDocument(p); });
 ipcMain.handle('ustapdf:recent-clear', async () => { app.clearRecentDocuments(); });
-ipcMain.handle('ustapdf:read-file', async (_e, p) => new Uint8Array(await fs.readFile(p)));
+ipcMain.handle('ustapdf:read-file', async (_e, p) => {
+  // the recent list and the reopened session: files the user opened or saved here before, no others
+  if (!known.has(p)) throw new Error('This file was not opened or saved here before; open it with the Open dialog');
+  return new Uint8Array(await fs.readFile(p));
+});
+// a file dropped on the window: its path comes from the system (preload), never from the page
+ipcMain.on('ustapdf:dropped', (e, p) => { if (win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame) known.remember(p); });
 
 // Folders the user picked (or watches): the page may write output files only inside these.
 const allowedFolders = new Set();

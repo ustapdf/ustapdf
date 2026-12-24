@@ -16,6 +16,7 @@ import { canRead, reading, toggleReading } from './speak';
 import { layersDialog } from './page-extras';
 import { scanDialog, webToPdfDialog } from './tasks';
 import { tagsDialog } from './tags-panel';
+import { splitOn, toggleSplit } from './split';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -72,6 +73,7 @@ const CATS: Record<Cat, Group[]> = {
     ] } as Group] : []),
     { title: t.g_window, items: [
       { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
+      { act: 'split', label: lang === 'tr' ? 'Bölünmüş görünüm' : 'Split view', icon: 'split', run: () => toggleSplit(), on: () => splitOn() },
       { act: 'layers', label: lang === 'tr' ? 'Katmanlar' : 'Layers', icon: 'layers', run: () => { void layersDialog(); } },
     ] },
   ],

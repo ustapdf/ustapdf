@@ -7,6 +7,7 @@ import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, logoSvg, modal, pickFiles, run, toast, unlock } from './ui';
+import { mountSplit } from './split';
 import { applyFit, clearMarks, fitWidth, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
 import { percent, pageBox, setPercent } from './controls';
 import { mountLeft, refreshLeft, syncLeft } from './leftbar';
@@ -124,6 +125,7 @@ const topbar = h('div', { class: 'topbar' },
 root.replaceChildren(topbar, ribbon, tabs, main, status);
 mountViewer(viewer);
 mountRulers(viewwrap, viewer);
+mountSplit(viewwrap);
 mountStatus(status, viewer);
 mountLeft(leftbar, lpane, main, (open) => {
   main.classList.toggle('nothumbs', !open);

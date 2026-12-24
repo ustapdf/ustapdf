@@ -6,6 +6,7 @@ import { binary, callTool, measure, office, pades, scan, seal, structure, toolMa
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
+import { secureTests } from './secure.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
 import { ebcdicDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
@@ -682,7 +683,7 @@ async function main() {
     await call('text_to_pdf', { text: 'Sunum Başlığı\nİkinci satır metni' , name: 'sunum.pdf' });
     await call('add_shapes', { pages: '1', shapes: [{ type: 'rectangle', x: 40, y: 400, width: 300, height: 60, fill: '#1E3A8A' }] });
     await call('add_text', { page: 1, x: 50, y: 420, text: 'Beyaz yazı', size: 20, color: '#FFFFFF' });
-    const ex = await callTool('export_document', { format: 'pptx', path: path.join(out, 'sunum.pptx') }, ctx);
+    const ex = await callTool('export_document', { format: 'pptx', path: path.join(out, 'sunum.pptx'), overwrite: true }, ctx);
     check(!ex.isError && /1 slide\(s\), [1-9]\d* editable text box/.test(ex.text), `PDF → PowerPoint with editable text boxes${ex.isError ? `: ${ex.text}` : ''}`);
     const zip = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'sunum.pptx'))));
     const slide = new TextDecoder().decode(zip.get('ppt/slides/slide1.xml'));
@@ -1726,6 +1727,7 @@ async function main() {
   await call('edit_tag', { id: tg4[0].id }, true);
   await call('close_document', { doc: 'etiket.pdf' });
 
+  await secureTests(call, check, ctx, out);
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

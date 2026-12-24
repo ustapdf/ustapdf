@@ -57,8 +57,11 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
 
   /* ---------------------------------------------------------------- tools */
   const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
+  const may = ctx.allow;
   const list = availableTools({ files: !!ctx.files, engine: !!ctx.engine, ocr: !!ctx.engine?.ocr })
-    .filter((t) => !cats || cats.has(t.category) || t.category === 'document');
+    .filter((t) => (!cats || cats.has(t.category) || t.category === 'document') && (!may || may(t.name)));
+  // the tools offered are the tools that run: a pipeline or workflow step outside them is refused too
+  if (cats || may) { const names = new Set(list.map((t) => t.name)); ctx = { ...ctx, allow: (t) => names.has(t) }; }
   let outdatedTold = false;
   for (const t of list) {
     server.registerTool(t.name, {
@@ -146,29 +149,37 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
   server.registerResource('doc-text', new ResourceTemplate('ustapdf://doc/{id}/text/{page}', { list: undefined }), {
     title: 'Page text', description: 'Plain text of one page ("all" for every page)', mimeType: 'text/plain',
   }, async (uri, { id, page }) => {
-    const d = ctx.ws.get(String(id));
-    if (restrictionsOf(d.bytes)?.copying === false) throw new Error(`"${d.name}" is restricted: its author does not allow copying its content`);
-    const res = await engineOps.extractText(ctx.engine, d.bytes, String(page));
-    return { contents: [{ uri: uri.href, mimeType: 'text/plain', text: res.map((p) => (res.length > 1 ? `--- page ${p.page} ---\n` : '') + p.text).join('\n\n') }] };
+    // through the same door as the tool, so that what the user lets an AI read holds here too
+    const r = await callTool('get_text', { doc: String(id), ...(String(page) === 'all' ? {} : { pages: String(page) }) }, ctx);
+    if (r.isError) throw new Error(r.text);
+    return { contents: [{ uri: uri.href, mimeType: 'text/plain', text: r.text }] };
   });
 
   server.registerResource('doc-page-image', new ResourceTemplate('ustapdf://doc/{id}/page/{page}.png', { list: undefined }), {
     title: 'Page image', description: 'Rendered page (PNG, 100 dpi)', mimeType: 'image/png',
   }, async (uri, { id, page }) => {
-    const d = ctx.ws.get(String(id));
-    const r = await ctx.engine!.renderPage(d.bytes, Number(page), { dpi: 100 });
-    return { contents: [{ uri: uri.href, mimeType: 'image/png', blob: toBase64(r.data) }] };
+    const r = await callTool('render_page', { doc: String(id), page: Number(page), dpi: 100 }, ctx);
+    if (r.isError || !r.images?.length) throw new Error(r.isError ? r.text : 'page images are turned off');
+    return { contents: [{ uri: uri.href, mimeType: 'image/png', blob: toBase64(r.images[0].data) }] };
   });
 
   server.registerResource('doc-pdf', new ResourceTemplate('ustapdf://doc/{id}/file.pdf', { list: undefined }), {
     title: 'PDF bytes', description: 'The current state of the document as a PDF file', mimeType: 'application/pdf',
-  }, async (uri, { id }) => ({ contents: [{ uri: uri.href, mimeType: 'application/pdf', blob: toBase64(ctx.ws.get(String(id)).bytes) }] }));
+  }, async (uri, { id }) => {
+    const d = ctx.ws.get(String(id));
+    // the whole file is every page and every picture: not while the user limits what an AI may read, or the tool set is narrowed
+    if (ctx.readScope || ctx.allow) throw new Error('the whole file is not handed out while reading is limited');
+    if (restrictionsOf(d.bytes)?.copying === false) throw new Error(`"${d.name}" is restricted: its author does not allow copying its content`);
+    return { contents: [{ uri: uri.href, mimeType: 'application/pdf', blob: toBase64(d.bytes) }] };
+  });
 
-  ctx.ws.on((e) => {
+  const stop = ctx.ws.on((e) => {
     if (e.type === 'opened' || e.type === 'closed') {
       try { server.sendResourceListChanged(); } catch { /* not connected yet */ }
     }
   });
+  // a session that ends stops listening (HTTP sessions come and go)
+  server.server.onclose = () => { if (typeof stop === 'function') stop(); };
 
   /* ---------------------------------------------------------------- prompts */
   const p = (name: string, title: string, description: string, args: Record<string, z.ZodType<string> | z.ZodOptional<z.ZodType<string>>>, text: (a: any) => string) =>

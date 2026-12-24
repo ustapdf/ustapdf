@@ -1,11 +1,13 @@
+import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 // REST API and API keys end to end, against the built server (npm run build first).
 const CLI = path.resolve(import.meta.dirname, '../dist/cli.js');
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'ustapdf-api-'));
-const env = { ...process.env, USTAPDF_API_KEYS_FILE: path.join(tmp, "keys.json"), USTAPDF_OFFLINE: '1' };
+const env = { ...process.env, USTAPDF_API_KEYS_FILE: path.join(tmp, "keys.json"), USTAPDF_OFFLINE: '1', USTAPDF_CACHE: tmp };
 const check = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); if (!c) process.exitCode = 1; };
 // refuses a public address without keys
 const pub = spawn(process.execPath, [CLI, '--api', '--host', '0.0.0.0', '--port', '7833'], { env: { ...env, USTAPDF_API_KEYS_FILE: path.join(tmp, 'none.json') } });
@@ -59,13 +61,36 @@ const post = (origin) => fetch('http://127.0.0.1:7834/api/v1/text_to_pdf', { met
 check(await post() === 200 && await post('http://127.0.0.1:7834') === 200 && await post('http://localhost:5173') === 200, 'keyless API: programs and local pages are served');
 check(await post('https://example.com') === 403 && await post('null') === 403 && await post('http://127.0.0.1.example.com') === 403, 'keyless API: a website is refused, also as "null"');
 const { WebSocket } = await import('ws');
-const knock = (origin) => new Promise((r) => {
+// the bridge: a local page (or a program) that holds the key this server made at start, and nobody else
+const keyFile = path.join(tmp, 'bridge-7834.key');
+const bridgeKey = readFileSync(keyFile, 'utf8');
+const proof = (k, who, x, y) => createHmac('sha256', k).update(`${who}|${x}|${y}`).digest('base64url');
+/** Connect and answer the challenge with this key: 'hello' when let in (and the server proved itself), else why not. */
+const knock = (origin, key = bridgeKey, answer = true) => new Promise((r) => {
   const w = new WebSocket('ws://127.0.0.1:7834/bridge', origin === undefined ? {} : { origin });
-  w.on('message', (m) => { r(JSON.parse(String(m)).type === 'hello'); w.close(); });
-  w.on('error', () => r(false));
+  const mine = 'n-' + Math.random().toString(36).slice(2);
+  let theirs, seen = [];
+  w.on('message', (raw) => {
+    const m = JSON.parse(String(raw));
+    seen.push(m.type);
+    if (m.type === 'challenge') { theirs = m.nonce; if (answer) w.send(JSON.stringify({ type: 'auth', nonce: mine, proof: proof(key, 'editor', theirs, mine) })); else w.send(JSON.stringify({ type: 'open', name: 'x.pdf', data: '' })); }
+    if (m.type === 'hello') { r(m.proof === proof(bridgeKey, 'server', mine, theirs) ? 'hello' : 'server did not prove itself'); w.close(); }
+  });
+  w.on('close', (code) => r(`closed ${code} after ${seen.join(',') || 'nothing'}`));
+  w.on('error', () => r('refused'));
 });
-check(await knock() && await knock('file://') && await knock('app://ustapdf') && await knock('http://127.0.0.1:7834') && await knock('http://localhost:5173') && await knock('capacitor://localhost'), 'bridge: programs, the desktop app and local pages connect');
-check(!(await knock('null')) && !(await knock('https://example.com')) && !(await knock('http://localhost.example.com')), 'bridge: a website is refused, also as "null"');
+check(/^[\w-]{40,}$/.test(bridgeKey), 'bridge: the key is kept in a file for this user');
+check(await knock() === 'hello' && await knock('file://') === 'hello' && await knock('http://127.0.0.1:7834') === 'hello' && await knock('capacitor://localhost') === 'hello', 'bridge: a local editor that holds the key connects, and the server proves it holds it too');
+check(await knock('null') === 'refused' && await knock('https://example.com') === 'refused' && await knock('http://localhost.example.com') === 'refused', 'bridge: a website is refused, also as "null"');
+const wrong = await knock(undefined, 'not-the-key'), silent = await knock(undefined, bridgeKey, false);
+check(/^closed 4401 after challenge$/.test(wrong) && !/hello|doc/.test(silent), `bridge: without the key nothing is sent and nothing is taken (${wrong}; ${silent})`);
+// a request the server cannot read is answered, and the server stays up
+const odd = await Promise.all(['/%', '/%E0%A4%A', '//'].map((p) => new Promise((r) => { const q = http.request({ host: '127.0.0.1', port: 7834, path: p }, (x) => { x.resume(); r(x.statusCode); }); q.on('error', () => r(0)); q.end(); })));
+check(odd.every((c) => c === 400) && (await fetch('http://127.0.0.1:7834/health')).ok, `a malformed address is a bad request, not the end of the server (${odd.join()})`);
+const page = await fetch('http://127.0.0.1:7834/');
+check(page.headers.get('x-frame-options') === 'DENY' || page.status !== 200 || !/html/.test(page.headers.get('content-type') ?? ''), 'the editor page may not be shown inside another site');
 loc.kill();
+await new Promise((r) => loc.on('exit', r));
+check(process.platform === 'win32' || !existsSync(keyFile), 'the key file goes when the server stops');
 rmSync(tmp, { recursive: true, force: true });
 console.log(process.exitCode ? 'API TEST FAILED' : 'API TEST PASSED');

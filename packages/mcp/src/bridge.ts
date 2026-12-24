@@ -1,7 +1,8 @@
 import type { Server as HttpServer } from 'node:http';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { localOrigin } from './origin.js';
-import { BUILD, BuildInfo, callTool, clientDisplayName, compareBuilds, describeBuild, DocEntry, McpClientInfo, fromBase64, toBase64, ToolContext, WorkspaceEvent } from '@ustapdf/core';
+import { BUILD, BuildInfo, callTool, clientDisplayName, compareBuilds, describeBuild, DocEntry, isPdf, McpClientInfo, fromBase64, toBase64, ToolContext, WorkspaceEvent } from '@ustapdf/core';
 
 /**
  * Live bridge between the MCP workspace and UstaPDF editor windows (browser or desktop).
@@ -9,10 +10,27 @@ import { BUILD, BuildInfo, callTool, clientDisplayName, compareBuilds, describeB
  * and documents the user opens or edits in the editor are visible to the AI.
  *
  * Protocol: JSON messages over WebSocket at /bridge (localhost only).
+ *
+ * Who may connect. The page must be local (origin.ts), and both sides must hold the key this server made
+ * when it started: it is in a file only this user can read (the desktop editor reads it) and in the address
+ * the server itself opens in the browser. The key never travels: the server sends a challenge, the editor
+ * answers with a proof made from the key, and the server's first real message carries its own proof, so an
+ * editor does not hand its documents to another program that happens to listen on the port either.
+ *   server → editor: challenge { nonce }
+ *   editor → server: auth { nonce, proof = HMAC(key, "editor|" + server nonce + "|" + editor nonce) }
+ *   server → editor: hello { …, proof = HMAC(key, "server|" + editor nonce + "|" + server nonce) }
+ *
  *   server → editor: hello (this server's build and the MCP client that started it), mcpclient, doc, closed, activated, saved, focus
  *   editor → server: client (the editor's build), open, update, close, activate, view, undo, redo, save, validate (→ validated)
  */
 export interface EditorView { docId?: string; page?: number; pageCount?: number; selection?: { page: number; text: string; rects?: unknown[] }; tool?: string; at: number }
+
+/** HMAC-SHA256 of the handshake words with the bridge key, base64url. */
+export function bridgeProof(key: string, who: 'editor' | 'server', first: string, second: string): string {
+  return createHmac('sha256', key).update(`${who}|${first}|${second}`).digest('base64url');
+}
+const MAX_EDITORS = 8;
+const short = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : undefined);
 
 export class EditorBridge {
   private wss: WebSocketServer;
@@ -39,11 +57,11 @@ export class EditorBridge {
     return e && `Note: this UstaPDF MCP server is older (${describeBuild(BUILD)}) than the user's UstaPDF editor (${describeBuild(e)}). Fixes and new tools in the editor's version are missing here. Tell the user to restart ${app} so it starts the new server (with npx, the command should be "npx -y @ustapdf/mcp@latest"; in Claude Desktop, UstaPDF's "Connect" dialog installs the new extension).`;
   }
 
-  constructor(private ctx: ToolContext, http: HttpServer, private log: (msg: string) => void = () => {}) {
+  constructor(private ctx: ToolContext, http: HttpServer, private log: (msg: string) => void = () => {}, private key: string = randomBytes(32).toString('base64url')) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 * 1024 });
     http.on('upgrade', (req, socket, head) => {
       // only local pages (or the desktop app) may connect: a website must not drive your PDFs
-      if (!(req.url ?? '').startsWith('/bridge') || !localOrigin(req.headers.origin)) {
+      if (!(req.url ?? '').startsWith('/bridge') || !localOrigin(req.headers.origin) || this.wss.clients.size >= MAX_EDITORS + 4) {
         socket.destroy();
         return;
       }
@@ -66,18 +84,36 @@ export class EditorBridge {
 
   private accept(ws: WebSocket) {
     const cid = `editor:${++this.seq}`;
-    this.clients.set(ws, cid);
-    this.log(`editor connected (${this.clients.size})`);
     const ws_ = this.ctx.ws;
-    this.send(ws, { type: 'hello', clientId: cid, server: 'ustapdf-mcp', build: BUILD, client: this.mcpClient, activeId: ws_.activeId, docs: ws_.list().map((d) => ws_.summary(d)) });
-    for (const d of ws_.list()) this.send(ws, this.docMsg(d));
-    ws.on('close', () => { this.clients.delete(ws); this.log(`editor disconnected (${this.clients.size})`); });
+    // nothing is said and nothing is heard until the other side has shown that it holds the key
+    const nonce = randomBytes(24).toString('base64url');
+    let known = false;
+    const wait = setTimeout(() => { if (!known) ws.close(4401, 'no key'); }, 10000);
+    this.send(ws, { type: 'challenge', nonce, server: 'ustapdf-mcp' });
+    ws.on('close', () => { clearTimeout(wait); if (this.clients.delete(ws)) this.log(`editor disconnected (${this.clients.size})`); });
     ws.on('message', async (raw) => {
       let m: any;
       try { m = JSON.parse(String(raw)); } catch { return; }
+      if (!known) {
+        const theirs = typeof m?.nonce === 'string' ? m.nonce.slice(0, 200) : '';
+        const want = Buffer.from(bridgeProof(this.key, 'editor', nonce, theirs));
+        const got = Buffer.from(typeof m?.proof === 'string' ? m.proof : '');
+        if (m?.type !== 'auth' || !theirs || got.length !== want.length || !timingSafeEqual(got, want) || this.clients.size >= MAX_EDITORS) { ws.close(4401, 'no key'); return; }
+        known = true;
+        clearTimeout(wait);
+        this.clients.set(ws, cid);
+        this.log(`editor connected (${this.clients.size})`);
+        this.send(ws, { type: 'hello', proof: bridgeProof(this.key, 'server', theirs, nonce), clientId: cid, server: 'ustapdf-mcp', build: BUILD, client: this.mcpClient, activeId: ws_.activeId, docs: ws_.list().map((d) => ws_.summary(d)) });
+        for (const d of ws_.list()) this.send(ws, this.docMsg(d));
+        return;
+      }
       try {
         switch (m.type) {
           case 'client': {
+            // what the editor says about itself ends up in front of the AI: only the fields of a build, as short text
+            const b = m.build && typeof m.build === 'object' ? { version: short(m.build.version, 20) ?? '', commit: short(m.build.commit, 40) ?? '', time: short(m.build.time, 40) ?? '' } : undefined;
+            if (!b?.version || !/^\d+\.\d+\.\d+/.test(b.version)) break;
+            m.build = b;
             if (compareBuilds(BUILD, m.build) < 0) {
               this.newerEditor = m.build;
               this.log(`the editor is newer (${describeBuild(m.build)}) than this server (${describeBuild(BUILD)}): restart the MCP client`);
@@ -85,13 +121,17 @@ export class EditorBridge {
             break;
           }
           case 'open': {
-            const d = await ws_.add(fromBase64(m.data), m.name ?? 'document.pdf', { path: m.path, origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined }); // the editor says whether it was edited
+            const bytes = fromBase64(m.data);
+            if (!isPdf(bytes)) throw new Error('not a PDF');
+            const d = await ws_.add(bytes, short(m.name, 300) ?? 'document.pdf', { path: short(m.path, 2000), origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined }); // the editor says whether it was edited
             this.send(ws, { type: 'opened', requestId: m.requestId, id: d.id, name: d.name });
             break;
           }
           case 'update': {
             const d = ws_.get(m.id);
-            await ws_.commit(d, fromBase64(m.data), m.label ?? 'edit in editor', cid);
+            const bytes = fromBase64(m.data);
+            if (!isPdf(bytes)) throw new Error('not a PDF');
+            await ws_.commit(d, bytes, short(m.label, 200) ?? 'edit in editor', cid);
             break;
           }
           case 'undo': ws_.undo(m.id, 1, 'editor-cmd'); break;
@@ -100,6 +140,8 @@ export class EditorBridge {
           case 'activate': ws_.activate(m.id, cid); break;
           case 'save': {
             // write to the file the document came from (or m.path), on the server's disk
+            // a PDF, saved as a PDF: the editor's Save never writes another kind of file
+            if (m.path !== undefined && (typeof m.path !== 'string' || !/\.pdf$/i.test(m.path))) throw new Error('a PDF is saved under a name that ends in .pdf');
             const r = await callTool('save_pdf', { doc: m.id, path: m.path, overwrite: true }, { ...this.ctx, origin: cid });
             if (r.isError) this.send(ws, { type: 'error', requestId: m.requestId, message: r.text });
             break;
@@ -107,11 +149,19 @@ export class EditorBridge {
           case 'validate': {
             // formal validation (veraPDF) for editors that cannot run Java themselves
             if (!this.ctx.validator) throw new Error('this server has no validator');
+            if (m.profile !== undefined && !/^[\w.-]{1,20}$/.test(String(m.profile))) throw new Error('unknown validation profile');
             const report = await this.ctx.validator.validate(fromBase64(m.data), m.profile ?? 'auto');
             this.send(ws, { type: 'validated', requestId: m.requestId, report });
             break;
           }
-          case 'view': this.view = { docId: m.id, page: m.page, pageCount: m.pageCount, selection: m.selection, tool: m.tool, at: Date.now() }; break;
+          case 'view': {
+            // shown to the AI by editor_status: plain, bounded values only
+            const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+            const sel = m.selection && typeof m.selection === 'object' && num(m.selection.page) !== undefined
+              ? { page: num(m.selection.page)!, text: short(m.selection.text, 4000) ?? '', rects: Array.isArray(m.selection.rects) ? m.selection.rects.slice(0, 200) : undefined } : undefined;
+            this.view = { docId: short(m.id, 80), page: num(m.page), pageCount: num(m.pageCount), selection: sel, tool: short(m.tool, 40), at: Date.now() };
+            break;
+          }
         }
       } catch (e: any) {
         this.send(ws, { type: 'error', requestId: m.requestId, message: e?.message ?? String(e) });

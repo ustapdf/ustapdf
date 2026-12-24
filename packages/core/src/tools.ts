@@ -94,18 +94,29 @@ export interface ToolContext {
   trustRoots?: () => Promise<(Uint8Array | string)[]>;
   /** keep <name>.bak.pdf when save_pdf replaces a file (default true) */
   backups?: boolean;
+  /**
+   * Which tools this caller may run (an API key's allow-list, a host's tool set). Checked for every call
+   * and for every step of a pipeline or workflow.
+   */
+  allow?: (tool: string) => boolean;
+  /** Calls may not name a time-stamp server of their own (tsaUrl): only the host's configured one, or the default. */
+  ownTsaOnly?: boolean;
 }
 
 /** Free public RFC 3161 time-stamp service used when no TSA URL is given. */
 export const DEFAULT_TSA = 'http://timestamp.digicert.com';
 /** Time-stamp server for a call: the given URL (and credentials), else the host's configured one, else DEFAULT_TSA. */
 function tsaOf(ctx: ToolContext, a: { tsaUrl?: string; tsaUsername?: string; tsaPassword?: string }) {
+  if (ctx.ownTsaOnly && a.tsaUrl && a.tsaUrl !== ctx.tsa?.url && a.tsaUrl !== DEFAULT_TSA) {
+    throw new PdfToolError('This host does not let a call choose the time-stamp server', { next: 'leave tsaUrl out: the server the user configured is used' });
+  }
   const url = a.tsaUrl || ctx.tsa?.url || DEFAULT_TSA;
   const sameAsConfigured = !!ctx.tsa?.url && url === ctx.tsa.url;
   const username = a.tsaUsername ?? (sameAsConfigured ? ctx.tsa?.username : undefined);
   const password = a.tsaPassword ?? (sameAsConfigured ? ctx.tsa?.password : undefined);
   return { url, ...(username ? { username, password } : {}) };
 }
+const replaceArg = z.boolean().optional().describe('Must be true to replace an existing file');
 const tsaArgs = {
   tsaUrl: z.string().optional().describe(`RFC 3161 time-stamp server (default: the one configured by the user, else ${DEFAULT_TSA})`),
   tsaUsername: z.string().optional().describe('For time-stamp servers that need a login (HTTP basic auth); usually configured by the user instead'),
@@ -225,6 +236,12 @@ async function pdfSource(ctx: ToolContext, ref: string): Promise<{ bytes: Uint8A
 /** A file name the user typed without an extension gets the one its format needs ("Report" → "Report.docx"). */
 function withExtension(path: string, ext: string): string {
   return /\.[a-z0-9]{1,8}$/i.test(path.replace(/^.*[\\/]/, '')) ? path : `${path}.${ext}`;
+}
+
+/** A file name taken from inside a document (an attachment, a 3D model): the name only, never a folder, a drive or "~". */
+function embeddedName(name: string, fallback: string): string {
+  const last = String(name ?? '').replace(/^.*[\\/]/, '').replace(/^[~.\s]+/, '');
+  return naming.safeFileName(last) || fallback;
 }
 
 function baseName(name: string) {
@@ -1193,7 +1210,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'export_comments', title: 'Export comments', category: 'annotate', needsFiles: true, output: { param: 'path', extFrom: 'format' },
     description: 'Write the comments of the document to a file: xfdf (the exchange format: import it into the same document in Acrobat or with import_comments), or a summary to read or print as md, txt or csv (page, type, author, date, status, text, replies under their comment).',
-    input: z.object({ doc, format: z.enum(['xfdf', 'md', 'txt', 'csv']).optional().describe('Default: xfdf'), path: z.string().optional(), pages: pagesSel() }),
+    input: z.object({ overwrite: replaceArg, doc, format: z.enum(['xfdf', 'md', 'txt', 'csv']).optional().describe('Default: xfdf'), path: z.string().optional(), pages: pagesSel() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
@@ -1388,7 +1405,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'export_form_data', title: 'Export form data', category: 'forms', needsFiles: true, output: { param: 'path', extFrom: 'format' },
     description: 'Write the values of the form fields to a data file: fdf or xfdf (Acrobat reads them back into the form), csv (a row of field names and a row of values, for a spreadsheet) or json.',
-    input: z.object({ doc, format: z.enum(['fdf', 'xfdf', 'csv', 'json']).optional().describe('Default: xfdf'), path: z.string().optional() }),
+    input: z.object({ overwrite: replaceArg, doc, format: z.enum(['fdf', 'xfdf', 'csv', 'json']).optional().describe('Default: xfdf'), path: z.string().optional() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
@@ -1499,10 +1516,10 @@ export const tools: ToolDef[] = [
   tool({
     name: 'extract_attachment', title: 'Extract attachment', category: 'document', needsFiles: true, output: { param: 'path' },
     description: 'Save an embedded file to disk.',
-    input: z.object({ doc, name: z.string(), path: z.string().optional().describe('Default: the attachment name in the working folder') }),
+    input: z.object({ overwrite: replaceArg, doc, name: z.string(), path: z.string().optional().describe('Default: the attachment name in the working folder') }),
     async run(a, ctx) {
       const bytes = await document.getAttachment(ctx.ws.get(a.doc).bytes, a.name);
-      const p = await needFiles(ctx).write(a.path ?? a.name, bytes);
+      const p = await needFiles(ctx).write(a.path ?? embeddedName(a.name, 'attachment'), bytes);
       return { text: `Wrote ${a.name} → ${p} (${Math.round(bytes.byteLength / 1024)} KB)`, data: { path: p } };
     },
   }),
@@ -1838,7 +1855,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'export_text', title: 'Export text file', category: 'convert', needsFiles: true, needsEngine: true, output: { param: 'path', ext: 'txt' },
     description: 'Write the document text to a .txt or .md file.',
-    input: z.object({ doc, path: z.string().optional(), pages: pagesSel() }),
+    input: z.object({ overwrite: replaceArg, doc, path: z.string().optional(), pages: pagesSel() }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
@@ -1910,10 +1927,10 @@ export const tools: ToolDef[] = [
   tool({
     name: 'extract_3d_model', title: 'Extract 3D model', category: 'model3d', needsFiles: true, output: { param: 'path' },
     description: 'Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for UstaPDF models, the U3D/PRC stream for PDF 3D made elsewhere. stream=true saves the U3D/PRC stream Acrobat reads.',
-    input: z.object({ doc, page: pageNum, index: z.number().int().optional().describe('From list_3d_models; default: first model on the page'), path: z.string().optional(), stream: z.boolean().optional().describe('Save the PDF 3D (U3D/PRC) stream instead of the original file') }),
+    input: z.object({ overwrite: replaceArg, doc, page: pageNum, index: z.number().int().optional().describe('From list_3d_models; default: first model on the page'), path: z.string().optional(), stream: z.boolean().optional().describe('Save the PDF 3D (U3D/PRC) stream instead of the original file') }),
     async run(a, ctx) {
       const m = await m3d.get3dModel(ctx.ws.get(a.doc).bytes, a.page, a.index, { stream: a.stream });
-      const p = await needFiles(ctx).write(a.path ?? m.info.name, m.bytes);
+      const p = await needFiles(ctx).write(a.path ?? embeddedName(m.info.name, 'model'), m.bytes);
       return { text: `Wrote ${m.info.name} → ${p} (${Math.round(m.bytes.byteLength / 1024)} KB)`, data: { path: p, ...m.info } };
     },
   }),
@@ -1922,7 +1939,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true, output: { param: 'path', ext: 'xlsx' },
     description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.',
-    input: z.object({ doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
+    input: z.object({ overwrite: replaceArg, doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
@@ -1946,7 +1963,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
     description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
-    input: z.object({ doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
+    input: z.object({ overwrite: replaceArg, doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
@@ -2425,10 +2442,11 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
     try {
       if (!t || NOT_A_STEP.has(t.name)) throw new PdfToolError(`Unknown tool "${step.tool}"`);
       const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
-      const locked = restrictedRefusal(t.name, args, ctx);
-      if (locked) throw locked;
-      const r = await runTool(t, args, ctx);
+      const g = gate(t.name, args, ctx);
+      if (g.error) throw g.error;
+      const r = await runTool(t, g.args, ctx);
       if (r.isError) throw new PdfToolError(r.text);
+      if (ctx.readScope?.images === false && r.images?.length && (CONTENT_TOOLS[t.name] || IMAGE_TOOLS.has(t.name))) delete r.images;
       log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
       if (r.images) images.push(...r.images);
       results.push(r.data);
@@ -2750,8 +2768,12 @@ export interface ReadScope {
 /** Tools that hand document content to the caller, and the argument naming their pages. */
 const CONTENT_TOOLS: Record<string, 'pages' | 'page'> = {
   get_text: 'pages', get_text_layout: 'page', render_page: 'page', search_text: 'pages', extract_tables: 'pages',
-  find_sensitive_data: 'pages', compare_visual: 'pages',
+  find_sensitive_data: 'pages', export_images: 'pages', list_annotations: 'pages', extract_embedded_images: 'pages', list_tags: 'pages', list_3d_models: 'pages',
 };
+/** Tools that hand out pictures of pages: off when the user does not allow page images. */
+const IMAGE_TOOLS = new Set(['render_page', 'compare_visual', 'export_images', 'extract_embedded_images']);
+/** Tools that hand out content of the whole document and take no page choice: off while only some pages may be read. */
+const WHOLE_TOOLS = new Set(['compare_documents', 'compare_visual', 'export_document', 'export_text', 'export_comments', 'export_form_data', 'list_form_fields', 'get_outline', 'show_javascript', 'extract_attachment', 'extract_3d_model', 'suggest_file_name']);
 
 /** Tools that hand out the document's text, pictures or files: a restricted PDF must allow copying. */
 const COPY_TOOLS = new Set(['get_text', 'get_text_layout', 'find_sensitive_data', 'compare_documents', 'extract_tables', 'export_text', 'export_images', 'export_document', 'extract_attachment', 'extract_3d_model', 'extract_embedded_images', 'suggest_file_name']);
@@ -2781,7 +2803,38 @@ export function allowedInWords(r: Restrictions): string[] {
 }
 
 /** Run a tool; on a restricted document whose author allows what this tool does, with the document open to it. */
+/** What every call and every pipeline step must pass: the caller's allow-list, the read scope, the document's own restrictions. */
+function gate(name: string, args: any, ctx: ToolContext): { error?: PdfToolError; args?: any } {
+  if (ctx.allow && !ctx.allow(name)) return { error: new PdfToolError(`${name} is not available to this caller`) };
+  const scoped = scopeArgs(name, args, ctx);
+  if (scoped.error) return scoped;
+  const locked = restrictedRefusal(name, scoped.args, ctx);
+  return locked ? { error: locked } : { args: scoped.args };
+}
+
+/** For a tool that writes one output file: the file host, refusing to replace a file unless the call says overwrite=true. */
+function askBeforeReplacing(t: ToolDef, args: any, ctx: ToolContext): ToolContext {
+  const f = ctx.files;
+  if (!t.output || !f || args?.overwrite) return ctx;
+  return {
+    ...ctx,
+    files: {
+      read: (p) => f.read(p),
+      resolve: f.resolve ? (p) => f.resolve!(p) : undefined,
+      list: f.list ? (d, re) => f.list!(d, re) : undefined,
+      basename: (p) => f.basename(p),
+      async write(p, bytes) {
+        let exists = false;
+        try { await f.read(p); exists = true; } catch { /* nothing there */ }
+        if (exists) throw new PdfToolError(`"${p}" already exists`, { next: 'give another path, or pass overwrite=true to replace it' });
+        return f.write(p, bytes);
+      },
+    },
+  };
+}
+
 async function runTool(t: ToolDef, args: any, ctx: ToolContext): Promise<ToolResult> {
+  ctx = askBeforeReplacing(t, args, ctx);
   if (!allowedBy(t.name, {} as Restrictions)) return t.run(args, ctx);
   let d: DocEntry | undefined;
   try { d = ctx.ws.get(args.doc); } catch { /* the tool says what is wrong */ }
@@ -2813,10 +2866,22 @@ function restrictedRefusal(name: string, args: any, ctx: ToolContext): PdfToolEr
 function scopeArgs(name: string, args: any, ctx: ToolContext): { error?: PdfToolError; args?: any } {
   const s = ctx.readScope;
   const kind = CONTENT_TOOLS[name];
-  if (!s || !kind) return { args };
-  if (s.images === false && (name === 'render_page' || name === 'compare_visual')) {
+  if (!s) return { args };
+  if (s.images === false && IMAGE_TOOLS.has(name)) {
     return { error: new PdfToolError(`${name} is turned off: the user does not allow page images to be sent`, { next: 'work with get_text / search_text instead' }) };
   }
+  if (WHOLE_TOOLS.has(name)) {
+    for (const ref of name.startsWith('compare_') ? [args.a, args.b] : [args.doc]) {
+      let w: DocEntry;
+      try { w = ctx.ws.get(ref); } catch { continue; }
+      const some = s.pages ? new Set(parsePages(s.pages, w.pageCount)).size < w.pageCount : false;
+      if (some || (s.maxPages && w.pageCount > s.maxPages)) {
+        return { error: new PdfToolError(`${name} reads the whole document, and the user allows only ${some ? `pages ${s.pages}` : `${s.maxPages} pages per call`}`, { next: 'work with get_text / search_text on the allowed pages, or ask the user to allow more' }) };
+      }
+    }
+    return { args };
+  }
+  if (!kind) return { args };
   let d: DocEntry;
   try { d = ctx.ws.get(args.doc); } catch { return { args }; }
   const allowed = s.pages ? new Set(parsePages(s.pages, d.pageCount)) : undefined;
@@ -2857,11 +2922,9 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     return errorResult(new PdfToolError(`Unknown tool "${name}"`, { next: near ? `did you mean ${near}?` : 'list_documents, open_pdf, get_text, render_page and save_pdf are the basics; the tool list has the rest' }));
   }
   const parsed0 = t.input.safeParse(rawArgs ?? {});
-  const scoped = parsed0.success ? scopeArgs(name, parsed0.data, ctx) : {};
+  const scoped = parsed0.success ? gate(name, parsed0.data, ctx) : ctx.allow && !ctx.allow(name) ? gate(name, {}, ctx) : {};
   if (scoped.error) return errorResult(scoped.error);
   const parsed = parsed0.success ? { success: true as const, data: scoped.args } : parsed0;
-  const locked = parsed0.success && restrictedRefusal(name, scoped.args, ctx);
-  if (locked) return errorResult(locked);
   if (!parsed.success) {
     return errorResult(new PdfToolError(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`, { next: 'fix the listed arguments as the tool schema describes and call again' }));
   }
@@ -2869,7 +2932,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   const before = new Map(ctx.ws.list().map((d) => [d.id, { version: d.version, bytes: d.bytes }]));
   try {
     const r = await runTool(t, parsed.data, ctx);
-    if (ctx.readScope?.images === false && r.images?.length && CONTENT_TOOLS[name]) delete r.images;
+    if (ctx.readScope?.images === false && r.images?.length && (CONTENT_TOOLS[name] || IMAGE_TOOLS.has(name))) delete r.images;
     if (!r.isError) {
       for (const d of ctx.ws.list()) {
         const b = before.get(d.id);

@@ -5,12 +5,12 @@
  */
 import type http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { promises as fsp, readFileSync } from 'node:fs';
+import { promises as fsp, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 export interface StoredKey { name: string; hash: string; tools?: string[]; perMinute?: number; created: string }
-export interface AuthResult { ok: boolean; status: number; error?: string; name?: string; allows: (tool: string) => boolean }
+export interface AuthResult { ok: boolean; status: number; error?: string; name?: string; allows: (tool: string) => boolean; /** the key is limited to some tools */ limited?: boolean }
 export interface ApiAuth { enabled: boolean; check(req: http.IncomingMessage): AuthResult }
 
 export const keysFile = () => process.env.USTAPDF_API_KEYS_FILE || path.join(process.env.USTAPDF_CACHE || path.join(os.homedir(), '.ustapdf'), 'api-keys.json');
@@ -23,13 +23,25 @@ export function loadKeys(): StoredKey[] {
   return keys;
 }
 
-export function createAuth(keys = loadKeys()): ApiAuth {
+export function createAuth(given?: StoredKey[]): ApiAuth {
+  let keys = given ?? loadKeys();
   const windows = new Map<string, { start: number; n: number }>();
   const all = () => true;
+  const enabled = keys.length > 0;
+  // a key revoked or added while the server runs counts at once: the file is looked at again when it changes
+  const stamp = () => { try { return statSync(keysFile()).mtimeMs; } catch { return 0; } };
+  let seen = stamp(), looked = Date.now();
+  const refresh = () => {
+    if (given || Date.now() - looked < 2000) return;
+    looked = Date.now();
+    const now = stamp();
+    if (now !== seen) { seen = now; keys = loadKeys(); }
+  };
   return {
-    enabled: keys.length > 0,
+    enabled,
     check(req) {
-      if (!keys.length) return { ok: true, status: 200, allows: all };
+      if (!enabled) return { ok: true, status: 200, allows: all };
+      refresh();
       const h = req.headers;
       const given = (typeof h.authorization === 'string' && /^Bearer\s+(.+)$/i.exec(h.authorization)?.[1]) || (typeof h['x-api-key'] === 'string' ? h['x-api-key'] : '');
       if (!given) return { ok: false, status: 401, error: 'API key required: Authorization: Bearer <key>', allows: () => false };
@@ -43,7 +55,7 @@ export function createAuth(keys = loadKeys()): ApiAuth {
         else if (++w.n > key.perMinute) return { ok: false, status: 429, error: `Rate limit: ${key.perMinute} requests per minute for key "${key.name}"`, name: key.name, allows: () => false };
       }
       const set = key.tools?.length ? new Set(key.tools) : undefined;
-      return { ok: true, status: 200, name: key.name, allows: (t) => !set || set.has(t) };
+      return { ok: true, status: 200, name: key.name, allows: (t) => !set || set.has(t), limited: !!set };
     },
   };
 }

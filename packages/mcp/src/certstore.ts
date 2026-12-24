@@ -1,3 +1,4 @@
+import path from 'node:path';
 /*
  * Windows certificate store signing (#9): smart cards and USB tokens (e-imza, e.g. AKİS) whose
  * minidriver puts their certificates in the user's store. The private key never leaves the card:
@@ -51,7 +52,7 @@ switch ($env:USTAPDF_CS_OP) {
 function runPs(env: Record<string, string>, timeout: number): Promise<string> {
   return new Promise((resolve, reject) => {
     // -EncodedCommand: the whole script at once (stdin would be read line by line)
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(CERTSTORE_PS, 'utf16le').toString('base64')],
+    execFile(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(CERTSTORE_PS, 'utf16le').toString('base64')],
       { env: { ...process.env, ...env }, timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout, stderr) => {
         if (err) {

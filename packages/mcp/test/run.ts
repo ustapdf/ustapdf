@@ -1697,6 +1697,35 @@ async function main() {
   check(fmBefore && fmMid && Math.abs(fmMid.x + fmMid.width / 2 - (fmBefore.x + fmBefore.width / 2)) < 2.5, 'align=center keeps the middle of the old text');
   await call('close_document', { doc: 'bicim.pdf' });
 
+  // ---------------------------------------------------------------- tags and reading order
+  await call('text_to_pdf', { name: 'etiket.pdf', text: '# Ana başlık\n\nBirinci paragraf burada.\n\nİkinci paragraf burada.\n\n- madde bir\n- madde iki' });
+  await call('list_tags', {}, true);
+  await call('auto_tag', { lang: 'tr-TR' });
+  const tg0 = ((await call('list_tags')).data as any).tags as any[];
+  const tgH = tg0.find((t) => t.type === 'H1'), tgP = tg0.filter((t) => t.type === 'P');
+  check(tgH && /Ana başlık/.test(tgH.text ?? '') && tgP.length >= 2 && /Birinci paragraf/.test(tgP[0].text ?? '') && tgP[0].page === 1 && tg0.some((t) => t.type === 'L' && t.children >= 2), `list_tags reads the tags with their words: ${tg0.slice(0, 6).map((t) => `${t.id} ${t.type}`).join(', ')}`);
+  const tgE = await call('edit_tag', { id: tgP[0].id, type: 'H2', alt: 'Giriş', lang: 'tr-TR' });
+  const tg1 = ((await call('list_tags')).data as any).tags as any[];
+  const tgC = tg1.find((t) => t.id === tgP[0].id);
+  check(/P → H2/.test(tgE.text) && tgC?.type === 'H2' && tgC.alt === 'Giriş' && tgC.lang === 'tr-TR' && /Birinci paragraf/.test(tgC.text ?? ''), 'edit_tag changes the type and sets alternate text and language');
+  await call('edit_tag', { id: tgP[1].id, move: 'up' });
+  const tg2 = ((await call('list_tags')).data as any).tags as any[];
+  check(/İkinci paragraf/.test(tg2.find((t) => t.id === tgP[0].id)?.text ?? '') && /Birinci paragraf/.test(tg2.find((t) => t.id === tgP[1].id)?.text ?? ''), 'edit_tag move=up changes the reading order');
+  const tgL = tg2.find((t) => t.type === 'L');
+  const tgN = tg2.length;
+  await call('edit_tag', { id: tgL.id, unwrap: true });
+  const tg3 = ((await call('list_tags')).data as any).tags as any[];
+  check(tg3.length === tgN - 1 && !tg3.some((t) => t.type === 'L') && tg3.filter((t) => t.type === 'LI').length >= 2 && tg3.some((t) => /madde bir/.test(t.text ?? '')), 'edit_tag unwrap takes the tag away and keeps what was inside it');
+  const tgLeaf = tg3.find((t) => /madde iki/.test(t.text ?? ''));
+  await call('edit_tag', { id: tgLeaf.id, unwrap: true });
+  const tg4 = ((await call('list_tags')).data as any).tags as any[];
+  check(tg4.length === tg3.length - 1 && tg4.some((t) => /madde iki/.test(t.text ?? '')), 'unwrapping a tag that holds page content hands the content to the tag around it');
+  check(/madde iki/.test((await call('get_text')).text) && !(await call('check_accessibility')).isError, 'the document still reads and checks after the tag changes');
+  check(((await call('list_tags', { pages: '1', text: false })).data as any).tags.every((t: any) => t.text === undefined), 'list_tags without words');
+  await call('edit_tag', { id: '99.99', type: 'P' }, true);
+  await call('edit_tag', { id: tg4[0].id }, true);
+  await call('close_document', { doc: 'etiket.pdf' });
+
   await roadmapTests(call, check, ctx, out);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');

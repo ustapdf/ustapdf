@@ -17,6 +17,7 @@ import * as docview from './ops/docview.js';
 import * as pageimages from './ops/pageimages.js';
 import * as reduceimages from './ops/reduceimages.js';
 import * as extras from './ops/extras.js';
+import * as tags from './ops/tags.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -2326,6 +2327,28 @@ export const tools: ToolDef[] = [
       const summary = Object.entries(x.elements).sort((p, q) => rank(p[0]) - rank(q[0])).map(([k, v]) => `${k} ${v}`).join(', ');
       r.text = `✓ Tagged ${x.pages} page(s): ${summary}${x.figures.length ? `\nFigures needing a description: ${x.figures.map((f) => `#${f.index} p${f.page}`).join(', ')}` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), elements: x.elements, figures: x.figures, notes: x.notes } };
+    },
+  }),
+  tool({
+    name: 'list_tags', title: 'List tags (reading order)', category: 'inspect',
+    description: 'The structure tree of a tagged PDF in reading order: every tag with its id, type (H1, P, L, Table, Figure…), page, the words it holds and its alternate text. This is what a screen reader follows. Use it to check the reading order and the heading levels, then edit_tag to correct them. An untagged document needs auto_tag first.',
+    input: z.object({ doc, pages: pagesSel(), text: z.boolean().optional().describe('Include the words each tag holds (default true)') }),
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const list = await tags.listTags(d.bytes, { text: a.text, pages: a.pages ? parsePages(a.pages, d.pageCount).map((i) => i + 1) : undefined });
+      const line = (t: tags.TagInfo) => `${'  '.repeat(Math.min(t.depth, 12))}${t.id} ${t.type}${t.role ? ` (${t.role})` : ''}${t.page ? ` p${t.page}` : ''}${t.text ? ` "${t.text.length > 70 ? `${t.text.slice(0, 70)}…` : t.text}"` : ''}${t.alt ? ` alt="${t.alt}"` : ''}`;
+      return { text: list.length ? `${list.length} tag(s)\n${list.slice(0, 400).map(line).join('\n')}${list.length > 400 ? `\n… ${list.length - 400} more (give pages to see fewer)` : ''}` : 'The structure tree is empty.', data: { tags: list, total: list.length } };
+    },
+  }),
+  tool({
+    name: 'edit_tag', title: 'Change a tag', category: 'document',
+    description: 'Change one tag of a tagged PDF by its id from list_tags: give it another type (a paragraph that is really a heading: P → H2), set what a screen reader says for it (alt, actualText), its title or language, move it among the tags beside it to correct the reading order, or take the tag away while keeping its content in the tag around it (unwrap). The page itself does not change; ids change after a move or unwrap, so list_tags again.',
+    input: z.object({ doc, id: z.string().regex(/^\d+(\.\d+)*$/).describe('The tag, as list_tags names it (e.g. 0.3.1)'), type: z.enum(tags.TAG_TYPES).optional().describe('Its new type'), alt: z.string().optional().describe('What a screen reader says in its place (empty removes it)'), actualText: z.string().optional().describe('The exact text it stands for (empty removes it)'), title: z.string().optional(), lang: z.string().optional().describe('Language of this part, e.g. en-GB'), move: z.enum(['up', 'down', 'first', 'last']).optional().describe('Its new place among the tags beside it (reading order)'), unwrap: z.boolean().optional().describe('Take the tag away; what is inside it stays, in the tag around it') }),
+    async run(a, ctx) {
+      let res: Awaited<ReturnType<typeof tags.editTag>> | undefined;
+      const r = await change(ctx, a.doc, `tag ${a.id}`, async (b) => { res = await tags.editTag(b, a.id, a); return res.bytes; });
+      r.text = `✓ Tag ${a.id}: ${res!.done.join(', ')}\n` + r.text.split('\n').slice(1).join('\n');
+      return r;
     },
   }),
   tool({

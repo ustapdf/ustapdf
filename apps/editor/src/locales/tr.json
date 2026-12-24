@@ -629,7 +629,9 @@
     "deskew": "Taranmış sayfaları düzelt",
     "search_folder": "Klasörde ara",
     "list_layers": "Katmanlar",
-    "set_layers": "Katmanları göster / gizle"
+    "set_layers": "Katmanları göster / gizle",
+    "list_tags": "Etiketleri listele (okuma sırası)",
+    "edit_tag": "Etiketi değiştir"
   },
   "toolDescriptions": {
     "add_3d_model": "Bir 3B modeli (STL, OBJ, glTF, GLB, PLY veya U3D) sayfanın bir alanına gerçek bir PDF 3B ek açıklaması olarak gömün: model U3D'ye dönüştürülür, böylece Adobe Acrobat/Reader onu etkileşimli olarak gösterir (döndürme, yakınlaştırma, model ağacı); UstaPDF düzenleyicisi de gösterir. Özgün dosya PDF'nin içinde değiştirilmeden saklanır (extract_3d_model). Diğer okuyucular modelden oluşturulan bir kapak resmi gösterir. Varsayılan alan: ortalanmış, sayfa genişliğinin %60'ı. Koordinatlar, sayfanın göründüğü hâliyle PDF puntosudur (1/72 inç): başlangıç noktası SOL ÜST köşededir, y aşağı doğru artar (render_page resimleriyle aynı; A4 595x842'dir). Konumları bulmak için grid=true ile render_page, get_text_layout veya search_text kullanın.",
@@ -761,7 +763,9 @@
     "deskew": "Biraz eğri duran taranmış sayfaları düzeltir (deskew): her sayfada yazı satırlarının açısı ölçülür ve sayfa içeriği o kadar geri döndürülür. Kendi yazısı olan sayfalar tarama değildir, dokunulmaz (all=true onları da kapsar). Yan ya da baş aşağı duran sayfalar için auto_rotate kullanılır. dryRun=true yalnızca açıları bildirir.",
     "search_folder": "Bir klasördeki PDF dosyalarında metin arar: hangi dosyalarda, hangi sayfalarda geçtiğini, her eşleşmenin çevresindeki birkaç sözcükle birlikte verir. Dosyalar yalnızca okunur, belge olarak açılmaz; gerekeni open_pdf ile açın. Okunamayan korumalı dosyalar listelenir. Metin katmanı olmayan taranmış dosyalarda bulunacak bir şey yoktur (önce ocr).",
     "list_layers": "Belgenin katmanlarını (isteğe bağlı içerik grupları; CAD çizimlerinde ve haritalarda bulunur) ve her birinin belge açıldığında gösterilip gösterilmediğini listeler.",
-    "set_layers": "Katmanları adlarıyla (list_layers) gösterir ya da gizler. Seçim belgeye yazılır: her okuyucuda öyle açılır; render_page, yazdırma ve dışa aktarma da buna uyar. showAll=true önce bütün katmanları açar. Bir katmanı gizlemek içeriğini dosyadan silmez."
+    "set_layers": "Katmanları adlarıyla (list_layers) gösterir ya da gizler. Seçim belgeye yazılır: her okuyucuda öyle açılır; render_page, yazdırma ve dışa aktarma da buna uyar. showAll=true önce bütün katmanları açar. Bir katmanı gizlemek içeriğini dosyadan silmez.",
+    "list_tags": "Etiketli bir PDF'in yapı ağacını okuma sırasıyla gösterir: her etiketin kimliği, türü (H1, P, L, Table, Figure…), sayfası, taşıdığı sözcükler ve alternatif metni. Ekran okuyucunun izlediği sıra budur. Okuma sırasını ve başlık düzeylerini denetlemek, sonra \"Etiketi değiştir\" ile düzeltmek için kullanın. Etiketsiz belgede önce \"Otomatik etiketle\" gerekir.",
+    "edit_tag": "Etiketli bir PDF'te bir etiketi, etiket listesindeki kimliğiyle değiştirir: türünü değiştirir (aslında başlık olan bir paragraf: P → H2), ekran okuyucunun söyleyeceği metni (alternatif metin, gerçek metin), başlığını ya da dilini ayarlar, okuma sırasını düzeltmek için yanındaki etiketler arasında taşır ya da etiketi kaldırıp içindekileri çevresindeki etikete bırakır. Sayfanın kendisi değişmez; taşıma ya da kaldırmadan sonra kimlikler değişir, listeyi yeniden alın."
   },
   "params": {
     "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... or [width, height] in points": "\"A4\", \"A4-landscape\", \"Letter\", \"A3\", \"A5\", \"Legal\" ... ya da punto cinsinden [genişlik, yükseklik]",
@@ -940,7 +944,15 @@
     "Default 500": "Varsayılan 500",
     "Write the new text bold (true) or not (false), whatever the old text was": "Yeni metni kalın yaz (açık) ya da yazma (kapalı); eski metin nasıl olursa olsun",
     "Write the new text italic (true) or not (false), whatever the old text was": "Yeni metni italik yaz (açık) ya da yazma (kapalı); eski metin nasıl olursa olsun",
-    "Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)": "Yeni metnin eski metnin yerinde nereye oturacağı: sola (varsayılan; satırın kalanı arkasından gelir), ortaya ya da sağa (satırın kalanı yerinde kalır)"
+    "Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)": "Yeni metnin eski metnin yerinde nereye oturacağı: sola (varsayılan; satırın kalanı arkasından gelir), ortaya ya da sağa (satırın kalanı yerinde kalır)",
+    "Include the words each tag holds (default true)": "Her etiketin taşıdığı sözcükleri de göster (varsayılan: açık)",
+    "The tag, as list_tags names it (e.g. 0.3.1)": "Etiket; etiket listesindeki kimliğiyle (ör. 0.3.1)",
+    "Its new type": "Yeni türü",
+    "What a screen reader says in its place (empty removes it)": "Ekran okuyucunun onun yerine söyleyeceği metin (boş bırakmak kaldırır)",
+    "The exact text it stands for (empty removes it)": "Yerine geçtiği tam metin (boş bırakmak kaldırır)",
+    "Language of this part, e.g. en-GB": "Bu bölümün dili, ör. en-GB",
+    "Its new place among the tags beside it (reading order)": "Yanındaki etiketler arasındaki yeni yeri (okuma sırası)",
+    "Take the tag away; what is inside it stays, in the tag around it": "Etiketi kaldır; içindekiler çevresindeki etikette kalır"
   },
   "paramNames": {
     "a": "Birinci belge",
@@ -1174,6 +1186,11 @@
     "hide": "Gizle",
     "showAll": "Tümünü göster",
     "bold": "Kalın",
-    "italic": "İtalik"
+    "italic": "İtalik",
+    "id": "Kimlik",
+    "alt": "Alternatif metin",
+    "actualText": "Gerçek metin",
+    "move": "Taşı",
+    "unwrap": "Etiketi kaldır"
   }
 }

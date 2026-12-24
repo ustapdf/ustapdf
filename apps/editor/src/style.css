@@ -658,3 +658,14 @@ ul.tree.comments { padding-left: 0; }
 .page .fmtbar button[aria-pressed=false].fmt-bold, .page .fmtbar button[aria-pressed=false].fmt-italic { text-decoration: line-through; opacity: .7; }
 .page .fmtbar .fmt-bold { font-weight: 700; }
 .page .fmtbar .fmt-italic { font-style: italic; font-family: serif; }
+
+/* tags and reading order */
+.tagdlg { min-width: min(640px, 80vw); }
+.taglist { display: grid; gap: 2px; max-height: 56vh; overflow: auto; padding: 4px 0; }
+.tagrow { display: grid; grid-template-columns: auto 1fr auto auto auto auto auto; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 6px; cursor: pointer; }
+.tagrow:hover, .tagrow:focus { background: rgba(30, 99, 214, .08); outline: none; }
+.tagrow select { height: 24px; font-size: 12px; }
+.tagrow .tagtext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.tagrow .tagtext em { opacity: .65; }
+.tagrow .tagpage { font-size: 11px; opacity: .6; min-width: 18px; text-align: right; }
+.tagrow button { min-width: 26px; height: 24px; padding: 0 5px; font-size: 12px; }

@@ -15,6 +15,7 @@ import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from 
 import { canRead, reading, toggleReading } from './speak';
 import { layersDialog } from './page-extras';
 import { webToPdfDialog } from './tasks';
+import { tagsDialog } from './tags-panel';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -131,7 +132,8 @@ const CATS: Record<Cat, Group[]> = {
     { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' },
       ...(desktop?.webToPdf ? [{ act: 'web', label: lang === 'tr' ? 'Web sayfasından PDF' : 'Web page to PDF', icon: 'web', run: () => { void webToPdfDialog(); }, off: () => false } as Item] : [])] },
     { title: t.g_improve, items: [{ tool: 'reduce_images', big: true }, { tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
-    { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' }] },
+    { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' },
+      { act: 'tags', label: lang === 'tr' ? 'Etiketler ve okuma sırası' : 'Tags and reading order', icon: 'tags', run: () => { void tagsDialog(); } }] },
   ],
   model3d: [{ title: t.models3d, items: [{ mode: 'model3d', big: true }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }] }],
 };

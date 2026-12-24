@@ -175,6 +175,7 @@ export const ICONS: Record<string, string> = {
   eraser: '<path d="M16 3l5 5-11 11H5l-2-2z"/><path d="M9 8l7 7"/>',
   rotl: '<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1112 20"/>',
   callout: '<rect x="8" y="3" width="13" height="9" rx="1.5"/><path d="M10 12l-6 8M4 20l1-4M4 20l4-1"/>',
+  tags: '<path d="M4 5h9M4 10h7M8 15h9M8 20h6"/><path d="M19 4v6M17 8l2 2 2-2"/>',
   web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
   measure: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
   area: '<path d="M4 5h11l5 7-4 8H6z"/><path d="M9 12h6"/>',

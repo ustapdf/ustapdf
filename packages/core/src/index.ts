@@ -15,6 +15,7 @@ export * as formscript from './ops/formscript.js';
 export * as docview from './ops/docview.js';
 export * as pageimages from './ops/pageimages.js';
 export * as reduceimages from './ops/reduceimages.js';
+export * as tags from './ops/tags.js';
 export * as extras from './ops/extras.js';
 export * as formdetect from './ops/formdetect.js';
 export * as textenc from './ops/textenc.js';

@@ -430,10 +430,10 @@ export async function exportXfdf(bytes: Uint8Array, o: { pages?: string; fileNam
   return { xfdf, count: out.length };
 }
 
-interface XNode { tag: string; at: Record<string, string>; kids: XNode[]; text: string }
+export interface XNode { tag: string; at: Record<string, string>; kids: XNode[]; text: string }
 const unesc = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, '&');
 /** A small XML reader: elements, attributes, text and CDATA: enough for XFDF. */
-function parseXml(src: string): XNode {
+export function parseXml(src: string): XNode {
   const root: XNode = { tag: '', at: {}, kids: [], text: '' };
   const stack = [root];
   const re = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>]*>|<\/([\w:.-]+)\s*>|<([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/g;
@@ -451,12 +451,12 @@ function parseXml(src: string): XNode {
   }
   return root;
 }
-const find = (n: XNode, tag: string): XNode | undefined => { for (const k of n.kids) { if (k.tag === tag) return k; const d = find(k, tag); if (d) return d; } return undefined; };
-const plain = (n: XNode): string => n.text + n.kids.map(plain).join('');
+export const findNode = (n: XNode, tag: string): XNode | undefined => { for (const k of n.kids) { if (k.tag === tag) return k; const d = findNode(k, tag); if (d) return d; } return undefined; };
+export const plainText = (n: XNode): string => n.text + n.kids.map(plainText).join('');
 
 /** Bring in the comments of an XFDF file. Ones already in the document (same name) are skipped. */
 export async function importXfdf(bytes: Uint8Array, xfdf: string): Promise<{ bytes: Uint8Array; added: number; skipped: number; unknown: Record<string, number> }> {
-  const annots = find(parseXml(xfdf), 'annots');
+  const annots = findNode(parseXml(xfdf), 'annots');
   if (!annots) throw new PdfToolError('That is not an XFDF file with comments (no <annots> part)');
   const doc = await load(bytes);
   const byName = new Map<string, PDFRef>();
@@ -476,7 +476,7 @@ export async function importXfdf(bytes: Uint8Array, xfdf: string): Promise<{ byt
     if (!Number.isInteger(pageNo) || pageNo < 0 || pageNo >= doc.getPageCount() || rect.length !== 4) { skipped++; continue; }
     if (el.at.name && byName.has(el.at.name)) { skipped++; continue; }
     const kid = (tag: string) => el.kids.find((k) => k.tag === tag);
-    const contents = kid('contents') ? plain(kid('contents')!) : kid('contents-richtext') ? plain(kid('contents-richtext')!).trim() : '';
+    const contents = kid('contents') ? plainText(kid('contents')!) : kid('contents-richtext') ? plainText(kid('contents-richtext')!).trim() : '';
     const flags = (el.at.flags ?? 'print').split(',').reduce((n, fl) => n | ({ hidden: 2, print: 4, nozoom: 8, norotate: 16 }[fl.trim()] ?? 0), 0);
     const dict: Record<string, any> = { Type: 'Annot', Subtype: type, Rect: rect, F: flags, Contents: txt(contents), NM: txt(el.at.name || newId()), M: PDFString.of(el.at.date || pdfDate()) };
     if (el.at.title) dict.T = txt(el.at.title);
@@ -492,9 +492,9 @@ export async function importXfdf(bytes: Uint8Array, xfdf: string): Promise<{ byt
     if (el.at.icon) dict.Name = el.at.icon;
     if (el.at.intent) dict.IT = el.at.intent;
     if (el.at.state) { dict.State = txt(el.at.state); dict.StateModel = txt(el.at.statemodel || 'Review'); }
-    if (kid('vertices')) dict.Vertices = numList(plain(kid('vertices')!));
-    if (kid('inklist')) dict.InkList = kid('inklist')!.kids.filter((g) => g.tag === 'gesture').map((g) => numList(plain(g)));
-    if (type === 'FreeText') dict.DA = PDFString.of(kid('defaultappearance') ? plain(kid('defaultappearance')!) : '/Helv 12 Tf 0 g');
+    if (kid('vertices')) dict.Vertices = numList(plainText(kid('vertices')!));
+    if (kid('inklist')) dict.InkList = kid('inklist')!.kids.filter((g) => g.tag === 'gesture').map((g) => numList(plainText(g)));
+    if (type === 'FreeText') dict.DA = PDFString.of(kid('defaultappearance') ? plainText(kid('defaultappearance')!) : '/Helv 12 Tf 0 g');
     const d = doc.context.obj(dict) as PDFDict;
     setAppearance(doc, d);
     const ref = doc.context.register(d);

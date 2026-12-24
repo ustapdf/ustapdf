@@ -12,6 +12,8 @@ import * as pages from './ops/pages.js';
 import * as content from './ops/content.js';
 import * as annots from './ops/annotations.js';
 import * as markup from './ops/markup.js';
+import * as formedit from './ops/formedit.js';
+import * as docview from './ops/docview.js';
 import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
@@ -561,6 +563,58 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
+    name: 'list_fonts', title: 'Fonts used', category: 'inspect',
+    description: 'List the fonts the pages use: name, kind (Type1, TrueType, Type0, Type3), whether the font file is embedded (a font that is not embedded looks different on a computer that lacks it) and whether only the used letters are (subset), and the pages each is on.',
+    input: z.object({ doc, pages: pagesSel() }),
+    annotations: { readOnly: true, idempotent: true },
+    async run(a, ctx) {
+      const fonts = await docview.listFonts(ctx.ws.get(a.doc).bytes, a.pages);
+      const range = (p: number[]) => { const s = [...p].sort((x, y) => x - y), out: string[] = []; for (let i = 0; i < s.length; i++) { let j = i; while (s[j + 1] === s[j] + 1) j++; out.push(j > i ? `${s[i]}-${s[j]}` : String(s[i])); i = j; } return out.join(','); };
+      const missing = fonts.filter((f) => !f.embedded);
+      return {
+        text: fonts.length ? `${fonts.length} font(s)${missing.length ? `, ${missing.length} not embedded` : ', all embedded'}:\n${fonts.map((f) => `${f.name} · ${f.type}${f.encoding ? ` · ${f.encoding}` : ''} · ${f.embedded ? (f.subset ? 'embedded subset' : 'embedded') : 'NOT embedded'} · p${range(f.pages)}`).join('\n')}` : 'No fonts: the pages have no text (scans or drawings only).',
+        data: { fonts },
+      };
+    },
+  }),
+  tool({
+    name: 'set_page_labels', title: 'Page labels', category: 'document',
+    description: 'Number the pages the way the document itself counts them, as readers show in their page box: e.g. roman numerals for the front matter, then 1, 2, 3 from the first chapter, or a prefix such as "A-". Each range starts at a page and runs to the next range. An empty list removes the labels. This does not print numbers on the pages (add_page_numbers does).',
+    input: z.object({ doc, ranges: z.array(z.object({
+      from: z.number().int().min(1).describe('The page (1-based) the range starts at'),
+      style: z.enum(['decimal', 'roman', 'ROMAN', 'letters', 'LETTERS', 'none']).optional().describe('decimal 1 2 3 (default), roman i ii iii, ROMAN I II III, letters a b c, LETTERS A B C, none (prefix only)'),
+      prefix: z.string().optional(), start: z.number().int().min(1).optional().describe('The number the first page of the range gets (default 1)'),
+    })) }),
+    async run(a, ctx) {
+      const r = await change(ctx, a.doc, a.ranges.length ? `page labels in ${a.ranges.length} range(s)` : 'page labels removed', (b) => docview.setPageLabels(b, a.ranges));
+      const labels = await toc.pageLabels(ctx.ws.get(a.doc).bytes);
+      if (labels) { r.text += `\nLabels: ${labels.slice(0, 12).join(', ')}${labels.length > 12 ? `, … ${labels[labels.length - 1]}` : ''}`; r.data = { ...(r.data as object), labels }; }
+      return r;
+    },
+  }),
+  tool({
+    name: 'set_open_view', title: 'How the document opens', category: 'document',
+    description: 'Say how readers should show the document when it is opened: the side panel (none, bookmarks, thumbnails, attachments, layers, or fullscreen), the page layout (single, continuous, two, twoContinuous, twoCover, twoCoverContinuous), the page shown first, the zoom (fit, width, actual or a percentage), and window options (show the title instead of the file name, fit or centre the window, hide the toolbar or menu bar). Only what is given changes; reset=true clears the earlier settings first. With no arguments it reports the current settings.',
+    input: z.object({
+      doc, panel: z.enum(docview.OPEN_PANELS as [string, ...string[]]).optional(), layout: z.enum(docview.OPEN_LAYOUTS as [string, ...string[]]).optional(),
+      page: pageNum.optional(), zoom: z.union([z.enum(['fit', 'width', 'actual']), z.number().min(8).max(6400)]).optional().describe('fit = whole page, width = page width, actual = 100 %, or a percentage'),
+      showTitle: z.boolean().optional(), fitWindow: z.boolean().optional(), centerWindow: z.boolean().optional(), hideToolbar: z.boolean().optional(), hideMenubar: z.boolean().optional(),
+      reset: z.boolean().optional().describe('Clear the settings the document has before applying these'),
+    }),
+    async run(a, ctx) {
+      const { doc: ref, ...o } = a;
+      if (!Object.values(o).some((v) => v !== undefined)) {
+        const view = await docview.getOpenView(ctx.ws.get(ref).bytes);
+        return { text: Object.keys(view).length ? `Opens with: ${docview.describeOpenView(view)}` : 'No opening view is set: each reader uses its own defaults.', data: { view } };
+      }
+      let view: docview.OpenView = {};
+      const r = await change(ctx, ref, 'open view', async (b) => { const x = await docview.setOpenView(b, o as docview.OpenView & { reset?: boolean }); view = x.view; return x.bytes; });
+      r.text = r.text.replace('open view', Object.keys(view).length ? `opens with: ${docview.describeOpenView(view)}` : 'opening view cleared');
+      r.data = { ...(r.data as object), view };
+      return r;
+    },
+  }),
+  tool({
     name: 'get_text', title: 'Extract text', category: 'inspect', needsEngine: true,
     description: 'Extract the text of pages (reading order). Use for reading, summarising, translating, Q&A. Scanned pages have no text — run ocr first.',
     input: z.object({ doc, pages: pagesSel(), maxChars: z.number().int().min(500).max(400000).optional().describe('Default 60000') }),
@@ -676,20 +730,28 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'split_document', title: 'Split PDF', category: 'pages',
-    description: 'Split into several NEW documents: by ranges ["1-3","4-10"], every N pages, or one per page. With outputDir (and file access) the parts are also written to disk.',
-    input: z.object({ doc, mode: z.enum(['ranges', 'every', 'single']), ranges: z.array(z.string()).optional(), n: z.number().int().min(1).optional(), outputDir: z.string().optional() }),
+    description: 'Split into several NEW documents: by ranges ["1-3","4-10"], every N pages, one per page, at the bookmarks (one part per bookmark of the given level, named after it) or by file size (as many pages per part as fit under maxMb). With outputDir (and file access) the parts are also written to disk.',
+    input: z.object({ doc, mode: z.enum(['ranges', 'every', 'single', 'bookmarks', 'size']), ranges: z.array(z.string()).optional(), n: z.number().int().min(1).optional(), level: z.number().int().min(1).max(8).optional().describe('bookmarks: how deep to cut (1 = top level only, the default)'), maxMb: z.number().positive().optional().describe('size: the largest a part may be, in megabytes'), outputDir: z.string().optional() }),
     async run(a, ctx) {
       const src = ctx.ws.get(a.doc);
-      const opts: pages.SplitMode = a.mode === 'ranges' ? { mode: 'ranges', ranges: a.ranges ?? [] } : a.mode === 'every' ? { mode: 'every', n: a.n ?? 1 } : { mode: 'single' };
+      let titles: (string | undefined)[] = [], over: number[] = [];
+      let opts: pages.SplitMode;
+      if (a.mode === 'bookmarks') { const cuts = await docview.cutsAtBookmarks(src.bytes, a.level ?? 1); titles = cuts.map((c) => c.title); opts = { mode: 'ranges', ranges: cuts.map((c) => c.pages) }; }
+      else if (a.mode === 'size') {
+        if (!a.maxMb) throw new PdfToolError('mode "size" needs maxMb');
+        const cut = await docview.cutsBySize(src.bytes, a.maxMb * 1024 * 1024);
+        over = cut.over; opts = { mode: 'ranges', ranges: cut.cuts.map((c) => c.pages) };
+      } else opts = a.mode === 'ranges' ? { mode: 'ranges', ranges: a.ranges ?? [] } : a.mode === 'every' ? { mode: 'every', n: a.n ?? 1 } : { mode: 'single' };
       if (opts.mode === 'ranges' && !opts.ranges.length) throw new PdfToolError('mode "ranges" needs ranges');
       const parts = await pages.split(src.bytes, opts);
       const out: string[] = [];
+      const safe = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
       for (const [i, p] of parts.entries()) {
-        const name = `${baseName(src.name)}-${String(i + 1).padStart(2, '0')}.pdf`;
+        const name = `${baseName(src.name)}-${String(i + 1).padStart(2, '0')}${titles[i] && safe(titles[i]!) ? ` ${safe(titles[i]!)}` : ''}.pdf`;
         if (a.outputDir) out.push(await needFiles(ctx).write(`${a.outputDir.replace(/[\\/]$/, '')}/${name}`, p.bytes));
         else out.push(`[${(await ctx.ws.add(p.bytes, name, { activate: false, origin: ctx.origin })).id}] ${name} (pages ${p.pages})`);
       }
-      return { text: `Split ${src.name} into ${parts.length} part(s):\n${out.join('\n')}`, data: { parts: out } };
+      return { text: `Split ${src.name} into ${parts.length} part(s):\n${out.join('\n')}${over.length ? `\n⚠ Page(s) ${over.join(', ')} alone are larger than ${a.maxMb} MB: each is a part of its own (optimize can make them smaller).` : ''}`, data: { parts: out, ...(over.length ? { over } : {}) } };
     },
   }),
   tool({
@@ -881,30 +943,44 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'add_watermark', title: 'Watermark', category: 'content',
-    description: 'Add a text or image watermark (diagonal by default), centred or tiled, semi-transparent.',
-    input: z.object({ doc, pages: pagesSel(), text: z.string().optional(), ...fileOrData('Watermark image'), size: z.number().optional(), color, opacity: z.number().min(0).max(1).optional(), angle: z.number().optional(), mode: z.enum(['center', 'tile']).optional(), font: font.optional(), width: z.number().optional() }),
+    description: 'Add a text or image watermark (diagonal by default), centred or tiled, semi-transparent. It is marked as a watermark in the file, so remove_page_marks (or replace=true here) takes it off again.',
+    input: z.object({ doc, pages: pagesSel(), text: z.string().optional(), ...fileOrData('Watermark image'), size: z.number().optional(), color, opacity: z.number().min(0).max(1).optional(), angle: z.number().optional(), mode: z.enum(['center', 'tile']).optional(), font: font.optional(), width: z.number().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
     async run(a, ctx) {
       const image = a.path || a.base64 ? await readInput(ctx, a, 'image') : undefined;
-      return change(ctx, a.doc, `watermark "${a.text ?? 'image'}"`, (b) => content.addWatermark(b, ctx.fonts, { ...a, image }));
+      return change(ctx, a.doc, `watermark "${a.text ?? 'image'}"`, async (b) => content.addWatermark(a.replace ? (await docview.removePageMarks(b, { kinds: ['watermark'], pages: a.pages })).bytes : b, ctx.fonts, { ...a, image }));
     },
   }),
   tool({
     name: 'add_header_footer', title: 'Header & footer', category: 'content',
-    description: 'Add headers/footers with left/center/right slots. Placeholders: {page} {total} {date} {title} {bates}. E.g. footer.center = "Sayfa {page} / {total}". Bates numbering: {bates} with batesPrefix/batesDigits.',
+    description: 'Add headers/footers with left/center/right slots. Placeholders: {page} {total} {date} {title} {bates}. E.g. footer.center = "Sayfa {page} / {total}". Bates numbering: {bates} with batesPrefix/batesDigits. To change them later call this again with replace=true; remove_page_marks takes them off.',
     input: z.object({
       doc, pages: pagesSel(),
       header: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
       footer: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
       size: z.number().optional(), color, margin: z.number().optional(), font: font.optional(), startNumber: z.number().int().optional(),
-      batesPrefix: z.string().optional(), batesDigits: z.number().int().optional(), date: z.string().optional(), title: z.string().optional(),
+      batesPrefix: z.string().optional(), batesDigits: z.number().int().optional(), date: z.string().optional(), title: z.string().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)'),
     }),
-    run: (a, ctx) => change(ctx, a.doc, 'add header/footer', (b) => content.addHeaderFooter(b, ctx.fonts, a)),
+    run: (a, ctx) => change(ctx, a.doc, 'add header/footer', async (b) => content.addHeaderFooter(a.replace ? (await docview.removePageMarks(b, { kinds: [...(a.header ? ['header' as const] : []), ...(a.footer ? ['footer' as const] : [])], pages: a.pages })).bytes : b, ctx.fonts, a)),
   }),
   tool({
     name: 'add_page_numbers', title: 'Page numbers', category: 'content',
     description: 'Number pages. format placeholders {page} {total}, e.g. "{page}", "Page {page} of {total}", "Sayfa {page}/{total}".',
-    input: z.object({ doc, pages: pagesSel(), format: z.string().optional(), position: z.enum(['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left']).optional(), size: z.number().optional(), color, margin: z.number().optional(), startNumber: z.number().int().optional() }),
-    run: (a, ctx) => change(ctx, a.doc, 'add page numbers', (b) => content.addPageNumbers(b, ctx.fonts, a)),
+    input: z.object({ doc, pages: pagesSel(), format: z.string().optional(), position: z.enum(['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left']).optional(), size: z.number().optional(), color, margin: z.number().optional(), startNumber: z.number().int().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
+    run: (a, ctx) => change(ctx, a.doc, 'add page numbers', async (b) => content.addPageNumbers(a.replace ? (await docview.removePageMarks(b, { kinds: [(a.position ?? 'bottom-center').startsWith('top') ? 'header' : 'footer'], pages: a.pages })).bytes : b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'remove_page_marks', title: 'Remove watermark / header / footer', category: 'content',
+    description: 'Take watermarks, headers and footers (page numbers and Bates numbers are headers or footers) off the pages again. Works for those marked as such in the file: the ones this program adds (since 0.9) and the ones Acrobat adds. Marks that are plain page content (from older versions or other programs) are not found: redact or whiteout covers those.',
+    input: z.object({ doc, kinds: z.array(z.enum(['watermark', 'header', 'footer'])).optional().describe('Default: all three'), pages: pagesSel() }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      const found = await docview.removePageMarks(ctx.ws.get(a.doc).bytes, a);
+      const n = Object.entries(found.removed).filter(([, v]) => v).map(([k, v]) => `${v} ${k}(s)`).join(', ');
+      if (!found.pages.length) return { text: 'No watermark, header or footer that is marked as such was found: nothing changed.', data: { removed: found.removed, pages: [] } };
+      const r = await change(ctx, a.doc, `removed ${n} on ${found.pages.length} page(s)`, async () => found.bytes);
+      r.data = { ...(r.data as object), removed: found.removed, pages: found.pages };
+      return r;
+    },
   }),
   tool({
     name: 'add_stamp', title: 'Stamp', category: 'content',
@@ -1144,9 +1220,79 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'create_form_field', title: 'Create form field', category: 'forms',
-    description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field. ${COORDS}`,
-    input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional() }),
+    description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group, date or signature-area field, a button (reset the form, print, open a web address), or an empty digital-signature field that Acrobat and other signing programs sign into. Change one later with edit_form_field. ${COORDS}`,
+    input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature', 'date', 'button', 'digital_signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional(), dateFormat: z.string().optional().describe('date: how it is written, e.g. dd.mm.yyyy (default), yyyy-mm-dd, d mmmm yyyy'), caption: z.string().optional().describe('button: the words on it'), action: z.enum(['reset', 'print', 'url']).optional().describe('button: what a click does'), url: z.string().optional().describe('button with action url: the address to open'), tooltip: z.string().optional().describe('Shown when the pointer rests on the field; read aloud by screen readers') }),
     run: (a, ctx) => change(ctx, a.doc, `create ${a.type} field "${a.name}"`, (b) => forms.createField(b, ctx.fonts, a)),
+  }),
+  tool({
+    name: 'edit_form_field', title: 'Change a form field', category: 'forms',
+    description: `Change a field after it was made: move or resize it (x, y, width, height; page to put it on another page), rename it, make it required or read-only, set a tooltip, text size, character limit, several lines, replace the options of a drop-down or list, and set the rules of a text field the way Acrobat stores them: format (number, percent, date, time), range (min, max) and calculation (SUM/PRD/AVG/MIN/MAX of fields, or an expression such as "price * qty"). format kind "none", an empty range or an empty calc removes that rule. ${COORDS}`,
+    input: z.object({
+      doc, name: z.string().describe('The field, by its full name (list_form_fields)'), rename: z.string().optional().describe('New name (the last part of a dotted name)'),
+      page: pageNum.optional(), x: z.number().optional(), y: z.number().optional(), width: z.number().positive().optional(), height: z.number().positive().optional(),
+      widget: z.number().int().min(0).optional().describe('Which box of the field to move, when it has several (radio options); default 0'),
+      required: z.boolean().optional(), readOnly: z.boolean().optional(), multiline: z.boolean().optional(), maxLength: z.number().int().min(0).optional().describe('Character limit; 0 removes it'),
+      options: z.array(z.string()).optional(), tooltip: z.string().optional(), fontSize: z.number().min(0).optional().describe('0 = fit automatically'),
+      format: z.object({ kind: z.enum(['none', 'number', 'percent', 'date', 'time']), decimals: z.number().int().min(0).max(10).optional(), separator: z.enum(formedit.SEPARATORS).optional(), currency: z.string().optional(), currencyBefore: z.boolean().optional(), pattern: z.string().optional() }).optional().describe('How a text field shows and checks its value. pattern: date or time format such as dd.mm.yyyy or HH:MM'),
+      range: z.object({ min: z.number().optional(), max: z.number().optional() }).optional().describe('Smallest and largest number allowed'),
+      calc: z.object({ op: z.enum(['SUM', 'PRD', 'AVG', 'MIN', 'MAX']).optional(), fields: z.array(z.string()).optional(), expr: z.string().optional() }).optional().describe('The value is calculated: op with fields, or expr in simplified field notation ("a + b * 2")'),
+    }),
+    async run(a, ctx) {
+      let res = { name: a.name, type: '' };
+      const r = await change(ctx, a.doc, `change field "${a.name}"`, async (b) => { const x = await formedit.editField(b, ctx.fonts, a); res = x; return x.bytes; });
+      if (res.name !== a.name) r.text = r.text.replace(`change field "${a.name}"`, `field "${a.name}" is now "${res.name}"`);
+      return r;
+    },
+  }),
+  tool({
+    name: 'remove_form_fields', title: 'Remove form fields', category: 'forms',
+    description: 'Delete form fields by name, with their boxes on the pages. What was typed into them goes with them; to keep the values as page content use flatten with includeForms instead.',
+    input: z.object({ doc, names: z.array(z.string()).min(1) }),
+    annotations: { destructive: true },
+    async run(a, ctx) {
+      let res = { removed: [] as string[], missing: [] as string[] };
+      const r = await change(ctx, a.doc, 'remove fields', async (b) => { const x = await formedit.removeFields(b, a.names); if (!x.removed.length) throw new PdfToolError(`No such field: ${x.missing.join(', ')}`, { next: 'list_form_fields shows the names' }); res = x; return x.bytes; });
+      r.text = r.text.replace('remove fields', `removed ${res.removed.length} field(s)${res.missing.length ? `; not found: ${res.missing.join(', ')}` : ''}`);
+      return r;
+    },
+  }),
+  tool({
+    name: 'set_tab_order', title: 'Tab order of fields', category: 'forms',
+    description: 'Set the order in which the Tab key moves through the form fields of each page: by rows (left to right, top to bottom), by columns, or in the order of the names given (fields not named follow).',
+    input: z.object({ doc, pages: pagesSel(), order: z.enum(['rows', 'columns', 'names']), names: z.array(z.string()).optional() }),
+    async run(a, ctx) {
+      let res = { pages: 0, fields: 0 };
+      const r = await change(ctx, a.doc, 'tab order', async (b) => { const x = await formedit.setTabOrder(b, a); res = x; return x.bytes; });
+      r.text = r.text.replace('tab order', `tab order by ${a.order}: ${res.fields} field(s) on ${res.pages} page(s)`);
+      return r;
+    },
+  }),
+  tool({
+    name: 'export_form_data', title: 'Export form data', category: 'forms', needsFiles: true, output: { param: 'path', extFrom: 'format' },
+    description: 'Write the values of the form fields to a data file: fdf or xfdf (Acrobat reads them back into the form), csv (a row of field names and a row of values, for a spreadsheet) or json.',
+    input: z.object({ doc, format: z.enum(['fdf', 'xfdf', 'csv', 'json']).optional().describe('Default: xfdf'), path: z.string().optional() }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      const d = ctx.ws.get(a.doc);
+      const format = a.format ?? 'xfdf';
+      const { text, count } = await formedit.exportFormData(d.bytes, format, d.name);
+      // FDF is a binary-safe format: its bytes are written one to one
+      const bytes = format === 'fdf' ? Uint8Array.from(text, (c) => c.charCodeAt(0) & 0xff) : new TextEncoder().encode(text);
+      const p = await needFiles(ctx).write(a.path ? withExtension(a.path, format) : `${baseName(d.name)}-data.${format}`, bytes);
+      return { text: `Wrote the values of ${count} field(s) → ${p}`, data: { path: p, count } };
+    },
+  }),
+  tool({
+    name: 'import_form_data', title: 'Import form data', category: 'forms',
+    description: 'Fill the form from a data file: FDF or XFDF (from Acrobat or export_form_data), JSON ({"field": "value"}) or CSV (a row of field names, then a row of values). The format is recognised from the file. Names that are not fields of this form are reported.',
+    input: z.object({ doc, ...fileOrData('Data') }),
+    async run(a, ctx) {
+      const data = await readInput(ctx, a, 'data file');
+      let res = { format: '', filled: [] as string[], errors: [] as string[], unknown: [] as string[] };
+      const r = await change(ctx, a.doc, 'import form data', async (b) => { const x = await formedit.importFormData(b, ctx.fonts, data); res = x; return x.bytes; });
+      r.text = r.text.replace('import form data', `filled ${res.filled.length} field(s) from ${res.format}${res.errors.length ? `; not accepted: ${res.errors.join('; ')}` : ''}${res.unknown.length ? `; not fields of this form: ${res.unknown.slice(0, 12).join(', ')}${res.unknown.length > 12 ? '…' : ''}` : ''}`);
+      return r;
+    },
   }),
   tool({
     name: 'detect_form_fields', title: 'Find form fields', category: 'forms', needsEngine: true,
@@ -1356,10 +1502,18 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'sanitize', title: 'Sanitize', category: 'security',
-    description: 'Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links.',
-    input: z.object({ doc, metadata: z.boolean().optional(), javascript: z.boolean().optional(), attachments: z.boolean().optional(), comments: z.boolean().optional(), links: z.boolean().optional() }),
+    description: 'Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links. dryRun=true first reports what the document holds and what would go.',
+    input: z.object({ doc, metadata: z.boolean().optional(), javascript: z.boolean().optional(), attachments: z.boolean().optional(), comments: z.boolean().optional(), links: z.boolean().optional(), dryRun: z.boolean().optional().describe('Only report what is in the document and what these settings would remove') }),
     annotations: { destructive: true },
     async run(a, ctx) {
+      if (a.dryRun) {
+        const bytes = ctx.ws.get(a.doc).bytes;
+        const tally = (l: string[]) => { const m = new Map<string, number>(); for (const x of l) m.set(x, (m.get(x) ?? 0) + 1); return [...m].map(([k, n]) => (n > 1 ? `${k} ×${n}` : k)); };
+        const all = tally((await document.sanitize(bytes, { metadata: true, javascript: true, attachments: true, comments: true, links: true })).removed);
+        const would = tally((await document.sanitize(bytes, a)).removed);
+        const stay = all.filter((x) => !would.includes(x));
+        return { text: all.length ? `Hidden data found (nothing changed):\n  would be removed: ${would.join(', ') || 'nothing'}${stay.length ? `\n  would stay with these settings: ${stay.join(', ')}` : ''}` : 'No hidden data found: no metadata, scripts, actions, attachments, comments or links.', data: { found: all, wouldRemove: would, wouldStay: stay } };
+      }
       let removed: string[] = [];
       const r = await change(ctx, a.doc, 'sanitize', async (b) => { const x = await document.sanitize(b, a); removed = x.removed; return x.bytes; });
       r.text += `\nRemoved: ${removed.join(', ') || 'nothing found'}`;

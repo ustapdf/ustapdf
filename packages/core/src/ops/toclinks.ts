@@ -99,7 +99,7 @@ function parseRow(r: Row): { title: string; printed: string } | undefined {
 /* ------------------------------------------------------------------ page labels */
 
 /** The /PageLabels number tree as one label per page ("xiv", "12", "A-3"). */
-async function pageLabels(bytes: Uint8Array): Promise<string[] | undefined> {
+export async function pageLabels(bytes: Uint8Array): Promise<string[] | undefined> {
   const doc = await loadToRead(bytes);
   const root = doc.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict);
   if (!root) return undefined;

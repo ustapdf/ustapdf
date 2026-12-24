@@ -12,6 +12,8 @@ const INTENT = { color: 1, gray: 2, bw: 4 };
 
 const LIST_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+trap { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; [Console]::Error.WriteLine(('HRESULT {0:X8} ' -f $e.HResult) + $e.Message); exit 1 }
 $dm = New-Object -ComObject WIA.DeviceManager
 foreach ($d in $dm.DeviceInfos) {
   # cameras and video devices are not scanners
@@ -23,6 +25,8 @@ foreach ($d in $dm.DeviceInfos) {
 
 const SCAN_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+trap { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; [Console]::Error.WriteLine(('HRESULT {0:X8} ' -f $e.HResult) + $e.Message); exit 1 }
 $dm = New-Object -ComObject WIA.DeviceManager
 $info = $null
 foreach ($d in $dm.DeviceInfos) { if ($d.DeviceID -eq $env:USTA_SCAN_DEVICE) { $info = $d } }
@@ -88,7 +92,7 @@ function scanError(text) {
   if (/80210006|8021000A/i.test(t)) return 'The scanner is busy or not ready.';
   if (/80210005|80210015/i.test(t)) return 'The scanner is switched off or not connected.';
   if (/80210064/i.test(t)) return 'The scan was cancelled at the scanner.';
-  const m = /Exception calling[^:]*: "([^"]+)"|^(.+?)(?:\r?\n|$)/.exec(t.trim());
+  const m = /^HRESULT [0-9A-F]{8} (.+?)(?:\r?\n|$)/m.exec(t) || /Exception calling[^:]*: "([^"]+)"|^(.+?)(?:\r?\n|$)/.exec(t.trim());
   return (m && (m[1] || m[2]) || 'The scan failed.').slice(0, 300);
 }
 

@@ -56,6 +56,30 @@
     "description": "Page count, page sizes and rotation, metadata, form/annotation/bookmark/attachment counts."
   },
   {
+    "name": "search_folder",
+    "description": "Search the PDF files of a folder for text: which files hold it, on which pages, with a few words around each match."
+  },
+  {
+    "name": "list_layers",
+    "description": "List the layers (optional content groups) of the document, as drawings from CAD programs and maps have them, and whether each is shown when the document opens."
+  },
+  {
+    "name": "set_layers",
+    "description": "Show or hide layers by name (from list_layers)."
+  },
+  {
+    "name": "list_fonts",
+    "description": "List the fonts the pages use: name, kind (Type1, TrueType, Type0, Type3), whether the font file is embedded (a font that is not embedded looks different on a..."
+  },
+  {
+    "name": "set_page_labels",
+    "description": "Number the pages the way the document itself counts them, as readers show in their page box: e.g. roman numerals for the front matter, then 1, 2, 3 from the ..."
+  },
+  {
+    "name": "set_open_view",
+    "description": "Say how readers should show the document when it is opened: the side panel (none, bookmarks, thumbnails, attachments, layers, or fullscreen), the page layout..."
+  },
+  {
     "name": "get_text",
     "description": "Extract the text of pages (reading order)."
   },
@@ -89,7 +113,7 @@
   },
   {
     "name": "split_document",
-    "description": "Split into several NEW documents: by ranges [\"1-3\",\"4-10\"], every N pages, or one per page."
+    "description": "Split into several NEW documents: by ranges [\"1-3\",\"4-10\"], every N pages, one per page, at the bookmarks (one part per bookmark of the given level, named af..."
   },
   {
     "name": "delete_pages",
@@ -98,6 +122,10 @@
   {
     "name": "remove_blank_pages",
     "description": "Find and delete blank pages: no text and almost nothing drawn (scans with a grey background or dust count as blank). threshold = share of ink pixels in perce..."
+  },
+  {
+    "name": "deskew",
+    "description": "Turn scanned pages that lie a little crooked straight (deskew): the angle of the text lines is measured on each page and the page content is turned back by it."
   },
   {
     "name": "auto_rotate",
@@ -160,6 +188,14 @@
     "description": "Place a PNG/JPEG (logo, photo, scanned signature) on pages."
   },
   {
+    "name": "list_page_images",
+    "description": "List the pictures a page draws, in drawing order: the box each takes on the page, its size in pixels, the resolution at that size (ppi) and how far it is tur..."
+  },
+  {
+    "name": "edit_page_image",
+    "description": "Change a picture that is already part of a page (page and index from list_page_images): delete it, replace it with another PNG or JPEG (fitted inside the old..."
+  },
+  {
     "name": "add_shapes",
     "description": "Draw rectangles, ellipses, lines, arrows, polylines or freehand ink strokes."
   },
@@ -180,6 +216,10 @@
     "description": "Number pages. format placeholders {page} {total}, e.g. \"{page}\", \"Page {page} of {total}\", \"Sayfa {page}/{total}\"."
   },
   {
+    "name": "remove_page_marks",
+    "description": "Take watermarks, headers and footers (page numbers and Bates numbers are headers or footers) off the pages again."
+  },
+  {
     "name": "add_stamp",
     "description": "Rubber-stamp style label."
   },
@@ -196,6 +236,30 @@
     "description": "Add an editable FreeText annotation (typewriter box readers can edit later)."
   },
   {
+    "name": "add_shape_annotation",
+    "description": "Draw rectangles, ellipses, lines, arrows, polylines, polygons, clouds, freehand ink or insertion carets as real annotations: unlike add_shapes they stay obje..."
+  },
+  {
+    "name": "add_stamp_annotation",
+    "description": "Put a stamp on a page as an annotation: it can be moved, resized and removed later, unlike add_stamp and add_image which become part of the page."
+  },
+  {
+    "name": "edit_annotation",
+    "description": "Change one annotation in place (page and index from list_annotations): move it (x, y or dx, dy), resize it (width, height), reword it (text), recolour it (co..."
+  },
+  {
+    "name": "reply_to_annotation",
+    "description": "Answer a comment (page and index from list_annotations) and/or set its review status: Accepted, Rejected, Cancelled, Completed, or None to clear it."
+  },
+  {
+    "name": "export_comments",
+    "description": "Write the comments of the document to a file: xfdf (the exchange format: import it into the same document in Acrobat or with import_comments), or a summary t..."
+  },
+  {
+    "name": "import_comments",
+    "description": "Bring the comments of an XFDF file into the document (from export_comments, Acrobat or another PDF program): notes, markup, drawings, text boxes, replies and..."
+  },
+  {
     "name": "add_link",
     "description": "Make an area clickable: open a URL or jump to a page."
   },
@@ -205,7 +269,7 @@
   },
   {
     "name": "list_annotations",
-    "description": "List comments, highlights, links etc. with page, index, type, rect, text and author."
+    "description": "List comments, highlights, drawings, stamps, links etc. with page, index, type, rect, text, author, date and colour; a reply or a review status names the com..."
   },
   {
     "name": "remove_annotations",
@@ -225,7 +289,27 @@
   },
   {
     "name": "create_form_field",
-    "description": "Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group or signature-area field."
+    "description": "Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group, date or signature-area field, a button (reset the form, print, open a web addres..."
+  },
+  {
+    "name": "edit_form_field",
+    "description": "Change a field after it was made: move or resize it (x, y, width, height; page to put it on another page), rename it, make it required or read-only, set a to..."
+  },
+  {
+    "name": "remove_form_fields",
+    "description": "Delete form fields by name, with their boxes on the pages."
+  },
+  {
+    "name": "set_tab_order",
+    "description": "Set the order in which the Tab key moves through the form fields of each page: by rows (left to right, top to bottom), by columns, or in the order of the nam..."
+  },
+  {
+    "name": "export_form_data",
+    "description": "Write the values of the form fields to a data file: fdf or xfdf (Acrobat reads them back into the form), csv (a row of field names and a row of values, for a..."
+  },
+  {
+    "name": "import_form_data",
+    "description": "Fill the form from a data file: FDF or XFDF (from Acrobat or export_form_data), JSON ({\"field\": \"value\"}) or CSV (a row of field names, then a row of values)."
   },
   {
     "name": "detect_form_fields",
@@ -261,7 +345,7 @@
   },
   {
     "name": "redact",
-    "description": "TRUE redaction: blacks out content AND destroys the underlying text/images (affected pages become images; their old content, form fields and tagged-PDF alter..."
+    "description": "TRUE redaction: blacks out content AND removes it from the file."
   },
   {
     "name": "encrypt_pdf",
@@ -269,7 +353,7 @@
   },
   {
     "name": "decrypt_pdf",
-    "description": "Remove encryption from a PDF file on disk (or base64) using its password, and open the unlocked copy."
+    "description": "Remove encryption using the password."
   },
   {
     "name": "show_javascript",
@@ -277,7 +361,7 @@
   },
   {
     "name": "sanitize",
-    "description": "Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links."
+    "description": "Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links. dryRun=true first reports what..."
   },
   {
     "name": "adjust_colors",
@@ -298,6 +382,10 @@
   {
     "name": "optimize",
     "description": "Shrink the file without quality loss: compressed object streams and removal of unused objects."
+  },
+  {
+    "name": "reduce_images",
+    "description": "Make the file smaller by making its pictures smaller, the way \"Reduce file size\" works in other editors: every picture that has more pixels than it needs at ..."
   },
   {
     "name": "compress_as_images",
@@ -390,6 +478,14 @@
   {
     "name": "auto_tag",
     "description": "Tag an untagged PDF automatically so screen readers can follow it (PDF/UA groundwork): detects headings, paragraphs, lists, tables (header row as TH), figure..."
+  },
+  {
+    "name": "list_tags",
+    "description": "The structure tree of a tagged PDF in reading order: every tag with its id, type (H1, P, L, Table, Figure…), page, the words it holds and its alternate text."
+  },
+  {
+    "name": "edit_tag",
+    "description": "Change one tag of a tagged PDF by its id from list_tags: give it another type (a paragraph that is really a heading: P → H2), set what a screen reader says f..."
   },
   {
     "name": "set_alt_text",

@@ -114,6 +114,11 @@ function toolForm(tl: ToolDef): HTMLElement {
   det.append(h('summary', {}, title));
   det.addEventListener('toggle', () => {
     if (!det.open || det.querySelector('.tform')) return;
+    // comparing has its own guided result instead of a form that asks for document ids
+    if (tl.name === 'compare_documents' || tl.name === 'compare_visual') {
+      det.append(h('div', { class: 'tform' }, h('div', { class: 'desc' }, t.taskCompareSub), h('button', { class: 'primary', onclick: () => document.dispatchEvent(new CustomEvent('ustapdf:task', { detail: 'compare' })) }, `${t.taskCompare}…`)));
+      return;
+    }
     det.append(buildForm(tl));
   }, { once: false });
   return det;

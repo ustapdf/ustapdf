@@ -507,7 +507,21 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .qpagelist { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow: auto; }
 .qpagelist button { font-size: 12px; padding: 3px 9px; }
 .compare-out { width: min(820px, 86vw); }
-.compare-out .result { max-height: 70vh; }
+.compare-out { max-height: 74vh; overflow: auto; display: grid; gap: 12px; }
+.compare-out h4 { margin: 0 0 4px; }
+.compare-out p { margin: 4px 0; }
+.cmp-head { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); border-left: 4px solid #e08a00; }
+.cmp-head.same { border-left-color: #1f9d55; }
+.cmp-head strong { font-size: 16px; }
+.cmp-names { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.cmp-page { margin: 6px 0; }
+.cmp-page img { max-width: 100%; display: block; margin-top: 6px; border: 1px solid var(--line); }
+.cmp-legend { font-size: 12px; white-space: pre-wrap; }
+.cmp-red { color: #dc1e1e; } .cmp-green { color: #00a03c; }
+.cmp-text { font-size: 13px; }
+.cmp-line { display: grid; grid-template-columns: 78px 110px 1fr; gap: 8px; padding: 3px 6px; border-radius: 4px; margin: 2px 0; }
+.cmp-line.add { background: rgba(0, 160, 60, .12); } .cmp-line.del { background: rgba(220, 30, 30, .1); }
+.cmp-op { font-weight: 600; } .cmp-where { color: var(--muted); font-size: 12px; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) .q-kept .qmark, :root:not([data-theme=light]) .q-kept strong { color: #5fd39a; }
   :root:not([data-theme=light]) .q-partly .qmark, :root:not([data-theme=light]) .q-partly strong { color: #f0b455; }

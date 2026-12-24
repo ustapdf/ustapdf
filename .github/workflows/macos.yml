@@ -1,0 +1,30 @@
+name: macOS
+
+# The same checks as CI, on macOS: once a week and whenever it is started by hand.
+# Not on every pull request, because hosted macOS runners are often unavailable (see ci.yml).
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays, 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - name: Document lab
+        run: npm run lab -- --quick

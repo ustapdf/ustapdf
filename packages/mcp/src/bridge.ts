@@ -1,5 +1,6 @@
-import type { Server as HttpServer, IncomingMessage } from 'node:http';
+import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
+import { localOrigin } from './origin.js';
 import { BUILD, BuildInfo, callTool, clientDisplayName, compareBuilds, describeBuild, DocEntry, McpClientInfo, fromBase64, toBase64, ToolContext, WorkspaceEvent } from '@ustapdf/core';
 
 /**
@@ -41,25 +42,14 @@ export class EditorBridge {
   constructor(private ctx: ToolContext, http: HttpServer, private log: (msg: string) => void = () => {}) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 * 1024 });
     http.on('upgrade', (req, socket, head) => {
-      if (!(req.url ?? '').startsWith('/bridge') || !this.originAllowed(req)) {
+      // only local pages (or the desktop app) may connect: a website must not drive your PDFs
+      if (!(req.url ?? '').startsWith('/bridge') || !localOrigin(req.headers.origin)) {
         socket.destroy();
         return;
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
     });
     ctx.ws.on((e) => this.broadcast(e));
-  }
-
-  /** Only local pages (or the desktop app) may connect: a random website must not drive your PDFs. */
-  private originAllowed(req: IncomingMessage): boolean {
-    const origin = req.headers.origin;
-    if (!origin || origin === 'null' || origin.startsWith('file://') || origin.startsWith('app://')) return true;
-    try {
-      const h = new URL(origin).hostname;
-      return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
-    } catch {
-      return false;
-    }
   }
 
   get connected(): number {

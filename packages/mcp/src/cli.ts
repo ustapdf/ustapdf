@@ -10,6 +10,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { createNodeContext, editorDistDir, terminateOcr } from './host.js';
 import { createMcpServer } from './server.js';
 import { EditorBridge } from './bridge.js';
+import { localOrigin } from './origin.js';
 import { veraPdfValidator, VERAPDF_VERSION } from './verapdf.js';
 import { createRestApi } from './rest.js';
 import { addKey, createAuth, keysFile, loadKeys, revokeKey } from './auth.js';
@@ -122,7 +123,9 @@ async function main() {
   // One HTTP server hosts: the web editor, the live bridge (/bridge) and, in --http mode, MCP (/mcp).
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const rest = useApi ? createRestApi(ctx, { toolset, auth, log }) : undefined;
-  const localHost = (req: http.IncomingMessage) => ['127.0.0.1', 'localhost', '[::1]'].includes((req.headers.host ?? '').replace(/:\d+$/, ''));
+  // without keys the server is for this machine only: the address asked for must be local (DNS rebinding)
+  // and the page asking, if a browser sent the request, must be local too (a website posting a form)
+  const localHost = (req: http.IncomingMessage) => ['127.0.0.1', 'localhost', '[::1]'].includes((req.headers.host ?? '').replace(/:\d+$/, '')) && localOrigin(req.headers.origin);
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (useApi && url.pathname.startsWith('/api/')) {

@@ -51,5 +51,21 @@ const ro1 = await fetch(`${B}/rotate_pages`, { method: 'POST', headers: { author
 const ro2 = await fetch(`${B}/get_info`, { method: 'POST', headers: { 'x-api-key': ro, 'content-type': 'application/json' }, body: JSON.stringify({ file: pdf.toString('base64') }) });
 check(ro1.status === 403 && ro2.ok, 'per-key tool allow-list');
 srv.kill();
+// without keys the server is for this machine: programs and local pages may use it, websites may not
+// (a browser names the page a request comes from; "null" is what a sandboxed frame of any website sends)
+const loc = spawn(process.execPath, [CLI, '--api', '--port', '7834'], { env: { ...env, USTAPDF_API_KEYS_FILE: path.join(tmp, 'none.json') }, stdio: ['ignore', 'ignore', 'pipe'] });
+await new Promise((r) => loc.stderr.on('data', (d) => { if (/API:/.test(String(d))) r(); }));
+const post = (origin) => fetch('http://127.0.0.1:7834/api/v1/text_to_pdf', { method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: JSON.stringify({ args: { text: 'a' } }) }).then((r) => r.status);
+check(await post() === 200 && await post('http://127.0.0.1:7834') === 200 && await post('http://localhost:5173') === 200, 'keyless API: programs and local pages are served');
+check(await post('https://example.com') === 403 && await post('null') === 403 && await post('http://127.0.0.1.example.com') === 403, 'keyless API: a website is refused, also as "null"');
+const { WebSocket } = await import('ws');
+const knock = (origin) => new Promise((r) => {
+  const w = new WebSocket('ws://127.0.0.1:7834/bridge', origin === undefined ? {} : { origin });
+  w.on('message', (m) => { r(JSON.parse(String(m)).type === 'hello'); w.close(); });
+  w.on('error', () => r(false));
+});
+check(await knock() && await knock('file://') && await knock('app://ustapdf') && await knock('http://127.0.0.1:7834') && await knock('http://localhost:5173') && await knock('capacitor://localhost'), 'bridge: programs, the desktop app and local pages connect');
+check(!(await knock('null')) && !(await knock('https://example.com')) && !(await knock('http://localhost.example.com')), 'bridge: a website is refused, also as "null"');
+loc.kill();
 rmSync(tmp, { recursive: true, force: true });
 console.log(process.exitCode ? 'API TEST FAILED' : 'API TEST PASSED');

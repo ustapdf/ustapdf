@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   recentClear: () => ipcRenderer.invoke('ustapdf:recent-clear'),
   printers: () => ipcRenderer.invoke('ustapdf:printers'),
   print: (o) => ipcRenderer.invoke('ustapdf:print', o),
+  webToPdf: (o) => ipcRenderer.invoke('ustapdf:web-to-pdf', o),
   certStoreList: () => ipcRenderer.invoke('ustapdf:certstore-list'),
   certStoreChain: (id) => ipcRenderer.invoke('ustapdf:certstore-chain', id),
   certStoreSign: (id, digestB64) => ipcRenderer.invoke('ustapdf:certstore-sign', id, digestB64),

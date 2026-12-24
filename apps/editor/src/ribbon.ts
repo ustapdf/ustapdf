@@ -84,7 +84,7 @@ const CATS: Record<Cat, Group[]> = {
     pointers,
     { title: t.g_markup, items: [{ mode: 'highlight', big: true }, { mode: 'underline' }, { mode: 'strike' }, { mode: 'squiggly' }] },
     { title: t.g_notes, items: [{ mode: 'note', big: true }, { mode: 'stamp', big: true }, { mode: 'textbox' }, { mode: 'caret' }] },
-    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'cloud' }, { mode: 'polygon' }] },
+    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'cloud' }, { mode: 'polygon' }, { mode: 'callout' }] },
     { title: t.g_manage, items: [{ tool: 'remove_annotations' }, { tool: 'flatten' }] },
   ],
   pages: [

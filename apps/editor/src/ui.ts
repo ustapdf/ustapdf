@@ -174,6 +174,7 @@ export const ICONS: Record<string, string> = {
   model3d: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
   eraser: '<path d="M16 3l5 5-11 11H5l-2-2z"/><path d="M9 8l7 7"/>',
   rotl: '<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1112 20"/>',
+  callout: '<rect x="8" y="3" width="13" height="9" rx="1.5"/><path d="M10 12l-6 8M4 20l1-4M4 20l4-1"/>',
   measure: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
   area: '<path d="M4 5h11l5 7-4 8H6z"/><path d="M9 12h6"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',

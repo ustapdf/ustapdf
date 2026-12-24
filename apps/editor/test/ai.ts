@@ -396,6 +396,17 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(m.lineAngle([0, 0], [10, 0]) === 0 && Math.round(m.lineAngle([0, 0], [10, -10])) === 45 && Math.round(m.lineAngle([0, 0], [0, -10])) === 90, 'measuring: the angle of a line, up is positive');
 }
 
+/* ---- callout: the box of the words and where its arrow starts */
+{
+  const { calloutBox } = await import('../src/page-hit');
+  const b = calloutBox('Buraya bakın', 12, 100, 100, 200, 160, 595, 842);
+  check(b.x === 200 && b.y === 160 && b.from[0] === 200 && b.from[1] === 160 && b.width > 60 && b.height >= 19, 'callout: the box starts where the drag ended and the arrow leaves its nearest corner');
+  const up = calloutBox('Not', 12, 300, 300, 250, 200, 595, 842);
+  check(up.x + up.width === 250 && up.y + up.height === 200 && up.from[0] === 250 && up.from[1] === 200, 'callout: dragged up and left, the box grows away from the target');
+  const edge = calloutBox('Çok uzun bir açıklama satırı burada duruyor', 12, 500, 800, 590, 840, 595, 842);
+  check(edge.x + edge.width <= 591 && edge.y + edge.height <= 838 && edge.x >= 4, 'callout: the box stays on the page');
+}
+
 /* ---- poster printing: a page enlarged over several sheets */
 {
   const { layoutSheets, posterGrid, cleanSettings } = await import('../src/print-plan');

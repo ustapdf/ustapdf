@@ -24,6 +24,7 @@
     "printFailed": "Belge yazdırılamadı.",
     "printChanged": "Belge hazırlanırken değişti; hiçbir şey yazdırılmadı.",
     "printUnsupported": "Burada yazdırma yok. Belgeyi kaydedip ya da paylaşıp başka bir uygulamadan yazdırın.",
+    "t_callout": "Açıklama balonu",
     "printPoster": "Poster (birkaç kâğıda böl)",
     "t_measure": "Mesafe ölç",
     "t_area": "Alan ölç",

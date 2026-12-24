@@ -107,7 +107,7 @@
     "prefBackupHint": "Üzerine yazılan dosya yanında ad.bak.pdf olarak kalır.",
     "prefRestore": "Son oturumdaki dosyaları yeniden aç",
     "prefUpdates": "Güncellemeleri denetle",
-    "prefUpdatesHint": "Günde en fazla bir kez, GitHub’dan.",
+    "prefUpdatesHint": "UstaPDF her açıldığında, GitHub’dan. Güvenlik düzeltmeleri güncellemeyle gelir.",
     "prefAskDefault": "Varsayılan PDF programı olmayı öner",
     "commentsSort": "Sıralama",
     "commentsByPage": "Sayfaya göre",

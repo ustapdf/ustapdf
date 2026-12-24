@@ -107,7 +107,7 @@
     "prefBackupHint": "The file that is replaced stays next to it as name.bak.pdf.",
     "prefRestore": "Reopen the files of the last session",
     "prefUpdates": "Check for updates",
-    "prefUpdatesHint": "At most once a day, from GitHub.",
+    "prefUpdatesHint": "Every time UstaPDF starts, from GitHub. Security fixes arrive as updates.",
     "prefAskDefault": "Offer to become the default PDF program",
     "commentsSort": "Order",
     "commentsByPage": "By page",

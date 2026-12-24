@@ -23,3 +23,4 @@ apps/editor/electron/release.json
 packages/mcp/lab/out/
 packages/mcp/lab/data/
 packages/mcp/lab/real/
+apps/editor/public/ocr/

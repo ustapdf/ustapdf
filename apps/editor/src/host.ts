@@ -111,12 +111,13 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
   wasmUrl: `${ASSET_BASE}pdfjs/wasm/`,
   iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
   async ocr(image, lang) {
-    // tesseract.js is loaded only when the user runs OCR (it fetches its language data once)
+    // tesseract.js is loaded only when the user runs OCR (it fetches its language data once; data, not code)
     if (!tesseractWorker || tesseractLang !== lang) {
       const mod: any = await import('tesseract.js');
       const T = mod.default ?? mod;
       tesseractLang = lang;
-      tesseractWorker = T.createWorker(lang.split('+'));
+      // the worker and the core are the app's own files (public/ocr); 1 = the LSTM engine, the only core shipped
+      tesseractWorker = T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false });
     }
     const w = await tesseractWorker;
     const { data } = await w.recognize(new Blob([image as BlobPart]), {}, { blocks: true });

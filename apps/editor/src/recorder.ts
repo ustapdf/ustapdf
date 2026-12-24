@@ -31,7 +31,9 @@ export async function recorded(name: string, args: Record<string, unknown>, call
   const r = await call();
   const after = before ? activeDoc() : undefined;
   if (steps && !r.isError && before && after?.id === before.id && after.version !== v0) {
-    const { doc: _doc, ...rest } = args;
+    // a password typed for one document does not belong in a saved workflow (a file other programs read)
+    const { doc: _doc, ...all } = args;
+    const rest = Object.fromEntries(Object.entries(all).filter(([k]) => !/password|passphrase/i.test(k)));
     steps.push(Object.keys(rest).length ? { tool: name, args: rest } : { tool: name });
     notify();
   }

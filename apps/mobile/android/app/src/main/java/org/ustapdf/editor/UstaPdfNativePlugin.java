@@ -100,7 +100,9 @@ public class UstaPdfNativePlugin extends Plugin {
     @PluginMethod
     public void readDocument(PluginCall call) {
         try {
-            call.resolve(new JSObject().put("base64", b64(readAll(Uri.parse(call.getString("uri", ""))))));
+            Uri u = Uri.parse(call.getString("uri", ""));
+            if (!outside(u)) { call.reject("only documents chosen by the user can be opened"); return; }
+            call.resolve(new JSObject().put("base64", b64(readAll(u))));
         } catch (Exception e) {
             call.reject(e.getMessage());
         }
@@ -225,6 +227,7 @@ public class UstaPdfNativePlugin extends Plugin {
             if (list != null) uris.addAll(list);
         }
         for (Uri u : uris) {
+            if (!outside(u)) continue;
             try {
                 out.add(fileObject(u));
             } catch (Exception ignored) {
@@ -232,6 +235,17 @@ public class UstaPdfNativePlugin extends Plugin {
             }
         }
         return out;
+    }
+
+    /**
+     * A document handed over by the system or another app: a content: address of another app's provider.
+     * Never a file: path and never this app's own provider — another app could otherwise make UstaPDF read
+     * its own private files (settings, kept keys) and show or share them.
+     */
+    private boolean outside(Uri u) {
+        if (u == null || !"content".equals(u.getScheme())) return false;
+        String authority = u.getAuthority();
+        return authority != null && !authority.startsWith(getContext().getPackageName());
     }
 
     private JSObject fileObject(Uri u) throws IOException {

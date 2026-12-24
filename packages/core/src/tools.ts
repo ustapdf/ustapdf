@@ -464,7 +464,7 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'save_pdf', title: 'Save PDF', category: 'document', needsFiles: true,
-    description: 'Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (backup=false skips this). Optionally password-protect the written file (AES-256) without changing the open copy.',
+    description: 'Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (not after redact, sanitize or remove_attachments, unless backup=true: that copy would still hold what was removed). backup=false skips it always. Optionally password-protect the written file (AES-256) without changing the open copy.',
     input: z.object({ doc, path: z.string().optional(), overwrite: z.boolean().optional().describe('Must be true to replace an existing different file'), backup: z.boolean().optional().describe('Keep the replaced file as <name>.bak.pdf (default true, once per file per session)'), userPassword: z.string().optional(), ownerPassword: z.string().optional() }),
     annotations: { destructive: true },
     async run(a, ctx) {
@@ -482,7 +482,9 @@ export const tools: ToolDef[] = [
       }
       // keep what is being replaced, once per file per session (#3)
       let backup: string | undefined;
-      if (a.backup ?? ctx.backups ?? true) {
+      const cleaned = contentRemoved.has(d);
+      let noBackup = false;
+      if (a.backup ?? (cleaned ? false : ctx.backups ?? true)) {
         const key = resolved;
         if (!backedUp.has(key)) {
           let old: Uint8Array | undefined;
@@ -492,10 +494,12 @@ export const tools: ToolDef[] = [
             backedUp.add(key);
           }
         }
+      } else if (cleaned && a.backup === undefined && (ctx.backups ?? true) && !backedUp.has(resolved)) {
+        try { await f.read(target); noBackup = true; } catch { /* new file: nothing to keep */ }
       }
       const written = await f.write(target, out);
       ctx.ws.markSaved(d, a.userPassword || a.ownerPassword ? d.path : written, ctx.origin);
-      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}${backup ? `\nPrevious version kept as ${backup}` : ''}`, data: { path: written, bytes: out.byteLength, backup } };
+      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}${backup ? `\nPrevious version kept as ${backup}${cleaned ? ' — ⚠ it still holds the content that was removed from this document' : ''}` : ''}${noBackup ? '\nNo backup copy of the replaced file was kept: content was removed from this document for good, and the old file would still hold it (backup=true keeps one anyway).' : ''}`, data: { path: written, bytes: out.byteLength, backup } };
     },
   }),
   tool({
@@ -2835,12 +2839,28 @@ function askBeforeReplacing(t: ToolDef, args: any, ctx: ToolContext): ToolContex
 
 async function runTool(t: ToolDef, args: any, ctx: ToolContext): Promise<ToolResult> {
   ctx = askBeforeReplacing(t, args, ctx);
+  const versions = REMOVES.has(t.name) ? new Map(ctx.ws.list().map((x) => [x.id, x.version])) : undefined;
+  const res = await runAllowed(t, args, ctx);
+  if (versions && !res.isError) for (const x of ctx.ws.list()) if (versions.has(x.id) && versions.get(x.id) !== x.version) contentRemoved.add(x);
+  return res;
+}
+async function runAllowed(t: ToolDef, args: any, ctx: ToolContext): Promise<ToolResult> {
   if (!allowedBy(t.name, {} as Restrictions)) return t.run(args, ctx);
   let d: DocEntry | undefined;
   try { d = ctx.ws.get(args.doc); } catch { /* the tool says what is wrong */ }
   const r = d && restrictionsOf(d.bytes);
   return r && allowedBy(t.name, r)!.ok ? withPermission(d!.bytes, () => t.run(args, ctx)) : t.run(args, ctx);
 }
+
+/*
+ * Tools that take content out of a document for good. When such a document is saved over its file, the old
+ * file is NOT kept as <name>.bak.pdf by default: that copy would still hold what was just removed, lying next
+ * to the cleaned file where it is easily sent along.
+ */
+const REMOVES = new Set(['redact', 'sanitize', 'remove_attachments']);
+const contentRemoved = new WeakSet<DocEntry>();
+/** Was content removed for good from this document in this session (redact, sanitize, remove_attachments)? */
+export const removedContent = (d: DocEntry): boolean => contentRemoved.has(d);
 
 /** Why a restricted document (restrict.ts) refuses this call, if it does. */
 function restrictedRefusal(name: string, args: any, ctx: ToolContext): PdfToolError | undefined {

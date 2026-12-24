@@ -45,6 +45,10 @@ export type Paper = 'own' | 'A4' | 'A3' | 'A5' | 'Letter' | 'Legal';
 export const PAPERS: Record<Exclude<Paper, 'own'>, [number, number]> = { A4: [210, 297], A3: [297, 420], A5: [148, 210], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
 export const PER_SHEET = [1, 2, 4, 6, 9, 16] as const;
 const MM = 72 / 25.4;
+/** the strip neighbouring poster sheets share, mm */
+export const POSTER_OVERLAP = 10;
+/** how many sheets across and down a poster of one page takes */
+export const posterGrid = (sheets: Sheet[], page: number): [number, number] => { const mine = sheets.filter((s) => s.items[0]?.page === page); const cols = new Set(mine.map((s) => Math.round(s.items[0].x))).size; return [cols, cols ? mine.length / cols : 0]; };
 
 export interface PrintSettings {
   printer: string;
@@ -52,7 +56,8 @@ export interface PrintSettings {
   range: 'all' | 'current' | 'custom'; custom: string; subset: 'all' | 'odd' | 'even'; reverse: boolean;
   /** 'own': every page on paper of its own size (PDF printers); otherwise the pages are placed on this paper */
   paper: Paper; orientation: 'auto' | 'portrait' | 'landscape';
-  scale: 'fit' | 'shrink' | 'actual' | 'custom'; percent: number;
+  /** poster: the page is enlarged by `percent` and cut over as many sheets as it takes, to be glued together */
+  scale: 'fit' | 'shrink' | 'actual' | 'custom' | 'poster'; percent: number;
   perSheet: number; /** unprinted edge, mm */ margin: number;
   gray: boolean; quality: 150 | 200 | 300;
 }
@@ -68,7 +73,7 @@ export function cleanSettings(x: unknown): PrintSettings {
     copies: Math.round(num(o.copies, 1, 999, 1)), collate: o.collate !== false, duplex: one(o.duplex, ['simplex', 'long', 'short'] as const, d.duplex),
     range: one(o.range, ['all', 'current', 'custom'] as const, d.range), custom: typeof o.custom === 'string' ? o.custom : '', subset: one(o.subset, ['all', 'odd', 'even'] as const, d.subset), reverse: o.reverse === true,
     paper: one(o.paper, ['own', 'A4', 'A3', 'A5', 'Letter', 'Legal'] as const, d.paper), orientation: one(o.orientation, ['auto', 'portrait', 'landscape'] as const, d.orientation),
-    scale: one(o.scale, ['fit', 'shrink', 'actual', 'custom'] as const, d.scale), percent: Math.round(num(o.percent, 10, 400, 100)),
+    scale: one(o.scale, ['fit', 'shrink', 'actual', 'custom', 'poster'] as const, d.scale), percent: Math.round(num(o.percent, 10, 1000, 100)),
     perSheet: one(o.perSheet, PER_SHEET as readonly number[], 1), margin: num(o.margin, 0, 30, d.margin),
     gray: o.gray === true, quality: one(o.quality, [150, 200, 300] as const, d.quality),
   };
@@ -118,6 +123,16 @@ export function layoutSheets(pages: PrintPage[], picked: number[], s: Pick<Print
     for (const p of picked) {
       const { width, height } = pages[p - 1];
       const sh = sheet(s.orientation === 'auto' ? width > height : s.orientation === 'landscape');
+      if (s.scale === 'poster') {
+        // enlarged and cut into sheets, left to right and top to bottom; neighbours share a strip to glue on
+        const k = Math.max(1, s.percent / 100), W = width * k, H = height * k, aw = sh.width - 2 * m, ah = sh.height - 2 * m, lap = Math.min(POSTER_OVERLAP * MM, aw / 4, ah / 4);
+        // half a millimetre too much is not worth another sheet
+        const slack = 0.5 * MM, cols = Math.max(1, Math.ceil((W - lap - slack) / (aw - lap))), rows = Math.max(1, Math.ceil((H - lap - slack) / (ah - lap)));
+        // the whole poster is centred on its sheets
+        const ox = (cols * (aw - lap) + lap - W) / 2, oy = (rows * (ah - lap) + lap - H) / 2;
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) out.push({ ...sheet(sh.turned), items: [{ page: p, x: m + ox - c * (aw - lap), y: m + oy - r * (ah - lap), width: W, height: H }] });
+        continue;
+      }
       const f = fit(width, height, sh.width - 2 * m, sh.height - 2 * m);
       const k = s.scale === 'fit' ? f : s.scale === 'shrink' ? Math.min(1, f) : s.scale === 'custom' ? s.percent / 100 : 1;
       sh.items.push({ page: p, x: (sh.width - width * k) / 2, y: (sh.height - height * k) / 2, width: width * k, height: height * k });

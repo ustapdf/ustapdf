@@ -6,7 +6,7 @@
 import { pagesToCheck, scan, type ConversionQuality, type ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, engine, files, ws } from './host';
-import { t } from './i18n';
+import { lang, t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { showPanel, showResult } from './panels';
 import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
@@ -250,4 +250,31 @@ export function taskCards(): HTMLElement {
       return h('button', { class: 'task', onclick: () => document.dispatchEvent(new CustomEvent('ustapdf:task', { detail: name })) },
         icon(ic), h('span', { class: 'task-text' }, h('strong', {}, T[key]), h('small', {}, T[`${key}Sub`])));
     })));
+}
+
+/* ------------------------------------------------------------------ a web page as a PDF (desktop) */
+
+export async function webToPdfDialog() {
+  if (!desktop?.webToPdf) return;
+  const tr = lang === 'tr';
+  const url = h('input', { type: 'url', placeholder: 'https://', style: { width: '100%' } }) as HTMLInputElement;
+  const paper = h('select', {}, ...['A4', 'A3', 'A5', 'Letter', 'Legal'].map((p) => h('option', { value: p }, p))) as HTMLSelectElement;
+  const landscape = h('input', { type: 'checkbox' }) as HTMLInputElement, background = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+  const note = h('div', { class: 'muted', style: { fontSize: '12px' } }, tr ? 'Sayfa, düzenleyiciden ayrı gizli bir pencerede açılır; oturum açmanızı isteyen sayfalar oturumsuz hâliyle alınır.' : 'The page is opened in a hidden window apart from the editor; pages that need you to sign in are taken as they look signed out.');
+  await modal(tr ? 'Web sayfasından PDF' : 'Web page to PDF', h('div', { class: 'field-form' },
+    h('label', {}, tr ? 'Adres' : 'Address', url),
+    h('div', { class: 'field-sub' }, h('label', {}, tr ? 'Kâğıt' : 'Paper', paper), h('label', { class: 'check' }, landscape, tr ? 'Yatay' : 'Landscape')),
+    h('label', { class: 'check' }, background, tr ? 'Arka plan renkleri ve resimleri' : 'Background colours and pictures'), note), [
+    { label: t.close },
+    {
+      label: tr ? 'PDF yap' : 'Make PDF', primary: true, onClick: async () => {
+        const address = /^[a-z][a-z0-9+.-]*:/i.test(url.value.trim()) ? url.value.trim() : `https://${url.value.trim()}`;
+        if (!/^https?:\/\/[^\s/]+/i.test(address)) { note.textContent = tr ? 'https:// ile başlayan bir web adresi yazın.' : 'Enter a web address that starts with https://.'; url.focus(); return false; }
+        note.textContent = tr ? 'Sayfa yükleniyor…' : 'Loading the page…';
+        const r = await desktop!.webToPdf!({ url: address, paper: paper.value, landscape: landscape.checked, background: background.checked });
+        if (!r.ok || !r.data) { note.textContent = (tr ? 'Sayfa PDF yapılamadı: ' : 'The page could not be made into a PDF: ') + (r.error ?? ''); return false; }
+        await host.open(new Uint8Array(r.data), r.name ?? 'web.pdf', undefined, { offers: false });
+      },
+    },
+  ]);
 }

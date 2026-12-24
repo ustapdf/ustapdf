@@ -17,5 +17,14 @@ check(throws(() => p.printOptions({ printer: 'Elsewhere' }, printers)) && throws
 const l = p.printerList(printers);
 check(l.length === 2 && l[0].label === 'Office laser' && l[0].isDefault === true && l[1].label === 'PDF' && l[1].isDefault === false && p.printerList(undefined).length === 0, 'printers are listed with their shown name and the default marked');
 
+// a web page as a PDF: what the editor may ask for
+const w = require('../electron/webpdf.cjs');
+let wo = w.webOptions({ url: ' https://example.com/a b?x=1 ', paper: 'A3', landscape: true, background: false, margin: 500, wait: 99999 });
+check(wo.url === 'https://example.com/a%20b?x=1' && wo.pdf.pageSize === 'A3' && wo.pdf.landscape === true && wo.pdf.printBackground === false && Math.abs(wo.pdf.margins.top - 50 / 25.4) < 1e-9 && wo.wait === 15000, 'web page: the options are checked and limited');
+wo = w.webOptions({ url: 'http://localhost:8080/', paper: 'Tabloid' });
+check(wo.pdf.pageSize === 'A4' && wo.pdf.landscape === false && wo.pdf.printBackground === true && wo.wait === 1500, 'web page: what is not given has a safe default');
+check(['file:///C:/Windows/win.ini', 'javascript:alert(1)', 'ftp://example.com', 'about:blank', '', 'https://user:pw@example.com/', 'chrome://settings'].every((u) => throws(() => w.webOptions({ url: u }))) && throws(() => w.webOptions(null)), 'web page: only plain http and https addresses are opened');
+check(w.fileName('Haber: "Son dakika" / 2026', 'https://www.example.com/x') === 'Haber Son dakika 2026.pdf' && w.fileName('', 'https://www.example.com/x') === 'example.com.pdf' && w.fileName('x'.repeat(200), 'https://e.com').length === 84, 'web page: the file is named after the page');
+
 console.log(failed ? `\n${failed} FAILED` : '\nPRINT TEST PASSED');
 process.exit(failed ? 1 : 0);

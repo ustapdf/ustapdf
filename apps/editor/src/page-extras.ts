@@ -4,7 +4,7 @@
  *  - cropping by drawing the part of the page to keep,
  *  - the pictures already on a page: replace, turn, save, delete (right-click menu).
  */
-import { pageimages } from '@ustapdf/core';
+import { extras, pageimages } from '@ustapdf/core';
 import { app, activeDoc } from './app';
 import { download, files, ws } from './host';
 import { lang, t } from './i18n';
@@ -151,4 +151,33 @@ export async function pictureActions(page: number, x: number, y: number): Promis
     { label: L('Resmi sil', 'Delete picture'), onClick: () => run('edit_page_image', { ...at, action: 'delete' }, quiet) },
     { sep: true },
   ];
+}
+
+/* ------------------------------------------------------------------ layers */
+
+/** The layers of the document with a tick each: what is ticked is shown, here and in every other reader. */
+export async function layersDialog() {
+  const d = activeDoc();
+  if (!d) return;
+  const layers = await extras.listLayers(d.bytes).catch(() => []);
+  if (!layers.length) return toast(L('Bu belgede katman yok.', 'This document has no layers.'));
+  // layers of the same name go together
+  const names = [...new Set(layers.map((l) => l.name))];
+  const boxes = names.map((name) => { const i = h('input', { type: 'checkbox', checked: layers.some((l) => l.name === name && l.visible) }) as HTMLInputElement; return { name, i }; });
+  const all = (on: boolean) => () => boxes.forEach((b) => { b.i.checked = on; });
+  const note = h('div', { class: 'muted', style: { fontSize: '12px' } }, L('Gizlenen katman dosyadan silinmez; yalnızca gösterilmez ve yazdırılmaz.', 'A hidden layer is not removed from the file; it is only not shown or printed.'));
+  await modal(L('Katmanlar', 'Layers'), h('div', { class: 'field-form' },
+    h('div', { class: 'cbar' }, h('button', { onclick: all(true) }, L('Tümünü göster', 'Show all')), h('button', { onclick: all(false) }, L('Tümünü gizle', 'Hide all'))),
+    h('div', { class: 'layerlist' }, ...boxes.map((b) => h('label', { class: 'check' }, b.i, b.name))), note), [
+    { label: t.close },
+    {
+      label: L('Uygula', 'Apply'), primary: true, onClick: async () => {
+        const show = boxes.filter((b) => b.i.checked && !layers.some((l) => l.name === b.name && l.visible)).map((b) => b.name);
+        const hide = boxes.filter((b) => !b.i.checked && layers.some((l) => l.name === b.name && l.visible)).map((b) => b.name);
+        if (!show.length && !hide.length) return;
+        const r = await run('set_layers', { ...(show.length ? { show } : {}), ...(hide.length ? { hide } : {}) }, { quiet: true });
+        if (r.isError) { note.textContent = r.text; return false; }
+      },
+    },
+  ]);
 }

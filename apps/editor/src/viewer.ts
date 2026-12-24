@@ -5,6 +5,8 @@ import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.
 import { ASSET_BASE, engine, pdfjs, ws } from './host';
 import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-tools';
 import { addRedactMark, cropDialog } from './page-extras';
+import { areaClick, cancelMeasure, measureLine } from './measure';
+import { calloutBox } from './page-hit';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
@@ -690,13 +692,14 @@ async function markSelection() {
 
 /* ------------------------------------------------------------------ direct manipulation */
 
-const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field', 'cloud', 'textbox', 'crop']);
-const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot', 'caret', 'polygon']);
+const DRAG_TOOLS = new Set(['rect', 'ellipse', 'arrow', 'line', 'whiteout', 'redact', 'link', 'model3d', 'image', 'signature', 'initials', 'pen', 'field', 'cloud', 'textbox', 'crop', 'measure', 'callout']);
+const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross', 'dot', 'caret', 'polygon', 'area']);
 
 export function updateOverlays() {
   // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
   if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
   if (app.tool !== 'polygon') cancelPolygon();
+  if (app.tool !== 'measure' && app.tool !== 'area') cancelMeasure();
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
   document.body.classList.toggle('drawing', !passive);
   viewerEl?.querySelectorAll('.overlay').forEach((o) => {
@@ -738,7 +741,7 @@ function onPointerDown(e: PointerEvent, v: PageView, ov: HTMLDivElement) {
   svg.setAttribute('viewBox', `0 0 ${v.w} ${v.h}`);
   ov.append(svg);
   const stroke = tool === 'whiteout' ? '#888' : tool === 'redact' ? '#000' : app.color;
-  const shape = document.createElementNS('http://www.w3.org/2000/svg', tool === 'ellipse' ? 'ellipse' : tool === 'pen' ? 'polyline' : tool === 'line' || tool === 'arrow' ? 'line' : 'rect');
+  const shape = document.createElementNS('http://www.w3.org/2000/svg', tool === 'ellipse' ? 'ellipse' : tool === 'pen' ? 'polyline' : tool === 'line' || tool === 'arrow' || tool === 'measure' || tool === 'callout' ? 'line' : 'rect');
   shape.setAttribute('fill', tool === 'redact' ? 'rgba(0,0,0,.6)' : tool === 'whiteout' ? 'rgba(255,255,255,.9)' : 'none');
   shape.setAttribute('stroke', stroke);
   shape.setAttribute('stroke-width', String(tool === 'pen' || tool === 'rect' || tool === 'ellipse' || tool === 'line' || tool === 'arrow' ? app.strokeWidth : 1));
@@ -754,7 +757,7 @@ function onPointerDown(e: PointerEvent, v: PageView, ov: HTMLDivElement) {
     if (tool === 'pen') {
       pts.push([x1, y1]);
       shape.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
-    } else if (tool === 'line' || tool === 'arrow') {
+    } else if (tool === 'line' || tool === 'arrow' || tool === 'measure' || tool === 'callout') {
       shape.setAttribute('x1', String(x0)); shape.setAttribute('y1', String(y0));
       shape.setAttribute('x2', String(x1)); shape.setAttribute('y2', String(y1));
     } else if (tool === 'ellipse') {
@@ -817,6 +820,19 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
       if (tiny(r)) return;
       // only marked here: looked over and removed together from the bar above the page
       return addRedactMark(page, r);
+    case 'callout': {
+      // dragged from what is meant to where the words go: a bordered text box there, with an arrow back to the spot
+      const [tx, ty, bx, by] = line;
+      if (Math.hypot(bx - tx, by - ty) < 12) return;
+      const text = await ask(t.textBoxText, '', '', true);
+      if (!text?.trim()) return;
+      const box = calloutBox(text.trim(), app.fontSize, tx, ty, bx, by, v.w, v.h);
+      const ink = app.color === '#e53935' ? '#000000' : app.color;
+      await run('add_shape_annotation', { page, shapes: [{ type: 'arrow', x1: box.from[0], y1: box.from[1], x2: tx, y2: ty, stroke: app.color, strokeWidth: Math.max(1, app.strokeWidth / 2) }] }, { quiet: true });
+      return void run('add_text_box_annotation', { page, x: box.x, y: box.y, width: box.width, height: box.height, text: text.trim(), size: app.fontSize, color: ink, border: app.color, background: '#ffffff' }, { quiet: true });
+    }
+    case 'measure':
+      return measureLine(page, v.el, v.w, v.h, line);
     case 'crop':
       if (r.width < 20 || r.height < 20) return;
       return void cropDialog(v, r);
@@ -990,6 +1006,8 @@ async function clickTool(tool: string, v: PageView, x: number, y: number) {
     }
     case 'polygon':
       return polygonClick(page, v.el, v.w, v.h, x, y);
+    case 'area':
+      return areaClick(page, v.el, v.w, v.h, x, y);
     case 'eraser': {
       const d = activeDoc();
       if (!d) return;

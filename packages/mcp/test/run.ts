@@ -6,7 +6,7 @@ import { binary, callTool, measure, office, pades, scan, seal, structure, toolMa
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
-import { acrobatForm, flatForm } from './formfx.js';
+import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
 import { ebcdicDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
@@ -1609,8 +1609,74 @@ async function main() {
     const mr = ((await call('edit_page_image', { page: 1, index: 0, action: 'move', x: 10, y: 20 })).data as any).image;
     check(Math.abs(mr.x - 10) < 0.5 && Math.abs(mr.y - 20) < 0.5 && Math.abs(mr.width - lr[0].width) < 0.5, `on a turned page the picture goes where it is told: ${mr.x},${mr.y}`);
     await call('save_pdf', { path: 'resimli-out.pdf' });
-    await call('render_page', { page: 1, path: 'resimli.png' });
     await call('close_document', {});
+  }
+
+  // smaller files by smaller pictures: sampled down to what the page needs, text and layout untouched
+  {
+    await call('open_pdf', { path: 'resimli-out.pdf' });
+    const big = await call('render_page', { page: 1, dpi: 300 });
+    await fs.writeFile(path.join(out, 'buyuk.png'), (big as any).images[0].data);
+    await call('close_document', {});
+    await call('create_pdf', { pages: 2, name: 'agir.pdf' });
+    await call('add_text', { page: 1, x: 40, y: 30, text: 'Ağır belge: başlık yazısı' });
+    await call('add_image', { pages: '1', path: 'buyuk.png', x: 60, y: 80, width: 400 });
+    await call('add_image', { pages: '2', path: 'buyuk.png', x: 60, y: 80, width: 200 });
+    const before = ((await call('list_page_images', {})).data as any).images as any[];
+    const size0 = ctx.ws.get().bytes.length;
+    const dry = await call('reduce_images', { maxPpi: 100, dryRun: true });
+    check((dry.data as any).changed.length === 2 && (dry.data as any).changed[0].pages.join() === '1' && ctx.ws.get().bytes.length === size0 && /nothing changed/.test(dry.text), `reduce pictures, dry run: ${dry.text.split('\n').slice(0, 2).join(' / ')}`);
+    const red = await call('reduce_images', { maxPpi: 100 });
+    const after = ((await call('list_page_images', {})).data as any).images as any[];
+    const size1 = ctx.ws.get().bytes.length;
+    // each picture keeps 100 pixels per inch at the size it is shown
+    check(size1 < size0 * 0.7 && after.length === 2 && Math.abs(after[0].ppi - 100) <= 2 && Math.abs(after[1].ppi - 100) <= 2 && Math.abs(after[0].width - before[0].width) < 0.5 && Math.abs(after[1].x - before[1].x) < 0.5 && after[0].pixelWidth < before[0].pixelWidth / 2 && /Ağır belge/.test((await call('get_text', { pages: '1' })).text),
+      `pictures sampled down, the page as it was: ${Math.round(size0 / 1024)} KB → ${Math.round(size1 / 1024)} KB, ${before[0].pixelWidth} → ${after[0].pixelWidth} px (${red.text.split('\n')[1]})`);
+    check(/nothing changed/.test((await call('reduce_images', { maxPpi: 100 })).text), 'a second pass finds nothing left to reduce');
+    await call('undo', {});
+    check(ctx.ws.get().bytes.length === size0, 'reducing pictures can be undone');
+    await call('close_document', {});
+  }
+
+  // layers shown and hidden; crooked scans straightened; text searched across the files of a folder
+  {
+    await fs.writeFile(path.join(out, 'katmanli.pdf'), await layeredDoc());
+    await call('open_pdf', { path: 'katmanli.pdf' });
+    const l0 = ((await call('list_layers', {})).data as any).layers as any[];
+    check(l0.length === 2 && l0[0].name === 'Ölçüler' && l0[0].visible && l0[1].name === 'Notlar' && !l0[1].visible, `layers: ${l0.map((l) => `${l.name} ${l.visible ? 'on' : 'off'}`).join(', ')}`);
+    const blue = async () => { const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 }); const i = (Math.round(px.height * 0.65) * px.width + Math.round(px.width * 0.7)) * 4; return px.data[i + 2] > 200 && px.data[i] < 60; };
+    const red = async () => { const px = await ctx.engine!.renderPixels!(ctx.ws.get().bytes, 1, { dpi: 72 }); const i = (Math.round(px.height * 0.65) * px.width + Math.round(px.width * 0.23)) * 4; return px.data[i] > 200 && px.data[i + 2] < 60; };
+    check(await red() && !(await blue()), 'a hidden layer is not drawn');
+    const l1 = ((await call('set_layers', { show: ['Notlar'], hide: ['Ölçüler'] })).data as any).layers as any[];
+    check(!l1[0].visible && l1[1].visible && !(await red()) && (await blue()), 'layers are shown and hidden, and the page is drawn that way');
+    check((((await call('set_layers', { showAll: true })).data as any).layers as any[]).every((l) => l.visible) && (await red()) && (await blue()), 'showAll turns every layer on');
+    await call('set_layers', { hide: ['yok'] }, true);
+    await call('set_layers', {}, true);
+    await call('close_document', {});
+
+    await call('images_to_pdf', { paths: ['page1.png'], size: 'A4', name: 'egri.pdf' });
+    check(/No page needs/.test((await call('deskew', { dryRun: true })).text), 'a straight scan needs no straightening');
+    await call('edit_page_image', { page: 1, index: 0, action: 'rotate', angle: 3 });
+    const dk = await call('deskew', { dryRun: true });
+    const lean = (dk.data as any).pages[0];
+    check(lean.turned && Math.abs(lean.angle - 3) < 0.4, `a scan turned by 3° is found leaning ${lean.angle}°`);
+    await call('deskew', {});
+    const again = ((await call('deskew', { dryRun: true })).data as any).pages[0];
+    check(!again.turned && Math.abs(again.angle) < 0.3, `after straightening it leans ${again.angle}°`);
+    await call('save_pdf', { path: 'ara/egri-duz.pdf' });
+    await call('close_document', {});
+    await call('text_to_pdf', { text: 'Bu belgede kira sözleşmesi geçmiyor.', name: 'bos.pdf' });
+    await call('add_text', { page: 1, x: 60, y: 300, text: 'Depozito bedeli 5000 TL' });
+    await call('save_pdf', { path: 'ara/depozito.pdf' });
+    await call('close_document', {});
+    await call('text_to_pdf', { text: 'Depozito iade edilir. Depozito faiz getirmez.', name: 'iki.pdf' });
+    await call('save_pdf', { path: 'ara/iade.pdf' });
+    await call('close_document', {});
+    const sf = await call('search_folder', { folder: 'ara', query: 'depozito' });
+    const files = (sf.data as any).files as any[];
+    check((sf.data as any).searched === 3 && files.length === 2 && /iade\.pdf$/.test(files[0].file) && files[0].count === 2 && files[1].count === 1 && /5000/.test(files[1].hits[0].context), `search in a folder: ${sf.text.split('\n')[0]}`);
+    check(/was not found/.test((await call('search_folder', { folder: 'ara', query: 'bulunmayan sözcük' })).text), 'a word that is nowhere is said so');
+    await call('search_folder', { folder: 'ara', query: 'x', pattern: '*.docx' }, true);
   }
 
   await roadmapTests(call, check, ctx, out);

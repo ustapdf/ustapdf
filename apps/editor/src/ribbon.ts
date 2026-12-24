@@ -13,6 +13,8 @@ import { deleteSelected, pagesArg } from './thumbs';
 import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
 import { canRead, reading, toggleReading } from './speak';
+import { layersDialog } from './page-extras';
+import { webToPdfDialog } from './tasks';
 
 type Cat = 'view' | 'edit' | 'comment' | 'pages' | 'forms' | 'protect' | 'convert' | 'model3d';
 /** big: a tall button with the label under its icon; on: shown pressed; off: disabled */
@@ -63,11 +65,13 @@ const CATS: Record<Cat, Group[]> = {
       { act: 'snap', label: t.snap, tip: t.snapTip, icon: 'snap', run: () => toggleAid('snap'), on: () => aids.snap },
       { act: 'noguides', label: t.clearGuides, icon: 'trash', run: () => clearGuides(), off: () => !hasGuides() },
     ] },
+    { title: lang === 'tr' ? 'Ölçme' : 'Measure', items: [{ mode: 'measure', big: true }, { mode: 'area' }] },
     ...(canRead() ? [{ title: t.g_read, items: [
       { act: 'read', label: t.readAloud, tip: t.readTip, icon: 'speak', big: true, run: () => toggleReading(), on: () => reading(), off: none },
     ] } as Group] : []),
     { title: t.g_window, items: [
       { act: 'full', label: t.fullScreen, icon: 'full', big: true, run: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) },
+      { act: 'layers', label: lang === 'tr' ? 'Katmanlar' : 'Layers', icon: 'layers', run: () => { void layersDialog(); } },
     ] },
   ],
   edit: [
@@ -81,14 +85,14 @@ const CATS: Record<Cat, Group[]> = {
     pointers,
     { title: t.g_markup, items: [{ mode: 'highlight', big: true }, { mode: 'underline' }, { mode: 'strike' }, { mode: 'squiggly' }] },
     { title: t.g_notes, items: [{ mode: 'note', big: true }, { mode: 'stamp', big: true }, { mode: 'textbox' }, { mode: 'caret' }] },
-    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'cloud' }, { mode: 'polygon' }] },
+    { title: t.g_draw, items: [{ mode: 'pen', big: true }, { mode: 'rect' }, { mode: 'ellipse' }, { mode: 'eraser' }, { mode: 'arrow' }, { mode: 'line' }, { mode: 'cloud' }, { mode: 'polygon' }, { mode: 'callout' }] },
     { title: t.g_manage, items: [{ tool: 'remove_annotations' }, { tool: 'flatten' }] },
   ],
   pages: [
     { title: t.g_rotate, items: [
       { act: 'rotl', label: t.rotateL, icon: 'rotl', run: () => run('rotate_pages', { pages: sel(), angle: -90 }, { quiet: true }) },
       { act: 'rotr', label: t.rotateR, icon: 'rotr', run: () => run('rotate_pages', { pages: sel(), angle: 90 }, { quiet: true }) },
-      { tool: 'auto_rotate' },
+      { tool: 'auto_rotate' }, { tool: 'deskew' },
     ] },
     { title: t.pages, items: [
       {
@@ -124,8 +128,9 @@ const CATS: Record<Cat, Group[]> = {
   convert: [
     { title: t.g_recognize, items: [{ tool: 'ocr', big: true }, { tool: 'fix_text_encoding' }] },
     { title: t.export, items: [{ tool: 'export_document', big: true }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
-    { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' }] },
-    { title: t.g_improve, items: [{ tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
+    { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' },
+      ...(desktop?.webToPdf ? [{ act: 'web', label: lang === 'tr' ? 'Web sayfasından PDF' : 'Web page to PDF', icon: 'web', run: () => { void webToPdfDialog(); }, off: () => false } as Item] : [])] },
+    { title: t.g_improve, items: [{ tool: 'reduce_images', big: true }, { tool: 'optimize' }, { tool: 'compress_as_images' }, { tool: 'repair' }, { tool: 'adjust_colors' }] },
     { title: t.g_standards, items: [{ tool: 'convert_to_pdfa' }, { tool: 'check_pdfa' }, { tool: 'check_accessibility' }, { tool: 'auto_tag' }] },
   ],
   model3d: [{ title: t.models3d, items: [{ mode: 'model3d', big: true }, { tool: 'list_3d_models' }, { tool: 'extract_3d_model' }] }],
@@ -143,14 +148,14 @@ const SHORT: Record<string, [string, string]> = {
   remove_annotations: ['Açıklamaları sil', 'Remove annotations'], flatten: ['Düzleştir', 'Flatten'],
   merge_documents: ['Birleştir', 'Merge'], split_document: ['Böl', 'Split'], crop_pages: ['Kenar boşluğuyla kırp', 'Crop by margins'], resize_pages: ['Sayfa boyutu', 'Page size'],
   reverse_pages: ['Ters çevir', 'Reverse'], n_up: ['N-up', 'N-up'], booklet: ['Kitapçık', 'Booklet'], overlay_pdf: ['Antet / bindir', 'Overlay'],
-  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
+  remove_blank_pages: ['Boş sayfaları sil', 'Remove blanks'], auto_rotate: ['Otomatik döndür', 'Auto-rotate'], deskew: ['Eğriliği düzelt', 'Straighten'], adjust_colors: ['Renk / gri ton', 'Colours'], repair: ['Onar', 'Repair'], split_scanned_photos: ['Fotoğrafları ayır', 'Split photos'], show_javascript: ['Betikleri göster', 'Show scripts'],
   create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
   ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
-  compress_as_images: ['Sıkıştır', 'Compress'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
+  compress_as_images: ['Sayfaları resme çevirerek sıkıştır', 'Compress as page images'], reduce_images: ['Dosyayı küçült', 'Reduce file size'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
   check_pdfa: ['PDF/A denetle', 'Check PDF/A'], check_accessibility: ['Erişilebilirlik denetimi', 'Accessibility check'], auto_tag: ['Otomatik etiketle', 'Auto-tag'],
   list_3d_models: ['3B modeller', '3D models'], extract_3d_model: ['3B modeli çıkar', 'Extract 3D model'],
 };

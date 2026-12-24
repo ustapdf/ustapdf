@@ -49,7 +49,15 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   };
   for (const t of tools) walk(plainSchema(t.schema), t.name);
   check(!bad.length, `all ${tools.length} tool schemas use the plain subset ${bad.slice(0, 5).join(' ')}`);
-  check(tools.length + 1 <= 128, 'within the 128-tool limit');
+  {
+    const { fitTools, RARE_TOOLS, TOOL_LIMIT } = await import('../src/ai-tools');
+    // the editor adds a handful of its own tools and the plan tool
+    const all = [...tools, ...Array.from({ length: 8 }, (_, i) => ({ name: `editor_${i}` }))];
+    const fit = fitTools(all);
+    const gone = all.filter((t) => !fit.includes(t)).map((t) => t.name);
+    check(fit.length <= TOOL_LIMIT && gone.every((n) => RARE_TOOLS.includes(n)) && fit.some((t) => t.name === 'editor_7') && RARE_TOOLS.every((n) => tools.some((t) => t.name === n)), `within the 128-tool limit: ${all.length} tools, ${gone.length} rarely needed ones left out (${gone.slice(0, 4).join(', ')}…)`);
+    check(fitTools(all.slice(0, 100)).length === 100, 'a list that fits is not cut');
+  }
   check(tools.every((t) => Object.keys((t.schema as any).properties ?? {}).join() === Object.keys(plainSchema(t.schema).properties ?? {}).join()), 'no parameter is lost');
 }
 
@@ -374,6 +382,43 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   const box = (x: number) => ({ x, y: 0, width: 1, height: 1 });
   check(JSON.stringify(groupAreas([{ page: 3, rect: box(1) }, { page: 1, rect: box(2) }, { page: 3, rect: box(3) }]).map((g) => [g.page, g.rects.map((r) => r.x)])) === '[[1,[2]],[3,[1,3]]]', 'redaction marks: grouped by page, pages in order');
   check(cropPages('this', 4, '') === '4' && cropPages('all', 4, '') === 'all' && cropPages('range', 4, ' 1-3, 5 ') === '1-3,5' && cropPages('range', 4, 'abc') === undefined && cropPages('range', 4, '') === undefined, 'crop: this page, all pages or a typed range');
+}
+
+/* ---- measuring: lengths, areas, drawing scales */
+{
+  const m = await import('../src/measure-math');
+  check(m.distance([0, 0], [3, 4]) === 5 && m.pathLength([[0, 0], [10, 0], [10, 10]]) === 20 && m.pathLength([[0, 0], [10, 0], [10, 10]], true) === 20 + Math.hypot(10, 10), 'measuring: distance and path length');
+  check(m.polygonArea([[0, 0], [10, 0], [10, 10], [0, 10]]) === 100 && m.polygonArea([[0, 10], [10, 10], [10, 0], [0, 0]]) === 100 && m.polygonArea([[0, 0], [10, 0], [0, 10]]) === 50, 'measuring: area whichever way the corners go');
+  check(m.parseScale('1:100') === 100 && m.parseScale(' 1 / 50 ') === 50 && m.parseScale('2:1') === 0.5 && m.parseScale('200') === 200 && m.parseScale('abc') === undefined && m.parseScale('1:0') === undefined && m.scaleText(100) === '1:100' && m.scaleText(0.5) === '2:1', 'measuring: drawing scales');
+  // 72 pt = 25.4 mm on paper; at 1:100 that is 2.54 m
+  check(m.realLength(72, 'mm', 1, 'tr') === '25,4 mm' && m.realLength(72, 'mm', 100, 'tr') === '2,54 m' && m.realLength(72, 'in', 1, 'en') === '1.00 in' && m.realLength(72, 'pt', 1, 'en') === '72 pt', 'measuring: lengths in the unit and at a scale');
+  check(m.realArea(72 * 72, 'mm', 1, 'tr') === '6,5 cm²' && m.realArea(72 * 72, 'mm', 100, 'tr') === '6,45 m²' && m.realArea(72 * 72, 'in', 1, 'en') === '1.00 in²', 'measuring: areas');
+  check(m.lineAngle([0, 0], [10, 0]) === 0 && Math.round(m.lineAngle([0, 0], [10, -10])) === 45 && Math.round(m.lineAngle([0, 0], [0, -10])) === 90, 'measuring: the angle of a line, up is positive');
+}
+
+/* ---- callout: the box of the words and where its arrow starts */
+{
+  const { calloutBox } = await import('../src/page-hit');
+  const b = calloutBox('Buraya bakın', 12, 100, 100, 200, 160, 595, 842);
+  check(b.x === 200 && b.y === 160 && b.from[0] === 200 && b.from[1] === 160 && b.width > 60 && b.height >= 19, 'callout: the box starts where the drag ended and the arrow leaves its nearest corner');
+  const up = calloutBox('Not', 12, 300, 300, 250, 200, 595, 842);
+  check(up.x + up.width === 250 && up.y + up.height === 200 && up.from[0] === 250 && up.from[1] === 200, 'callout: dragged up and left, the box grows away from the target');
+  const edge = calloutBox('Çok uzun bir açıklama satırı burada duruyor', 12, 500, 800, 590, 840, 595, 842);
+  check(edge.x + edge.width <= 591 && edge.y + edge.height <= 838 && edge.x >= 4, 'callout: the box stays on the page');
+}
+
+/* ---- poster printing: a page enlarged over several sheets */
+{
+  const { layoutSheets, posterGrid, cleanSettings } = await import('../src/print-plan');
+  const A4 = { width: 595.28, height: 841.89 };
+  const s = { ...cleanSettings({}), scale: 'poster' as const, percent: 200, margin: 5 };
+  const sheets = layoutSheets([A4, A4], [1, 2], s);
+  const [cols, rows] = posterGrid(sheets, 1);
+  // 420 × 594 mm on A4 with 5 mm edges and a 10 mm shared strip: 3 across, 3 down
+  check(sheets.length === 18 && cols === 3 && rows === 3 && sheets.every((x) => x.items.length === 1 && Math.abs(x.items[0].width - A4.width * 2) < 0.01), `poster: a page at 200 % takes ${cols} × ${rows} sheets`);
+  const first = sheets[0].items[0], next = sheets[1].items[0], MM = 72 / 25.4;
+  check(Math.abs(first.x - next.x - (200 - 10) * MM) < 0.01 && first.y === next.y && first.x > 0 && sheets[8].items[0].x + sheets[8].items[0].width < sheets[8].width, 'poster: neighbours share a 10 mm strip and the poster is centred on its sheets');
+  check(layoutSheets([A4], [1], { ...s, percent: 100, margin: 0 }).length === 1 && cleanSettings({ scale: 'poster', percent: 5000 }).percent === 1000, 'poster: at 100 % without edges it is one sheet; the enlargement is capped');
 }
 
 /* ---- the offer to become the default PDF program */

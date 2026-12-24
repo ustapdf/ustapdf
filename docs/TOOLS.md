@@ -72,7 +72,7 @@ Make another open document the active one (the default target of other tools).
 
 **Save PDF** · _destructive, needs file access_
 
-Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (backup=false skips this). Optionally password-protect the written file (AES-256) without changing the open copy.
+Write a document to disk. Without path it overwrites the file it was opened from. The first time an existing file is replaced in a session, its previous content is kept next to it as "<name>.bak.pdf" (not after redact, sanitize or remove_attachments, unless backup=true: that copy would still hold what was removed). backup=false skips it always. Optionally password-protect the written file (AES-256) without changing the open copy.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -264,6 +264,7 @@ Save an embedded file to disk.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `name` | string | yes |  |
 | `path` | string |  | Default: the attachment name in the working folder |
@@ -500,6 +501,7 @@ Write the document text to a .txt or .md file.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `path` | string |  |  |
 | `pages` | string |  | Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: all |
@@ -512,6 +514,7 @@ Convert the PDF to an editable format, rebuilding headings, paragraphs, lists an
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `format` | `"docx"` \\| `"xlsx"` \\| `"pptx"` \\| `"md"` \\| `"html"` | yes |  |
 | `path` | string |  |  |
@@ -712,6 +715,7 @@ Detect tables in the text of pages (aligned columns) and return them as rows of 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `pages` | string |  | Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: all |
 | `path` | string |  | Save to .xlsx / .csv / .md / .json (optional) |
@@ -843,7 +847,7 @@ List every script in the document with where and when it runs: named document sc
 
 **Sanitize** · _destructive_
 
-Remove hidden data before sharing: metadata & XMP, JavaScript and auto-actions, embedded files; optionally comments and links. dryRun=true first reports what the document holds and what would go. IRREVERSIBLE once saved: removed scripts, attachments, metadata and hidden data are gone. Until save_pdf, undo restores the document; ask the user before saving over the original.
+Remove hidden data before sharing: metadata & XMP (the document's and every object's, all Info entries, page thumbnails, private application data), JavaScript and auto-actions (everything show_javascript lists, also in bookmarks, form fields, calculation order, XFA and 3D), embedded files; optionally comments and links. dryRun=true first reports what the document holds and what would go. IRREVERSIBLE once saved: removed scripts, attachments, metadata and hidden data are gone. Until save_pdf, undo restores the document; ask the user before saving over the original.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -915,7 +919,7 @@ No arguments.
 
 **Verify signatures** · _read-only_
 
-Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. The certificate chain is built to the trust list (the host's trusted roots, e.g. Kamu SM, plus trustedRoots), with each certificate's validity at signing time and its revocation status from the OCSP/CRL data embedded in the document (no network), and qualified-certificate markers (ETSI QC statements) are reported.
+Check every digital signature and document time-stamp: signer and certificate, signing time, RFC 3161 time-stamps, whether the signed bytes are intact, whether the document was changed after signing (later signatures, validation data and time-stamps are allowed), and whether long-term validation data (DSS) is embedded. The certificate chain is built to the trust list (the host's trusted roots, e.g. Kamu SM, plus trustedRoots), with each certificate's validity and its revocation status from the OCSP/CRL data embedded in the document (no network): as of the signing time when a time-stamp from a trusted authority proves that time, otherwise as of now. An issuer must be a certificate authority; weak digests (SHA-1, MD5) and a later signature that shows on a page are reported; a change hidden behind the cross-reference tables counts as a change. Qualified-certificate markers (ETSI QC statements) are reported.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1581,6 +1585,7 @@ Write the comments of the document to a file: xfdf (the exchange format: import 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `format` | `"xfdf"` \\| `"md"` \\| `"txt"` \\| `"csv"` |  | Default: xfdf |
 | `path` | string |  |  |
@@ -1778,6 +1783,7 @@ Write the values of the form fields to a data file: fdf or xfdf (Acrobat reads t
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `format` | `"fdf"` \\| `"xfdf"` \\| `"csv"` \\| `"json"` |  | Default: xfdf |
 | `path` | string |  |  |
@@ -1855,6 +1861,7 @@ Save a 3D model from the PDF to a file: the original file (STL/OBJ/GLB/...) for 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `overwrite` | boolean |  | Must be true to replace an existing file |
 | `doc` | string |  | Document id (e.g. "d1") or file name. Default: the active document |
 | `page` | integer | yes | 1-based page number |
 | `index` | integer |  | From list_3d_models; default: first model on the page |

@@ -10,7 +10,7 @@ import { secureTests } from './secure.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc, glyphNumbersDoc, manyTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { ebcdicDoc, glyphNumbersDoc, manyTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1441,6 +1441,20 @@ async function main() {
   await call('open_pdf', { path: 'baslik.pdf' });
   const spanT = ((await call('extract_tables', {})).data as any).tables as { rows: string[][]; columns: number }[];
   check(spanT.length === 1 && spanT[0].columns === 4 && spanT[0].rows.some((r) => r.join('|') === '2011|995|1190|82.5') && spanT[0].rows.some((r) => r.includes('solidus') && r.includes('liquidus')), 'columns under a spanning heading stay apart');
+  await call('close_document', {});
+
+  // tables whose cells are drawn are read from their lines
+  await fs.writeFile(path.join(out, 'cizgili.pdf'), await ruledTablesDoc());
+  await call('open_pdf', { path: 'cizgili.pdf' });
+  const drawn = ((await call('extract_tables', {})).data as any).tables as { page: number; rows: string[][] }[];
+  const drawnRows = (p: number) => drawn.filter((t) => t.page === p).flatMap((t) => t.rows.map((r) => r.join('|')));
+  if (drawn.length !== 3) console.log(JSON.stringify(drawn));
+  check(drawnRows(1).includes('M6 bolt|5.82|6.00|for thin sheet and light covers') && drawnRows(1).includes('M8 bolt|7.78|8.00|for brackets'), 'rows without a line between them part where the borders of their cells end');
+  check(drawnRows(1).some((r) => r.startsWith('M10 bolt with long shoulder|') && r.endsWith('|10.00|for frames')), 'an entry longer than its cell stays in one cell');
+  check(drawnRows(1)[0] === 'Name|Diameter||Use' && drawnRows(1)[1] === '|Min.|Max.|', 'a merged heading stands over its columns');
+  check(drawnRows(2).includes('1 3⁄4|10.25|11.75|3.5') && drawnRows(2).length === 5, 'rows and figures that no line parts are parted by their text, and 1 3⁄4 is no 13⁄4');
+  check(drawnRows(3).join(' ') === 'Teeth|Pitch|Bore 12|3.18|8 16|4.24|10 20|5.31|12', 'a table set sideways is read in its own direction');
+  check(!drawnRows(4).length, 'a drawing and a framed paragraph are no tables');
   await call('close_document', {});
 
   // a workbook of many tables begins with a list of them

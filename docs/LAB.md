@@ -72,24 +72,23 @@ where it is; nothing is copied into the repository or sent anywhere.
 scientific articles on which people marked titles, section headings and tables
 ([IBM, CDLA-Permissive-1.0](https://github.com/DS4SD/DocLayNet)). The 804-page subset
 [DocLayNet-small](https://huggingface.co/datasets/pierreguillou/DocLayNet-small) (380 MB) is enough;
-unpack it and give its folder. It is not part of the repository. Measured on 23 December 2026:
+unpack it and give its folder. It is not part of the repository. Measured on 23 December 2026
+(the last column on 25 December, with tables read from their drawn lines):
 
-| Measure | 0.4.1 | 0.5.1 | 0.5.2 | Aim |
-|---|---:|---:|---:|---:|
-| Marked headings that UstaPDF made headings | 61.9% | 62.4% | 66.9% | 75% |
-| UstaPDF's headings that are marked as headings | 53.9% | 52.6% | 66.6% | 70% |
-| Pages with a marked table where a table was found | 91.3% | 91.3% | 89.7% | 91% |
-| Pages where a table was found that have a marked table | 46.4% | 47.7% | 61.9% | 70% |
-| Marked words that are in the Markdown | 96.5% | 96.5% | 96.5% | |
+| Measure | 0.4.1 | 0.5.1 | 0.5.2 | After 0.6.4 | Aim |
+|---|---:|---:|---:|---:|---:|
+| Marked headings that UstaPDF made headings | 61.9% | 62.4% | 66.9% | 66.9% | 75% |
+| UstaPDF's headings that are marked as headings | 53.9% | 52.6% | 66.6% | 67.8% | 70% |
+| Pages with a marked table where a table was found | 91.3% | 91.3% | 89.7% | 89.7% | 91% |
+| Pages where a table was found that have a marked table | 46.4% | 47.7% | 61.9% | 70.4% | 70% |
+| Marked words that are in the Markdown | 96.5% | 96.5% | 96.5% | 96.5% | |
 
-None of the four aims is reached, and the measure was not bent to reach them. What is left, from
+One of the four aims is reached, and the measure was not bent to reach it. What is left, from
 `lab/out/doclaynet.json` (every false table and every wrong or missed heading, with what people
 marked there):
 
-- **False tables (108 pages).** Half are running text whose lines happen to break at the same
-  places, a fifth are the lettering of a figure (axis values, labels): telling these needs to know
-  where the pictures and the drawn lines of a page are, which the table finder does not look at yet.
-  The rest are lists, captions and formulas that the rules for those do not catch.
+- **False tables (74 pages).** Mostly running text whose lines happen to break at the same places,
+  then the lettering of a figure (axis values, labels), lists, captions and formulas.
 - **Tables not found (20 pages).** Mostly tables of one column beside a label, or of two rows, and
   tables of contents with dot leaders, which DocLayNet marks as tables and UstaPDF reads as text.
   Three pages were lost to the stricter rules (89.7% from 91.3%).

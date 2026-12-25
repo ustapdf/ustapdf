@@ -4,7 +4,7 @@
  * letter with Courier (glyph advance = its width), so the page reads right while copied text is garbage. Code 0x01 is a
  * 10-unit blank "spacer" the generator puts between letters.
  */
-import { PDFDocument, PDFName, PDFString, StandardFonts } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts, degrees } from '@cantoo/pdf-lib';
 
 const LETTERS: Record<string, number> = { ' ': 0x40 };
 'ABCDEFGHI'.split('').forEach((c, i) => (LETTERS[c] = 0xc1 + i));
@@ -132,6 +132,61 @@ export async function manyTablesDoc(): Promise<Uint8Array> {
     page.drawText(`Table ${p}. Sizes of series ${p}`, { x: 60, y: 780, size: 10, font });
     [['Size', 'Width', 'Depth'], ['A', `${p}0`, '12'], ['B', `${p}5`, '14'], ['C', `${p}8`, '16']]
       .forEach((r, i) => r.forEach((c, k) => page.drawText(c, { x: 60 + k * 120, y: 762 - i * 14, size: 10, font })));
+  }
+  return doc.save();
+}
+
+/**
+ * Tables whose cells are drawn. Page 1: borders drawn cell by cell, no line between the body rows, a merged
+ * heading, a wrapped entry and an entry longer than its cell. Page 2: vertical rules without joints, two
+ * figures under one heading, a fraction beside a whole number. Page 3: a table set sideways. Page 4: a
+ * drawing made of lines with letters on it, and a frame around a paragraph.
+ */
+export async function ruledTablesDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const add = () => {
+    const page = doc.addPage([595, 842]);
+    const put = (s: string, x: number, y: number, size = 9) => page.drawText(s, { x, y, size, font });
+    const line = (x1: number, y1: number, x2: number, y2: number) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.5 });
+    return { page, put, line };
+  };
+  {
+    const { put, line } = add(), xs = [60, 160, 230, 300, 420], ys = [760, 744, 728, 702, 686, 670];
+    put('Table 1. Bolt sizes', 60, 768);
+    line(60, 760, 420, 760); line(160, 744, 300, 744); line(60, 728, 420, 728); line(60, 670, 420, 670);
+    for (const [r, y] of ys.slice(0, -1).entries()) for (const x of xs) if (!(r === 0 && x === 230)) line(x, y, x, ys[r + 1]);
+    put('Name', 64, 740); put('Diameter', 200, 748); put('Min.', 164, 732); put('Max.', 234, 732); put('Use', 304, 740);
+    [['M6 bolt', '5.82', '6.00', 'for thin sheet'], ['M8 bolt', '7.78', '8.00', 'for brackets'], ['M10 bolt with long shoulder', '', '10.00', 'for frames']]
+      .forEach((r, i) => { const y = [718, 690, 674][i]; r.forEach((c, k) => c && put(c, xs[k] + 4, y)); });
+    put('and light covers', 304, 707);
+  }
+  {
+    const symbol = await doc.embedFont(StandardFonts.Symbol); // Helvetica has no fraction slash
+    const { page, put, line } = add(), xs = [60, 140, 240, 320];
+    line(60, 760, 320, 760); line(60, 744, 320, 744); line(60, 680, 320, 680);
+    for (const x of xs) line(x, 760, x, 680);
+    put('Size', 64, 748); put('Limits', 176, 748); put('Weight', 244, 748);
+    for (let i = 0; i < 4; i++) {
+      const y = 732 - i * 15;
+      put('1', 64, y); put('3', 69.2, y + 3, 5); page.drawText('\u2044', { x: 72, y, size: 9, font: symbol }); put(['4', '8', '5', '7'][i], 73.6, y - 1, 5);
+      put(`${10 + i}.25`, 146, y); put(`${11 + i}.75`, 200, y); put(`${3 + i}.5`, 244, y);
+    }
+  }
+  {
+    const { page, line } = add(), rows = [['Teeth', 'Pitch', 'Bore'], ['12', '3.18', '8'], ['16', '4.24', '10'], ['20', '5.31', '12']];
+    const put = (s: string, x: number, y: number) => page.drawText(s, { x, y, size: 9, font, rotate: degrees(90) });
+    for (let r = 0; r <= 4; r++) line(100 + r * 16, 100, 100 + r * 16, 340);
+    for (let c = 0; c <= 3; c++) line(100, 100 + c * 80, 164, 100 + c * 80);
+    rows.forEach((r, i) => r.forEach((c, k) => put(c, 111 + i * 16, 104 + k * 80)));
+  }
+  {
+    const { put, line } = add();
+    line(100, 700, 300, 700); line(100, 600, 300, 600); line(100, 700, 100, 600); line(300, 700, 300, 600);
+    line(140, 700, 140, 640); line(140, 640, 220, 640); line(220, 640, 220, 600); line(180, 700, 180, 670); line(180, 670, 300, 670);
+    put('A', 118, 650); put('B', 200, 650); put('C', 240, 682);
+    line(60, 500, 420, 500); line(60, 440, 420, 440); line(60, 500, 60, 440); line(420, 500, 420, 440);
+    put('A frame around a paragraph says nothing about columns, so its', 66, 484); put('words are read as text and not as the cells of a table.', 66, 470);
   }
   return doc.save();
 }

@@ -42,7 +42,12 @@ export interface TextItem extends Rect { str: string; fontSize: number; /** 'san
 /** Raw RGBA pixels of a rendered page (or region). */
 export interface PagePixels { width: number; height: number; data: Uint8ClampedArray; scale: number; pageWidth: number; pageHeight: number; region: Rect }
 
+/** A horizontal or vertical line drawn on the page (x1 <= x2, y1 <= y2; origin top-left). */
+export interface Rule { x1: number; y1: number; x2: number; y2: number }
+
 export interface PageText {
+  /** the lines drawn on the page (only when asked for) */
+  rules?: Rule[];
   page: number;
   width: number;
   height: number;
@@ -62,7 +67,7 @@ export interface Engine {
   /** Decode an image file the host understands (WEBP, GIF, AVIF…) to RGBA pixels */
   decodeImage?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
   /** fonts=true also resolves real font names (bold/italic detection), at the cost of parsing the page */
-  pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean }): Promise<PageText>;
+  pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean; /** also the horizontal and vertical lines drawn on the page */ rules?: boolean }): Promise<PageText>;
   /** Relative advance width of a string (any unit); used to locate characters inside a text run */
   measureText?(s: string): number;
   /** Optional OCR (tesseract.js) on an image; bbox in image pixels */
@@ -255,7 +260,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
 
     async pageText(bytes, n, po = {}) {
       const page = await getPage(bytes, n);
-      if (po.fonts) await page.getOperatorList().catch(() => {});
+      const drawing = po.fonts || po.rules ? await page.getOperatorList().catch(() => undefined) : undefined;
       const vp = page.getViewport({ scale: 1 });
       const content = await page.getTextContent({ includeMarkedContent: false });
       const items: TextItem[] = [];
@@ -283,9 +288,60 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
         text += it.str + (it.hasEOL ? '\n' : '');
       }
       page.cleanup();
-      return { page: n, width: vp.width, height: vp.height, text: text.replace(/[ \t]+\n/g, '\n').trim(), items };
+      return { page: n, width: vp.width, height: vp.height, text: text.replace(/[ \t]+\n/g, '\n').trim(), items, ...(po.rules && drawing ? { rules: drawnRules(pdfjs, drawing, vp.transform) } : {}) };
     },
   };
+}
+
+/**
+ * The horizontal and vertical lines among the drawing operations of a page: stroked lines and the sides of
+ * stroked boxes, and filled boxes so thin that they are lines (word processors draw borders that way).
+ */
+function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: any[] }, page: number[]): Rule[] {
+  const O = pdfjs.OPS, mul = pdfjs.Util.transform as (a: number[], b: number[]) => number[];
+  const strokes = new Set([O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]), fills = new Set([O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
+  const out: Rule[] = [], stack: number[][] = [];
+  let m = page;
+  const add = (ax: number, ay: number, bx: number, by: number) => {
+    const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+    if (Math.max(w, h) < 2 || Math.min(w, h) > 0.3) return;
+    out.push({ x1: Math.min(ax, bx), y1: Math.min(ay, by), x2: Math.max(ax, bx), y2: Math.max(ay, by) });
+  };
+  for (let i = 0; i < list.fnArray.length && out.length < 20000; i++) {
+    const f = list.fnArray[i], a = list.argsArray[i];
+    if (f === O.save) stack.push(m);
+    else if (f === O.restore) m = stack.pop() ?? m;
+    else if (f === O.transform) m = mul(m, a);
+    else if (f === O.paintFormXObjectBegin) { stack.push(m); if (a?.[0]) m = mul(m, a[0]); }
+    else if (f === O.paintFormXObjectEnd) m = stack.pop() ?? m;
+    else if (f === O.constructPath) {
+      const op = a?.[0], d = a?.[1]?.[0] as ArrayLike<number> | null | undefined;
+      const stroke = strokes.has(op), fill = fills.has(op);
+      if (!d || (!stroke && !fill)) continue;
+      const at = (x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+      let pts: [number, number][] = [], curved = false;
+      const flush = (closed: boolean) => {
+        if (pts.length >= 2) {
+          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+          const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys), w = x2 - x1, h = y2 - y1;
+          if (fill && !curved && Math.min(w, h) <= 2.5 && Math.max(w, h) > Math.min(w, h) * 3) { if (w > h) add(x1, (y1 + y2) / 2, x2, (y1 + y2) / 2); else add((x1 + x2) / 2, y1, (x1 + x2) / 2, y2); }
+          else if (stroke && !curved) for (let k = 1; k < pts.length + (closed ? 1 : 0); k++) { const p = pts[k - 1], q = pts[k % pts.length]; add(p[0], p[1], q[0], q[1]); }
+        }
+        pts = []; curved = false;
+      };
+      for (let k = 0; k < d.length;) {
+        const o = d[k++];
+        if (o === 0) { flush(false); pts.push(at(d[k], d[k + 1])); k += 2; }
+        else if (o === 1) { pts.push(at(d[k], d[k + 1])); k += 2; }
+        else if (o === 2) { curved = true; pts.push(at(d[k + 4], d[k + 5])); k += 6; }
+        else if (o === 3) { curved = true; pts.push(at(d[k + 2], d[k + 3])); k += 4; }
+        else if (o === 4) { const s = pts[0]; flush(true); if (s) pts = [s]; }
+        else break;
+      }
+      flush(false);
+    }
+  }
+  return out;
 }
 
 function roundRect(r: Rect): Rect {

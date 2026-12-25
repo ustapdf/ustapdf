@@ -275,8 +275,8 @@ export function declarePdfUa(doc: PDFDocument, title: string) {
   let xmp = streamText(doc, doc.catalog.get(N('Metadata')));
   if (xmp && /<\/rdf:RDF>/.test(xmp)) {
     xmp = xmp.replace(/<rdf:Description[^>]*xmlns:pdfuaid[^>]*>[\s\S]*?<\/rdf:Description>/g, '').replace(/\s+pdfuaid:part="\d"/g, '');
-    if (!/<dc:title>/.test(xmp)) xmp = xmp.replace('</rdf:RDF>', `${dc}</rdf:RDF>`);
-    xmp = xmp.replace('</rdf:RDF>', `${ua}</rdf:RDF>`);
+    if (!/<dc:title>/.test(xmp)) xmp = xmp.replace('</rdf:RDF>', () => `${dc}</rdf:RDF>`);
+    xmp = xmp.replace('</rdf:RDF>', () => `${ua}</rdf:RDF>`);
   } else {
     xmp = `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${dc}${ua}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
   }

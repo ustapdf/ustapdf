@@ -1955,7 +1955,7 @@ export const tools: ToolDef[] = [
       if (a.path) {
         const ext = a.path.toLowerCase().split('.').pop();
         const out = ext === 'xlsx' ? structure.toXlsx(structure.tableSheets(tables), xr)
-          : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows)).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
+          : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows.map((r) => r.map((c) => c.replace(/\n/g, ' '))))).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
         saved = `\nSaved → ${await needFiles(ctx).write(a.path, out)}`;
         if (xr.asText?.length) saved += `\n${unsureNumbers(xr.asText)}`;
       }

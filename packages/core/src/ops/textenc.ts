@@ -123,8 +123,20 @@ function suspectFonts(doc: PDFDocument): FontInfo[] {
 const MAC_HIGH = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00a0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄¤‹›\ufb01\ufb02‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uf8ffÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
 /** …and glyphs 226-257 */
 const MAC_REST = 'ŁłŠšŽž¦ÐðÝýÞþ−×¹²³½¼¾₣ĞğİŞşĆćČčđ';
+/**
+ * The fonts of Windows keep that order without its no-break space: from glyph 172 on, everything stands one
+ * earlier. Up to glyph 257 they all agree; what follows is the order of Arial, Times New Roman and Courier
+ * New (Greek, Cyrillic, more marks; \0: a glyph that says nothing as text).
+ */
+const WINDOWS = 'ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡∙‚„‰ÂÊÁËÈÍÎÏÌÓÔ·ÚÛÙıˆ˜ˉ˘˙˚¸˝˛ˇŁłŠšŽž¦ÐðÝýÞþ−×¹²³½¼¾₣ĞğİŞşĆćČčđ¯·ĂăĄąĎďĐĘęĚěĹĺĽľĿŀŃńŇňŐőŔŕŘřŚśŢţŤťŮůŰűŹźŻżΓΘΦαδεστφ‗‼ⁿ₧←↑→↓↔↕↨∟∩≡⌂⌐⌠⌡\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0■▬▲►▼◄○◘◙☺☻☼♀♂♠♣♥♦♪♫Ĳĳŉ′″℅ℓ□▪▫●◦ĀāĈĉĊċĒēĔĕĖėĜĝĠġĢģĤĥĦħĨĩĪīĬĭĮįĴĵĶķĸĻļŅņŊŋŌōŎŏŖŗŜŝŦŧŨũŪūŬŭŲųŴŵŶŷſǺǻǼǽǾǿ·ẀẁẂẃẄẅỲỳ‛‾₤℮⅛⅜⅝⅞\0\0΄΅ΆΈΉΊΌΎΏΐΑΒΔΕΖΗΙΚΛΜΝΞΟΠΡΣΤΥΧΨΩΪΫάέήίΰβγζηθικλμνξορςυχψωϊϋόύώЁЂЃЄЅІЇЈЉЊЋЌЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцч';
+/** Times as it comes with the Mac (not Times New Roman), past the standard order. */
+const MAC_TIMES = /[/+]Times(-(Roman|Bold|Italic|BoldItalic))?$/;
+const MAC_TIMES_MORE = new Map<number, string>([[395, '\u0394'], [440, '\u00b7'], [564, '\u2260'], [572, '\u221a'], [574, '\u2248'], [581, '\u00b0C'], [582, '\u00b0F'],
+  ...[...'\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03bf\u03c0\u03c1\u03c3\u03c4\u03c5\u03c6\u03c7\u03c8\u03c9'].map((c, i) => [416 + i, c] as [number, string])]);
 /** What a glyph of the standard order is, as text: ligatures as their letters, the no-break space as a space. */
-function standardGlyph(g: number): string | undefined {
+function standardGlyph(g: number, windows = false): string | undefined {
+  const w = windows && g >= 172 ? WINDOWS[g - 172] : undefined;
+  if (windows && g >= 172) return !w || w === '\0' ? undefined : w === '\ufb01' ? 'fi' : w === '\ufb02' ? 'fl' : w;
   const ch = g >= 3 && g <= 97 ? String.fromCharCode(g + 29) : g >= 98 && g <= 225 ? MAC_HIGH[g - 98] : g >= 226 && g <= 257 ? MAC_REST[g - 226] : undefined;
   return ch === '\ufb01' ? 'fi' : ch === '\ufb02' ? 'fl' : ch === '\u00a0' ? ' ' : ch === '\uf8ff' ? undefined : ch;
 }
@@ -233,7 +245,10 @@ function compositeFonts(doc: PDFDocument): FontInfo[] {
         if (upTo === 1) maybe = true;
         else if (upTo) {
           own = new Map();
-          for (let g = 3; g < 258; g++) { const ch = standardGlyph(g); if (!ch) continue; if (g < upTo) own.set(g, ch); else (guess ??= new Map()).set(g, ch); }
+          // glyph 172: a space of its own in the standard order; in the fonts of Windows it is \u00c0, as wide as A
+          const windows = upTo < 258 && !(shape!.advance(172) === shape!.advance(3) && shape!.advance(3) !== shape!.advance(36));
+          const end = windows && /Arial|Times|Courier/i.test(String(obj.get(PDFName.of('BaseFont')))) ? 172 + WINDOWS.length : 258;
+          for (let g = 3; g < end; g++) { const ch = standardGlyph(g, windows); if (!ch) continue; if (g < upTo) own.set(g, ch); else (guess ??= new Map()).set(g, ch); }
         }
       }
       // the codes the font defines: those it gives a width, or every glyph of its file when it names none
@@ -249,7 +264,13 @@ function compositeFonts(doc: PDFDocument): FontInfo[] {
   // (what OCR reads on the page still goes before it).
   if (fonts.some((f) => f.own)) for (const f of unproven) {
     f.guess = new Map();
-    for (let g = 3; g < 258; g++) { const ch = standardGlyph(g); if (ch) f.guess.set(g, ch); }
+    const mac = MAC_TIMES.test(String(f.dict.get(PDFName.of('BaseFont'))));
+    for (let g = 3; g < 258; g++) { const ch = standardGlyph(g, !mac); if (ch) f.guess.set(g, ch); }
+  }
+  // the marks and Greek letters of the Mac's Times: OCR takes them for Latin letters
+  for (const f of fonts) if ((f.own || f.guess) && !(f.own && f.own.size && [...f.own.keys()].some((g) => g > 257)) && MAC_TIMES.test(String(f.dict.get(PDFName.of('BaseFont'))))) {
+    f.own ??= new Map();
+    for (const [g, ch] of MAC_TIMES_MORE) f.own.set(g, ch);
   }
   return fonts;
 }
@@ -533,6 +554,52 @@ export interface TextEncodingFix {
  * Give fonts whose text comes out as garbage a ToUnicode map, so copy, search and text extraction
  * read real text. Returns undefined when nothing looks broken (or nothing could be learned).
  */
+/**
+ * Mathematical Pi and fonts like it name their glyphs by number (H11003 is the times sign). A producer that
+ * does not know the names leaves these codes out of the ToUnicode map it writes, and \u00d7, \u00b1 or \u03b1 are lost
+ * as control characters.
+ */
+const PI_NAMES: Record<string, string> = {
+  H11001: '+', H11002: '\u2212', H11003: '\u00d7', H11004: '\u00f7', H11005: '=', H11006: '\u00b1', H11007: '\u2213', H11009: '\u221e', H11021: '<', H11022: '>', H11032: '\u2032', H11033: '\u2033', H11034: '\u00b0', H11083: '\u2300',
+  H11349: '\u2264', H11350: '\u2265', H11408: '/', H11621: '\u25b1', H11624: '\u221f', H17033: '\u25cf', H17034: '\u25cb', H33361: '\u2245', H5129: '\u2113', H9004: '\u0394', H9018: '\u03a3', H9268: '\u03c3', H9270: '\u03c4', H9271: '\u03c5', H9278: '\u03d5', H9280: '\u03f5', H9275: '\u03c9',
+  ...Object.fromEntries([...'\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03bf\u03c0\u03c1'].map((c, i) => [`H${9251 + i}`, c])),
+};
+
+/** The characters a ToUnicode map gives one-byte codes. */
+function mapOf(cmap: string): Map<number, string> {
+  const out = new Map<number, string>(), text = (h: string) => { let s = ''; for (let i = 0; i + 4 <= h.length; i += 4) s += String.fromCharCode(parseInt(h.slice(i, i + 4), 16)); return s; };
+  for (const b of cmap.matchAll(/beginbfchar([^]*?)endbfchar/g)) for (const m of b[1].matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]+)>/g)) out.set(parseInt(m[1], 16), text(m[2]));
+  for (const b of cmap.matchAll(/beginbfrange([^]*?)endbfrange/g)) for (const m of b[1].matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]{2})>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g)) {
+    const from = parseInt(m[1], 16), to = parseInt(m[2], 16), list = m[4] ? [...m[4].matchAll(/<([0-9A-Fa-f]+)>/g)].map((x) => text(x[1])) : undefined;
+    for (let c = from; c <= to; c++) { const t = list ? list[c - from] : text(m[3]); if (t) out.set(c, list ? t : t.slice(0, -1) + String.fromCharCode(t.charCodeAt(t.length - 1) + c - from)); }
+  }
+  return out;
+}
+
+/** Give the glyphs of Pi fonts their characters; returns how many fonts and codes. */
+function namePiGlyphs(doc: PDFDocument): { fonts: number; codes: number } {
+  let fonts = 0, codes = 0;
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    try {
+      if (!(obj instanceof PDFDict) || obj.get(PDFName.of('Type')) !== PDFName.of('Font')) continue;
+      const enc = obj.lookup(PDFName.of('Encoding')), diffs = enc instanceof PDFDict ? enc.lookup(PDFName.of('Differences')) : undefined;
+      if (!(diffs instanceof PDFArray)) continue;
+      const mine = new Map<number, string>();
+      let code = 0;
+      for (let i = 0; i < diffs.size(); i++) { const v = diffs.get(i); if (v instanceof PDFNumber) code = v.asNumber(); else if (v instanceof PDFName) { const ch = PI_NAMES[v.decodeText()]; if (ch) mine.set(code, ch); code++; } }
+      if (!mine.size) continue;
+      const tu = obj.lookup(PDFName.of('ToUnicode')), had = tu instanceof PDFRawStream ? mapOf(new TextDecoder('latin1').decode(decodePDFRawStream(tu).decode())) : new Map<number, string>();
+      const add = [...mine].filter(([c]) => !had.has(c) || had.get(c)! < ' ');
+      // without a map at all, the other codes must keep the meaning their names give them
+      if (!add.length || (!(tu instanceof PDFRawStream) && mine.size < diffs.size() - 2)) continue;
+      for (const [c, ch] of add) had.set(c, ch);
+      obj.set(PDFName.of('ToUnicode'), doc.context.register(doc.context.flateStream(toUnicodeCMap(had, false))));
+      fonts++; codes += add.length;
+    } catch { /* a font that cannot be read is left alone */ }
+  }
+  return { fonts, codes };
+}
+
 export async function fixTextEncoding(engine: Engine, bytes: Uint8Array, o: { lang?: string; maxPages?: number; force?: boolean; ocr?: boolean } = {}): Promise<TextEncodingFix | undefined> {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
   const all = compositeFonts(doc);
@@ -541,16 +608,18 @@ export async function fixTextEncoding(engine: Engine, bytes: Uint8Array, o: { la
   // and composite ones that say nothing) are touched only when the text of the document comes out wrong;
   // that is judged once the first kind no longer blurs it (the second pass below).
   const composite = all.filter((f) => f.own || f.guess), simple = [...all.filter((f) => !f.own && !f.guess), ...suspectFonts(doc)];
-  if (!composite.length && !simple.length) return undefined;
+  const pi = namePiGlyphs(doc);
+  const onlyPi = async (): Promise<TextEncodingFix | undefined> => (pi.fonts ? { bytes: await doc.save({ useObjectStreams: true, objectsPerTick: 5000 }), fonts: pi.fonts, learned: 0, guessed: 0, known: pi.codes, unknown: 0, layout: undefined, pagesRead: 0 } : undefined);
+  if (!composite.length && !simple.length) return onlyPi();
   const ebcdic = looksEbcdic(simple.filter((f) => !f.wide));
   const withSimple = simple.length > 0 && (!!o.force || ebcdic || (!composite.length && (await oddShare(engine, bytes)) > 0.03));
-  if (!composite.length && !withSimple) return undefined;
+  if (!composite.length && !withSimple) return onlyPi();
   const fonts = [...composite, ...(withSimple ? simple : [])];
   const toLearn = fonts.some((f) => f.codes.some((c) => !f.own?.has(c) && !f.spacers.has(c)));
   const { learned: read, pages } = engine.ocr && o.ocr !== false && toLearn
     ? await learn(engine, doc, fonts, o.lang ?? 'tur+eng', o.maxPages ?? 4)
     : { learned: new Map<string, string>(), pages: 0 };
-  let learned = 0, guessed = 0, unknown = 0, known = 0, touched = 0, order = false;
+  let learned = 0, guessed = 0, unknown = 0, known = pi.codes, touched = pi.fonts, order = false;
   fonts.forEach((f, fi) => {
     const map = new Map<number, string>();
     for (const c of f.codes) {

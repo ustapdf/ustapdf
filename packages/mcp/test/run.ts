@@ -10,7 +10,7 @@ import { secureTests } from './secure.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc, glyphNumbersDoc, manyTablesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { ebcdicDoc, formulaTableDoc, glyphNumbersDoc, manyTablesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1473,6 +1473,14 @@ async function main() {
   const px = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'fiyatlar.xlsx')))), pxText = (n: string) => new TextDecoder().decode(px.get(n));
   check(!/="[^"]*</.test(pxText('xl/styles.xml')) && pxText('xl/styles.xml').includes('&quot;$&quot;#,##0'), 'a dollar format does not break the styles of the workbook');
   check(pxText('xl/worksheets/sheet1.xml').includes('<v>41500</v>') && pxText('xl/worksheets/sheet1.xml').includes('<mergeCell ref="B1:C1"/>'), 'one slip of the pen (55,00) does not turn 41,500 into 41.5; a heading over two columns is a merged cell');
+  await call('close_document', {});
+
+  // built-up formulas are read on one line; a pair of lines stays with the rows it was set for
+  await fs.writeFile(path.join(out, 'formul.pdf'), await formulaTableDoc());
+  await call('open_pdf', { path: 'formul.pdf' });
+  const fx = ((await call('extract_tables', {})).data as any).tables as { rows: string[][]; merges?: number[][] }[];
+  check(fx[0]?.rows[1]?.join('|') === 'Ring|A = (D² + d)/4|k = √16', `a fraction, a power and a root: ${fx[0]?.rows[1]?.join('|')}`);
+  check(fx[1]?.rows.length === 7 && fx[1].rows[1].join('|') === 'Class 10|120|11\n210|12\n220|13\n230|14\n240' && fx[1].rows[2].join('|') === 'Class 20|130||||' && !!fx[1].merges?.some((m) => m.join() === '1,2,3,2'), `a pair beside three rows stays one cell over them: ${JSON.stringify(fx[1])}`);
   await call('close_document', {});
 
   // a workbook of many tables begins with a list of them

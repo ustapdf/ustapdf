@@ -227,6 +227,8 @@ export function segmentsOf(line: Line): Segment[] {
   return segs.filter((s) => s.text);
 }
 
+/** The mark of a table that goes on from the page before. */
+const GOES_ON = /[([](continued|cont\.?|cont'd|devam[ıi]?|fortsetzung|suite|continuación|continuação|continua|продолжение)[)\]]/i;
 /** How the name of a numbered table begins. */
 const START = /^(table|tablo|tabelle|tableau|tabla|tabela|tabella|таблица)\s*[\dA-Z]/i;
 
@@ -236,8 +238,11 @@ const START = /^(table|tablo|tabelle|tableau|tabla|tabela|tabella|таблица
  */
 function nameTable(t: Table, over: Line[], top: { y: number; fontSize: number; region?: number }) {
   t.titleRow = t.rows.slice(0, 2).find((r) => r.filter(Boolean).length === 1 && r.find(Boolean)!.length <= 150)?.find(Boolean);
+  // (letters of a drawing are no name, and a note under the table before is none of this one)
+  const named = (s?: string) => (s && /\p{L}{3}|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(s) && !/^\p{Ll} \p{Lu}/u.test(s) ? s : undefined);
+  t.titleRow = named(t.titleRow);
   const above = over[0];
-  if (!above || !((top.region === undefined || above.region === top.region) && segmentsOf(above).length === 1 && above.text.length <= 150 && top.y - (above.y + above.height) <= Math.max(above.fontSize, top.fontSize) * 2.2)) return;
+  if (!above || !named(above.text) || !((top.region === undefined || above.region === top.region) && segmentsOf(above).length === 1 && above.text.length <= 150 && top.y - (above.y + above.height) <= Math.max(above.fontSize, top.fontSize) * 2.2)) return;
   const close = (a: Line, b: Line) => a.region === b.region && b.y - (a.y + a.height) < b.fontSize * 0.6 && b.y > a.y && Math.abs(a.fontSize - b.fontSize) < 0.5;
   // a name of two or three lines: centred under each other, or begun with the word for a table and its number
   const name = [above], mid = (l: Line) => (l.x0 + l.x1) / 2;
@@ -341,7 +346,7 @@ export function runningLines(pages: PageText[]): (pt: PageText) => PageText {
   }
   return (p) => {
     // the name of a numbered table ("Table 5. (Continued) …") is no running head, nor are the lines right under it
-    const names = p.items.filter((i) => edge(i, p) && !i.angle && START.test(i.str.trim()));
+    const names = p.items.filter((i) => edge(i, p) && !i.angle && (START.test(i.str.trim()) || GOES_ON.test(i.str)));
     const at = p.items.filter((i) => edge(i, p) && !i.angle && i.str.trim() && (/^\s*\d{1,5}\s*$/.test(i.str) ? near(count, key(i), String(+i.str - p.page)) : i.str.trim().length >= 6 && near(say, key(i), i.str.trim()))).map(baseOf)
       .filter((y) => !names.some((n) => y - baseOf(n) > -2 && y - baseOf(n) < n.fontSize * 2.6))
       // a table that goes on over several pages repeats the heads of its columns: they stand between its rules, or side by side
@@ -579,7 +584,7 @@ export async function extractTables(engine: Engine | undefined, bytes: Uint8Arra
   const seen = new Map<string, Set<number>>();
   for (const t of out) if (t.title) seen.set(t.title, (seen.get(t.title) ?? new Set()).add(t.page));
   for (const t of out) {
-    if (!t.title || (seen.get(t.title)!.size >= 3 && !START.test(t.title))) t.title = t.titleRow; // (but "Table 2 (continued)" may stand on many)
+    if (!t.title || (seen.get(t.title)!.size >= 3 && !START.test(t.title) && !GOES_ON.test(t.title))) t.title = t.titleRow; // (but "Table 2 (continued)" may stand on many)
     delete t.titleRow;
     if (!t.title) delete t.title;
   }

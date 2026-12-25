@@ -4,7 +4,7 @@
  * letter with Courier (glyph advance = its width), so the page reads right while copied text is garbage. Code 0x01 is a
  * 10-unit blank "spacer" the generator puts between letters.
  */
-import { PDFDocument, PDFName, PDFString, StandardFonts, degrees } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, degrees } from '@cantoo/pdf-lib';
 
 const LETTERS: Record<string, number> = { ' ': 0x40 };
 'ABCDEFGHI'.split('').forEach((c, i) => (LETTERS[c] = 0xc1 + i));
@@ -200,6 +200,30 @@ export async function ruledTablesDoc(): Promise<Uint8Array> {
  * over itself; its sizes, limits and prices stand in one box each, with no line between the rows. Then an
  * equation beside another, which is no table.
  */
+/** A ruled table of formulas (a fraction, a power, a root) and one whose pairs of lines stand beside rows at other heights. */
+export async function formulaTableDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica);
+  const put = (s: string, x: number, y: number, size = 9) => page.drawText(s, { x, y, size, font });
+  const line = (x1: number, y1: number, x2: number, y2: number, thickness = 0.5) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness });
+  const box = (xs: number[], ys: number[]) => { for (const y of ys) line(xs[0], y, xs[xs.length - 1], y); for (const x of xs) line(x, ys[0], x, ys[ys.length - 1]); };
+  box([60, 160, 300, 440], [780, 760, 720, 680]);
+  put('Section', 64, 767); put('Area', 164, 767); put('Radius', 304, 767);
+  put('Ring', 64, 737); put('A =', 164, 737); put('D', 184, 744); put('2', 190.8, 748, 5); put('+ d', 196, 744); line(183, 740.5, 211, 740.5); put('4', 194, 731);
+  put('k =', 304, 737); put('16', 335, 737); page.drawSvgPath('M 324 -738 L 327 -733 L 331 -748 L 348 -748', { x: 0, y: 0, borderWidth: 0.5, borderColor: rgb(0, 0, 0) });
+  put('Bar', 64, 697); put('A = 12', 164, 697); put('k = 3', 304, 697);
+  // feeds over speeds, one pair for the three grades beside it
+  const xs = [60, 160, 220, 270, 320, 370, 420];
+  line(60, 640, 420, 640); line(60, 620, 420, 620); line(60, 560, 420, 560); line(60, 500, 420, 500);
+  for (const x of xs) line(x, 640, x, 500);
+  ['Grade', 'Hardness', 'Cut 1', 'Cut 2', 'Cut 3', 'Cut 4'].forEach((s, i) => put(s, xs[i] + 4, 627));
+  for (let b = 0; b < 2; b++) {
+    for (let i = 0; i < 3; i++) { put(`Class ${b * 3 + i + 1}0`, 64, 606 - b * 60 - i * 18); put(`${120 + (b * 3 + i) * 10}`, 164, 606 - b * 60 - i * 18); }
+    for (let c = 0; c < 4; c++) { put(`${11 + c + b * 4}`, xs[c + 2] + 4, 595 - b * 60); put(`${210 + c * 10 + b * 100}`, xs[c + 2] + 4, 583 - b * 60); }
+  }
+  return doc.save();
+}
+
 export async function priceTablesDoc(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);

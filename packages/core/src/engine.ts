@@ -43,7 +43,7 @@ export interface TextItem extends Rect { str: string; fontSize: number; /** 'san
 export interface PagePixels { width: number; height: number; data: Uint8ClampedArray; scale: number; pageWidth: number; pageHeight: number; region: Rect }
 
 /** A horizontal or vertical line drawn on the page (x1 <= x2, y1 <= y2; origin top-left). */
-export interface Rule { x1: number; y1: number; x2: number; y2: number }
+export interface Rule { x1: number; y1: number; x2: number; y2: number; /** the roof of a root sign: a slanted stroke leads up to it */ root?: boolean }
 
 export interface PageText {
   /** the lines drawn on the page (only when asked for) */
@@ -302,10 +302,10 @@ function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: a
   const strokes = new Set([O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]), fills = new Set([O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
   const out: Rule[] = [], stack: number[][] = [];
   let m = page;
-  const add = (ax: number, ay: number, bx: number, by: number) => {
+  const add = (ax: number, ay: number, bx: number, by: number, root = false) => {
     const w = Math.abs(bx - ax), h = Math.abs(by - ay);
     if (Math.max(w, h) < 2 || Math.min(w, h) > 0.3) return;
-    out.push({ x1: Math.min(ax, bx), y1: Math.min(ay, by), x2: Math.max(ax, bx), y2: Math.max(ay, by) });
+    out.push({ x1: Math.min(ax, bx), y1: Math.min(ay, by), x2: Math.max(ax, bx), y2: Math.max(ay, by), ...(root ? { root } : {}) });
   };
   for (let i = 0; i < list.fnArray.length && out.length < 20000; i++) {
     const f = list.fnArray[i], a = list.argsArray[i];
@@ -325,7 +325,12 @@ function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: a
           const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
           const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys), w = x2 - x1, h = y2 - y1;
           if (fill && !curved && Math.min(w, h) <= 2.5 && Math.max(w, h) > Math.min(w, h) * 3) { if (w > h) add(x1, (y1 + y2) / 2, x2, (y1 + y2) / 2); else add((x1 + x2) / 2, y1, (x1 + x2) / 2, y2); }
-          else if (stroke && !curved) for (let k = 1; k < pts.length + (closed ? 1 : 0); k++) { const p = pts[k - 1], q = pts[k % pts.length]; add(p[0], p[1], q[0], q[1]); }
+          else if (stroke && !curved) {
+            // the last stroke straight, the ones before it slanted: a root sign with its roof
+            const flat = pts.slice(1).map((q, k) => Math.min(Math.abs(q[0] - pts[k][0]), Math.abs(q[1] - pts[k][1])) <= 0.3), n = flat.length;
+            const roof = closed || n < 2 || n > 4 ? -1 : flat[n - 1] && !flat.slice(0, -1).some(Boolean) ? n : flat[0] && !flat.slice(1).some(Boolean) ? 1 : -1;
+            for (let k = 1; k < pts.length + (closed ? 1 : 0); k++) { const p = pts[k - 1], q = pts[k % pts.length]; add(p[0], p[1], q[0], q[1], k === roof); }
+          }
         }
         pts = []; curved = false;
       };

@@ -565,6 +565,16 @@ const PI_NAMES: Record<string, string> = {
   ...Object.fromEntries([...'\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03bf\u03c0\u03c1'].map((c, i) => [`H${9251 + i}`, c])),
 };
 
+/** Fonts of equation editors (MathMagic) keep brackets and signs at the places of letters, under the letters' names. */
+const EQUATION_SIGNS: [RegExp, Record<string, string>][] = [
+  [/MMVariableA$/, { ...signs('^`_ac', '('), ...signs('hijkm', ')'), ...signs('"&\'(', '{'), ...signs(',012', '}') }],
+  [/MMVariableB$/, { ...signs('67:;<', '['), ...signs('@ADEF', ']') }],
+  [/MMBinary$/, { '#': '\u00d7', "'": '\u00f7', '!': '\u00b1' }],
+  [/MMRelation$/, { '#': '\u2264' }], [/MMExtra$/, { '2': '>' }], [/MMEtc$/, { f: '\u2026' }],
+  [/MMCenturyOldGreek(Italic)?$/, { a: '\u03b1', i: '\u03b8', z: '\u03d5', R: '\u03a3', '~': '\u03c9' }],
+];
+function signs(from: string, to: string): Record<string, string> { return Object.fromEntries([...from].map((c) => [c, to])); }
+
 /** The characters a ToUnicode map gives one-byte codes. */
 function mapOf(cmap: string): Map<number, string> {
   const out = new Map<number, string>(), text = (h: string) => { let s = ''; for (let i = 0; i + 4 <= h.length; i += 4) s += String.fromCharCode(parseInt(h.slice(i, i + 4), 16)); return s; };
@@ -582,6 +592,18 @@ function namePiGlyphs(doc: PDFDocument): { fonts: number; codes: number } {
   for (const [, obj] of doc.context.enumerateIndirectObjects()) {
     try {
       if (!(obj instanceof PDFDict) || obj.get(PDFName.of('Type')) !== PDFName.of('Font')) continue;
+      const base = obj.get(PDFName.of('BaseFont')), own = base instanceof PDFName ? EQUATION_SIGNS.find(([n]) => n.test(base.decodeText()))?.[1] : undefined;
+      if (own) {
+        const map = obj.lookup(PDFName.of('ToUnicode'));
+        if (!(map instanceof PDFRawStream) || obj.get(PDFName.of('Subtype')) === PDFName.of('Type0')) continue;
+        const had = mapOf(new TextDecoder('latin1').decode(decodePDFRawStream(map).decode()));
+        let n = 0;
+        for (const [c, t] of had) if (own[t] && t === String.fromCharCode(c)) { had.set(c, own[t]); n++; }
+        if (!n) continue;
+        obj.set(PDFName.of('ToUnicode'), doc.context.register(doc.context.flateStream(toUnicodeCMap(had, false))));
+        fonts++; codes += n;
+        continue;
+      }
       const enc = obj.lookup(PDFName.of('Encoding')), diffs = enc instanceof PDFDict ? enc.lookup(PDFName.of('Differences')) : undefined;
       if (!(diffs instanceof PDFArray)) continue;
       const mine = new Map<number, string>();

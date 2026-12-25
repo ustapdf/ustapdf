@@ -10,7 +10,7 @@ import { secureTests } from './secure.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc, glyphNumbersDoc, manyTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { ebcdicDoc, formulaTableDoc, glyphNumbersDoc, manyTablesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1423,6 +1423,12 @@ async function main() {
   await call('close_document', {});
 
   // a composite font that writes glyph numbers, its file without a cmap table: the order of its glyphs says what they are
+  await fs.writeFile(path.join(out, 'glifwin.pdf'), await glyphNumbersDoc(true));
+  await call('open_pdf', { path: 'glifwin.pdf' });
+  await call('fix_text_encoding', {});
+  const winText = (await call('get_text', {})).text;
+  check(/Offset 5 × 3 − 2/.test(winText) && /×\s*α/.test(winText), `fonts of Windows keep their own order of glyphs, and glyphs named by number get their characters: ${winText.slice(0, 200)}`);
+  await call('close_document', {});
   await fs.writeFile(path.join(out, 'glifno.pdf'), await glyphNumbersDoc());
   const go = await call('open_pdf', { path: 'glifno.pdf' });
   check((go.data as any).brokenText === true, 'open_pdf notices a font that writes glyph numbers');
@@ -1455,6 +1461,26 @@ async function main() {
   check(drawnRows(2).includes('1 3⁄4|10.25|11.75|3.5') && drawnRows(2).length === 5, 'rows and figures that no line parts are parted by their text, and 1 3⁄4 is no 13⁄4');
   check(drawnRows(3).join(' ') === 'Teeth|Pitch|Bore 12|3.18|8 16|4.24|10 20|5.31|12', 'a table set sideways is read in its own direction');
   check(!drawnRows(4).length, 'a drawing and a framed paragraph are no tables');
+  await call('close_document', {});
+
+  // a table that goes on over several pages, its workbook with prices
+  await fs.writeFile(path.join(out, 'fiyatlar.pdf'), await priceTablesDoc());
+  await call('open_pdf', { path: 'fiyatlar.pdf' });
+  const priced = ((await call('extract_tables', { path: 'fiyatlar.xlsx' })).data as any).tables as { page: number; rows: string[][]; title?: string; merges?: number[][] }[];
+  check(priced.length === 4 && priced.every((t) => t.rows[0].join('|') === 'Size and pitch|Limits||Price'), `repeated column heads stay, an equation is no table: ${JSON.stringify(priced.map((t) => [t.page, t.rows[0]]))}`);
+  check(priced[1]?.title === 'Table 5. (Continued) Socket screws of steel with their limits and prices', `a name of two lines, printed twice, is read once: ${priced[1]?.title}`);
+  check(priced[0]?.rows[1]?.join('|') === 'M2 x 0.45|5.98|5.75|$41,500' && priced[0]?.rows.length === 6, `labels part into rows with the figures beside them: ${priced[0]?.rows[1]}`);
+  const px = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'fiyatlar.xlsx')))), pxText = (n: string) => new TextDecoder().decode(px.get(n));
+  check(!/="[^"]*</.test(pxText('xl/styles.xml')) && pxText('xl/styles.xml').includes('&quot;$&quot;#,##0'), 'a dollar format does not break the styles of the workbook');
+  check(pxText('xl/worksheets/sheet1.xml').includes('<v>41500</v>') && pxText('xl/worksheets/sheet1.xml').includes('<mergeCell ref="B1:C1"/>'), 'one slip of the pen (55,00) does not turn 41,500 into 41.5; a heading over two columns is a merged cell');
+  await call('close_document', {});
+
+  // built-up formulas are read on one line; a pair of lines stays with the rows it was set for
+  await fs.writeFile(path.join(out, 'formul.pdf'), await formulaTableDoc());
+  await call('open_pdf', { path: 'formul.pdf' });
+  const fx = ((await call('extract_tables', {})).data as any).tables as { rows: string[][]; merges?: number[][] }[];
+  check(fx[0]?.rows[1]?.join('|') === 'Ring|A = (D² + d)/4|k = √16', `a fraction, a power and a root: ${fx[0]?.rows[1]?.join('|')}`);
+  check(fx[1]?.rows.length === 7 && fx[1].rows[1].join('|') === 'Class 10|120|11\n210|12\n220|13\n230|14\n240' && fx[1].rows[2].join('|') === 'Class 20|130||||' && !!fx[1].merges?.some((m) => m.join() === '1,2,3,2'), `a pair beside three rows stays one cell over them: ${JSON.stringify(fx[1])}`);
   await call('close_document', {});
 
   // a workbook of many tables begins with a list of them

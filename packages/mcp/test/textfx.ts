@@ -4,7 +4,7 @@
  * letter with Courier (glyph advance = its width), so the page reads right while copied text is garbage. Code 0x01 is a
  * 10-unit blank "spacer" the generator puts between letters.
  */
-import { PDFDocument, PDFName, PDFString, StandardFonts, degrees } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, degrees } from '@cantoo/pdf-lib';
 
 const LETTERS: Record<string, number> = { ' ': 0x40 };
 'ABCDEFGHI'.split('').forEach((c, i) => (LETTERS[c] = 0xc1 + i));
@@ -50,10 +50,10 @@ export async function ebcdicDoc(): Promise<Uint8Array> {
  * made-up TrueType of 258 glyphs in the standard order (each a box of the width a text face gives
  * the letter), so the order can be told from its shapes and widths alone.
  */
-function standardOrderFont(): { bytes: Uint8Array; widths: number[] } {
+function standardOrderFont(windows = false): { bytes: Uint8Array; widths: number[] } {
   const N = 258, narrow = new Set([...'iljtrfI.,;:!\'|'].map((c) => c.charCodeAt(0) - 29));
-  const widths = Array.from({ length: N }, (_, g) => (g < 3 ? 0 : g === 3 || g === 172 ? 278 : narrow.has(g) ? 250 : g === 80 || g === 58 || g === 48 ? 889 : 556));
-  const empty = (g: number) => g <= 3 || g === 172;
+  const widths = Array.from({ length: N }, (_, g) => (g < 3 ? 0 : g === 3 || (g === 172 && !windows) ? 278 : narrow.has(g) ? 250 : g === 80 || g === 58 || g === 48 ? 889 : 556));
+  const empty = (g: number) => g <= 3 || (g === 172 && !windows);
   const glyph = (w: number) => {
     const b = new DataView(new ArrayBuffer(34));
     [1, 50, 0, w - 50, 700].forEach((v, i) => b.setInt16(i * 2, v));
@@ -88,21 +88,25 @@ function standardOrderFont(): { bytes: Uint8Array; widths: number[] } {
   return { bytes: out, widths };
 }
 
-export async function glyphNumbersDoc(): Promise<Uint8Array> {
+/** `windows`: the order the fonts of Windows keep (no no-break space at glyph 172), and a symbol font whose glyphs have numbers for names. */
+export async function glyphNumbersDoc(windows = false): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const ctx = doc.context;
-  const { bytes, widths } = standardOrderFont();
+  const { bytes, widths } = standardOrderFont(windows);
   const file = ctx.register(ctx.flateStream(bytes, { Length1: bytes.length }));
   const fd = ctx.register(ctx.obj({ Type: 'FontDescriptor', FontName: 'AAAAAA+Boxes', Flags: 32, FontBBox: [0, -200, 900, 800], ItalicAngle: 0, Ascent: 800, Descent: -200, CapHeight: 700, StemV: 80, FontFile2: file }));
   const cid = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'AAAAAA+Boxes', CIDSystemInfo: ctx.obj({ Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 }), FontDescriptor: fd, CIDToGIDMap: 'Identity', DW: 556, W: [3, widths.slice(3)] }));
   const font = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'AAAAAA+Boxes', Encoding: 'Identity-H', DescendantFonts: [cid] }));
   const page = doc.addPage([595, 842]);
-  page.node.set(PDFName.of('Resources'), ctx.obj({ Font: ctx.obj({ F1: font }) }));
+  const pi = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'MathematicalPi-One', FirstChar: 1, LastChar: 2, Widths: [600, 600], Encoding: ctx.obj({ Type: 'Encoding', Differences: [1, PDFName.of('H11003'), PDFName.of('H9251')] }) }));
+  page.node.set(PDFName.of('Resources'), ctx.obj({ Font: ctx.obj({ F1: font, F2: pi }) }));
   // "fi" and "fl" are single glyphs (192, 193), as typesetters write them
-  const hex = (s: string) => [...s].map((ch) => (ch === '\ufb01' ? 192 : ch === '\ufb02' ? 193 : ch.charCodeAt(0) - 29).toString(16).padStart(4, '0')).join('');
+  const hex = (s: string) => [...s].map((ch) => (ch === '\ufb01' ? (windows ? 191 : 192) : ch === '\ufb02' ? (windows ? 192 : 193) : ch.charCodeAt(0) - 29).toString(16).padStart(4, '0')).join('');
   const lines = ['Natural logarithms 2011', 'speci\ufb01ed ri\ufb02e powder', 'Density 0.102 lb/in'];
   let ops = '';
   lines.forEach((l, i) => (ops += `BT /F1 14 Tf 50 ${760 - i * 30} Td <${hex(l)}> Tj ET\n`));
+  // glyphs 237 and 238 are the minus and the multiplication sign there
+  if (windows) ops += `BT /F1 14 Tf 50 640 Td <${hex('Offset 5')}000300ee0003${hex('3')}000300ed0003${hex('2')}> Tj ET BT /F2 14 Tf 50 600 Td <0102> Tj ET\n`;
   page.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(ops)));
   return doc.save();
 }
@@ -188,5 +192,61 @@ export async function ruledTablesDoc(): Promise<Uint8Array> {
     line(60, 500, 420, 500); line(60, 440, 420, 440); line(60, 500, 60, 440); line(420, 500, 420, 440);
     put('A frame around a paragraph says nothing about columns, so its', 66, 484); put('words are read as text and not as the cells of a table.', 66, 470);
   }
+  return doc.save();
+}
+
+/**
+ * A ruled price list that goes on over four pages under the same heads and a name of two lines, printed twice
+ * over itself; its sizes, limits and prices stand in one box each, with no line between the rows. Then an
+ * equation beside another, which is no table.
+ */
+/** A ruled table of formulas (a fraction, a power, a root) and one whose pairs of lines stand beside rows at other heights. */
+export async function formulaTableDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica);
+  const put = (s: string, x: number, y: number, size = 9) => page.drawText(s, { x, y, size, font });
+  const line = (x1: number, y1: number, x2: number, y2: number, thickness = 0.5) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness });
+  const box = (xs: number[], ys: number[]) => { for (const y of ys) line(xs[0], y, xs[xs.length - 1], y); for (const x of xs) line(x, ys[0], x, ys[ys.length - 1]); };
+  box([60, 160, 300, 440], [780, 760, 720, 680]);
+  put('Section', 64, 767); put('Area', 164, 767); put('Radius', 304, 767);
+  put('Ring', 64, 737); put('A =', 164, 737); put('D', 184, 744); put('2', 190.8, 748, 5); put('+ d', 196, 744); line(183, 740.5, 211, 740.5); put('4', 194, 731);
+  put('k =', 304, 737); put('16', 335, 737); page.drawSvgPath('M 324 -738 L 327 -733 L 331 -748 L 348 -748', { x: 0, y: 0, borderWidth: 0.5, borderColor: rgb(0, 0, 0) });
+  put('Bar', 64, 697); put('A = 12', 164, 697); put('k = 3', 304, 697);
+  // feeds over speeds, one pair for the three grades beside it
+  const xs = [60, 160, 220, 270, 320, 370, 420];
+  line(60, 640, 420, 640); line(60, 620, 420, 620); line(60, 560, 420, 560); line(60, 500, 420, 500);
+  for (const x of xs) line(x, 640, x, 500);
+  ['Grade', 'Hardness', 'Cut 1', 'Cut 2', 'Cut 3', 'Cut 4'].forEach((s, i) => put(s, xs[i] + 4, 627));
+  for (let b = 0; b < 2; b++) {
+    for (let i = 0; i < 3; i++) { put(`Class ${b * 3 + i + 1}0`, 64, 606 - b * 60 - i * 18); put(`${120 + (b * 3 + i) * 10}`, 164, 606 - b * 60 - i * 18); }
+    for (let c = 0; c < 4; c++) { put(`${11 + c + b * 4}`, xs[c + 2] + 4, 595 - b * 60); put(`${210 + c * 10 + b * 100}`, xs[c + 2] + 4, 583 - b * 60); }
+  }
+  return doc.save();
+}
+
+export async function priceTablesDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let p = 0; p < 4; p++) {
+    const page = doc.addPage([595, 842]);
+    const line = (x1: number, y1: number, x2: number, y2: number) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.5 });
+    const put = (s: string, x: number, y: number) => page.drawText(s, { x, y, size: 9, font });
+    const mid = (s: string, y: number, off = 0) => put(s, 220 - font.widthOfTextAtSize(s, 9) / 2 + off, y);
+    mid('Table 5. (Continued) Socket screws of steel', 812); mid('Table 5. (Continued) Socket screws of steel', 812, 0.3);
+    mid('with their limits and prices', 801);
+    const xs = [60, 160, 260, 380], top = 796;
+    line(60, top, 380, top); line(60, top - 16, 380, top - 16); line(60, top - 86, 380, top - 86);
+    for (const x of xs) line(x, top, x, top - 86);
+    put('Size and pitch', 64, top - 11); put('Limits', 194, top - 11); put('Price', 264, top - 11);
+    for (let i = 0; i < 5; i++) {
+      const y = top - 28 - i * 13;
+      put(`M${p * 5 + i + 2} x 0.${i + 4}5`, 64, y); put(`${i + 5}.98`, 170, y); put(`${i + 5}.75`, 220, y);
+      put(p === 0 && i === 2 ? '$55,00' : `$${i + 41},500`, 264, y);
+    }
+  }
+  const page = doc.addPage([595, 842]);
+  const put = (s: string, x: number, y: number) => page.drawText(s, { x, y, size: 9, font });
+  put('P =', 60, 700); put('63,000 T', 90, 706); put('(4)', 180, 700); put('n =', 260, 700); put('120 f', 290, 706); put('(5)', 380, 700);
+  put('N d', 98, 694); put('p', 300, 694);
   return doc.save();
 }

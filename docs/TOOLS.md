@@ -404,7 +404,7 @@ Several photos scanned together on one page (on the plain scanner background): f
 
 **Fix garbled text** · _needs the rendering engine_
 
-Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". The tool reads the pages with OCR, learns which character every code of those fonts is, and adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.
+Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". Others write glyph numbers in place of characters (composite fonts with Identity encoding and no map): "Natural" copies as "1DWXUDO" and digits vanish. Where the font file settles what each code is (its cmap table, or the standard order of its glyphs) the map is taken from it, with no OCR; otherwise the tool reads the pages with OCR and learns which character every code of those fonts is. It adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -711,7 +711,7 @@ List the pictures a page draws, in drawing order: the box each takes on the page
 
 **Extract tables** · _read-only, needs the rendering engine_
 
-Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.
+Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table; ten tables or more also get a first sheet that lists them with links), .csv or .md. Works on digital PDFs; for scans run ocr first.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

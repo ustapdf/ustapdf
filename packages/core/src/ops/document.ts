@@ -48,7 +48,7 @@ export async function getInfo(bytes: Uint8Array): Promise<DocInfo> {
  * One parse for open_pdf: whether the file is encrypted and, when it is not, its info.
  * (It used to be parsed separately for isEncrypted, the page count and getInfo.)
  */
-export async function inspect(bytes: Uint8Array): Promise<{ encrypted: true } | { encrypted: false; info: DocInfo }> {
+export async function inspect(bytes: Uint8Array): Promise<{ encrypted: true } | { encrypted: false; info: DocInfo; /** the parsed file, for checks that would otherwise parse it again */ parsed?: PDFDocument }> {
   let doc: PDFDocument;
   try {
     doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
@@ -56,7 +56,7 @@ export async function inspect(bytes: Uint8Array): Promise<{ encrypted: true } | 
     return { encrypted: false, info: await getInfo(bytes) }; // load() turns the failure into a clear error
   }
   if (doc.isEncrypted) return { encrypted: true };
-  return { encrypted: false, info: infoOf(doc, bytes) };
+  return { encrypted: false, info: infoOf(doc, bytes), parsed: doc };
 }
 
 function infoOf(doc: PDFDocument, bytes: Uint8Array): DocInfo {

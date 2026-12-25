@@ -8,7 +8,7 @@ import { esc, zip } from './binary.js';
 
 export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean; /** part of the page it belongs to, in reading order: a column, or a stretch of full-width text */ region: number }
 export interface Segment { x0: number; x1: number; text: string; /** the runs it is made of */ items?: TextItem[] }
-export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; lineIndexes: number[]; /** x-intervals of the columns */ cols?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
+export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; /** what the page calls the table: the line that stands over it */ title?: string; /** …or a line across its columns among its first rows, when the line over it turns out to be a running head */ titleRow?: string; lineIndexes: number[]; /** x-intervals of the columns */ cols?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
 export type DocBlock =
   | { type: 'heading'; level: number; text: string; page: number }
   | { type: 'paragraph'; text: string; page: number; bold?: boolean; italic?: boolean; list?: boolean }
@@ -160,7 +160,15 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
  * (see regionsOf), and inside a part top to bottom, left to right.
  */
 export function buildLines(pt: PageText): Line[] {
-  const items = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2).map((i) => {
+  // A space written as a run of its own says that two words are apart, however little room the producer
+  // then left between them (a space glyph a hair wide, the next word kerned back against it). The blank
+  // run itself is no text and is dropped; the run that follows it on the same line begins with the space.
+  const spaced = new Set<TextItem>();
+  pt.items.forEach((i, n) => {
+    const next = pt.items[n + 1];
+    if (!i.str.trim() && i.str && next?.str.trim() && Math.abs(baseOf(next) - baseOf(i)) < Math.max(1, i.height * 0.3) && next.x >= i.x - 0.5 && next.x - (i.x + i.width) < i.fontSize * 0.85) spaced.add(next);
+  });
+  const items = pt.items.filter((i) => i.str.trim() && i.width > 0 && i.height > 0 && i.height < pt.height / 2).map((i) => (spaced.has(i) && !i.str.startsWith(' ') ? { ...i, str: ` ${i.str}` } : i)).map((i) => {
     // A font with an odd matrix (some generated Type3 fonts) reports a size many times that of the text it
     // draws. The run itself shows it: its letters are far narrower than letters of that size can be. Then
     // the size is taken from the width of its letters. (A real title is as wide as it is tall.)
@@ -236,7 +244,16 @@ export function detectTables(pt: PageText, lines = buildLines(pt), why?: (reason
       break;
     }
     const t = blockToTable(pt.page, lines, segs, block, why);
-    if (t) tables.push(t);
+    if (t) {
+      // its name: the line set right over it, when that line stands by itself (the last line of a paragraph
+      // is set like the lines before it and follows them closely), or a line across its columns among its first rows
+      const first = block[0], above = first > 0 && !tables.some((o) => o.lineIndexes.includes(first - 1)) ? lines[first - 1] : undefined;
+      const before = first > 1 && lines[first - 2].region === lines[first - 1].region ? lines[first - 2] : undefined;
+      const flows = !!above && !!before && above.y - (before.y + before.height) < above.fontSize * 0.6 && Math.abs(before.fontSize - above.fontSize) < 0.5 && before.bold === above.bold && before.italic === above.italic;
+      t.titleRow = t.rows.slice(0, 2).find((r) => r.filter(Boolean).length === 1 && r.find(Boolean)!.length <= 150)?.find(Boolean);
+      if (above && !flows && above.region === lines[first].region && segs[first - 1].length === 1 && above.text.length <= 150 && lines[first].y - (above.y + above.height) <= Math.max(above.fontSize, lines[first].fontSize) * 2.2) t.title = above.text;
+      tables.push(t);
+    }
     i = Math.max(j, i + 1);
   }
   return tables;
@@ -248,8 +265,8 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
   // Columns are the stretches of x that cells cover, separated by white space the rows share. A cell that
   // lies across several columns (a merged header cell) is not allowed to close that white space: columns
   // are taken from the other rows first, and a cell covering two or more of them is set aside as a spanner.
-  const cluster = (rowsOf: number[], skip?: Set<Segment>) => {
-    const iv = rowsOf.flatMap((k) => segs[k].filter((x) => !skip?.has(x)).map((x) => [x.x0, x.x1] as [number, number])).sort((a, b) => a[0] - b[0]);
+  const cluster = (rowsOf: number[]) => {
+    const iv = rowsOf.flatMap((k) => segs[k].map((x) => [x.x0, x.x1] as [number, number])).sort((a, b) => a[0] - b[0]);
     const out: [number, number][] = [];
     for (const [a, b] of iv) {
       const c = out[out.length - 1];
@@ -257,13 +274,41 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
     }
     return out;
   };
-  const spanners = new Set<Segment>();
-  if (multi.length >= 3) for (const k of multi) {
-    const others = cluster(multi.filter((m) => m !== k));
-    for (const x of segs[k]) if (others.filter(([a, b]) => x.x0 < b - 1 && x.x1 > a + 1).length >= 2) spanners.add(x);
-  }
-  // a line whose only cell is a spanner is a caption over the table, still a row of it
-  const cols = cluster(multi, spanners);
+  // The white space between two columns is white in nearly every row. The few cells that lie across it
+  // are merged cells (a heading over two columns, a unit centred under it): they do not make the columns
+  // one. So inside each stretch the rows cover together, a strip that all but a few rows leave white, as
+  // wide as the space between columns is (wider than the space between words), with cells on both sides
+  // in a good part of the rows, parts the stretch in two; what lies across it is set aside as a spanner.
+  const size = median(multi.map((k) => lines[k].fontSize)) || 10;
+  // the words of a row: runs that stand closer than a word space are one
+  const wordsOf = (k: number): [number, number][] => {
+    const out: [number, number][] = [];
+    for (const x of segs[k]) for (const it of x.items ?? [{ x: x.x0, width: x.x1 - x.x0, fontSize: size } as TextItem]) {
+      const last = out[out.length - 1];
+      if (last && it.x - last[1] <= it.fontSize * 0.15) last[1] = Math.max(last[1], it.x + it.width); else out.push([it.x, it.x + it.width]);
+    }
+    return out;
+  };
+  const words = multi.map(wordsOf);
+  const few = multi.length >= 3 ? Math.max(1, Math.floor(multi.length * 0.25)) : 0;
+  const part = ([a, b]: [number, number]): [number, number][] => {
+    // every edge of a word inside the stretch is a place where the count of rows with ink changes
+    const edges = [...new Set(words.flat().flatMap(([x0, x1]) => [x0, x1]).filter((x) => x > a && x < b))].sort((p, q) => p - q);
+    let best: [number, number] | undefined;
+    for (let n = 0; n + 1 < edges.length; n++) {
+      const g0 = edges[n], g1 = edges[n + 1];
+      if (g1 - g0 < size * 0.5) continue;
+      const across = words.filter((w) => w.some(([x0, x1]) => x0 < g1 - 0.01 && x1 > g0 + 0.01)).length;
+      if (across > few) continue;
+      const left = words.filter((w) => w.some(([x0, x1]) => x1 <= g0 + 0.01 && x0 >= a - 0.01)).length, right = words.filter((w) => w.some(([x0, x1]) => x0 >= g1 - 0.01 && x1 <= b + 0.01)).length;
+      const need = Math.max(2, Math.ceil(multi.length * 0.3));
+      if (left < need || right < need) continue;
+      if (!best || g1 - g0 > best[1] - best[0]) best = [g0, g1];
+    }
+    if (!best) return [[a, b]];
+    return [...part([a, best[0]]), ...part([best[1], b])];
+  };
+  const cols = few ? cluster(multi).flatMap(part) : cluster(multi);
   if (cols.length < 2 || cols.length > 40) return undefined;
   const rows: string[][] = [];
   const rowOfLine: number[] = [];
@@ -296,7 +341,8 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
       row[c] = row[c] ? `${row[c]} ${s.text}` : s.text;
     }
     // a lone cell continuing the row above (wrapped text)
-    if (parts.length === 1 && rows.length) {
+    // (a line across several columns is not a wrapped cell: a caption, or the heading of a group of rows)
+    if (parts.length === 1 && rows.length && cols.filter(([a, b]) => parts[0].x0 < b - 1 && parts[0].x1 > a + 1).length < 2) {
       const c = row.findIndex((x) => x);
       const prev = rows[rows.length - 1];
       prev[c] = prev[c] ? `${prev[c]} ${row[c]}` : row[c];
@@ -376,6 +422,14 @@ export async function extractTables(engine: Engine | undefined, bytes: Uint8Arra
   const n = await engine.pageCount(bytes);
   const out: Table[] = [];
   for (const i of parsePages(pages, n)) out.push(...detectTables(await engine.pageText(bytes, i + 1)));
+  // a line that stands over tables on page after page is the running head of the book, not the name of any of them
+  const seen = new Map<string, Set<number>>();
+  for (const t of out) if (t.title) seen.set(t.title, (seen.get(t.title) ?? new Set()).add(t.page));
+  for (const t of out) {
+    if (!t.title || seen.get(t.title)!.size >= 3) t.title = t.titleRow;
+    delete t.titleRow;
+    if (!t.title) delete t.title;
+  }
   return out;
 }
 
@@ -670,7 +724,20 @@ export function parseNumber(s: string, style?: NumberStyle): number | undefined 
 const colName = (i: number): string => (i < 26 ? String.fromCharCode(65 + i) : colName(Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26)));
 
 /** Minimal valid .xlsx: one sheet per table, numbers stored as numbers, first row bold. */
-export function toXlsx(sheets: { name: string; rows: string[][] }[], report?: { asText?: string[] }): Uint8Array {
+/**
+ * One sheet per table. A workbook of many sheets begins with a list of them (the page, the table's name
+ * on the page, its size), each line a link to its sheet: tabs alone do not lead to table 900 of 3000.
+ */
+export function tableSheets(tables: Table[]): XlsxSheet[] {
+  const sheets: XlsxSheet[] = tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }));
+  if (tables.length < 10) return sheets;
+  const list: XlsxSheet = { name: 'Tables', rows: [['Sheet', 'Page', 'Table', 'Rows', 'Columns'], ...tables.map((t, i) => [sheets[i].name, String(t.page), t.title ?? '', String(t.rows.length), String(t.columns)])], links: tables.map((_, i) => ({ cell: `A${i + 2}`, sheet: i + 1 })) };
+  return [list, ...sheets];
+}
+
+export interface XlsxSheet { name: string; rows: string[][]; /** cells that lead to another sheet (its index in the list) */ links?: { cell: string; sheet: number }[] }
+
+export function toXlsx(sheets: XlsxSheet[], report?: { asText?: string[] }): Uint8Array {
   // the decimal sign: what the column shows, else the sheet, else the whole file
   const body = (rows: string[][]) => rows.slice(1).flat().filter(Boolean);
   const all = numberStyle(sheets.flatMap((s) => body(s.rows)));
@@ -704,7 +771,7 @@ export function toXlsx(sheets: { name: string; rows: string[][] }[], report?: { 
       if (num === 'ambiguous') unsure.push(v);
       return num && num !== 'ambiguous' ? `<c r="${ref}"${styleOf(num.format)}><v>${num.value}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
     }).join('')}</row>`).join('');
-    files[`xl/worksheets/sheet${i + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${widths.length ? `<cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rowsXml}</sheetData></worksheet>`;
+    files[`xl/worksheets/sheet${i + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${widths.length ? `<cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rowsXml}</sheetData>${s.links?.length ? `<hyperlinks>${s.links.map((l) => `<hyperlink ref="${l.cell}" location="${esc(`'${names[l.sheet].replace(/'/g, "''")}'!A1`)}"/>`).join('')}</hyperlinks>` : ''}</worksheet>`;
   });
   // number formats: a number looks the way it was written (decimals, thousands, %, currency)
   if (formats.length) files['xl/styles.xml'] = files['xl/styles.xml']

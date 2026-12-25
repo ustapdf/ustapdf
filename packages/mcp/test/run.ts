@@ -10,7 +10,7 @@ import { secureTests } from './secure.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc } from './textfx.js';
+import { ebcdicDoc, glyphNumbersDoc, manyTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1420,6 +1420,36 @@ async function main() {
   const et = (await call('get_text', {})).text;
   check((ef.data as any).fixed === true && /TALIMAT BOSLUK 5990/.test(et) && /HESAP OZETI DETAYLARI/.test(et), 'fix_text_encoding gives the fonts a character map: real text, no spaces from the blank spacer glyphs');
   check(/Nothing to fix/.test((await call('fix_text_encoding', { ocr: false })).text), 'a fixed document is left alone');
+  await call('close_document', {});
+
+  // a composite font that writes glyph numbers, its file without a cmap table: the order of its glyphs says what they are
+  await fs.writeFile(path.join(out, 'glifno.pdf'), await glyphNumbersDoc());
+  const go = await call('open_pdf', { path: 'glifno.pdf' });
+  check((go.data as any).brokenText === true, 'open_pdf notices a font that writes glyph numbers');
+  check(/1DWXUDO/.test((await call('get_text', {})).text), 'before the fix "Natural" reads as its glyph numbers');
+  const gf = await call('fix_text_encoding', { ocr: false });
+  const gt = (await call('get_text', {})).text;
+  check((gf.data as any).fixed === true && (gf.data as any).known > 90 && (gf.data as any).learned === 0, 'the character map comes from the font file, without OCR');
+  check(/Natural logarithms 2011/.test(gt) && /specified rifle powder/.test(gt) && /Density 0\.102 lb\/in/.test(gt), 'letters, digits, signs and ligatures read right');
+  await call('save_pdf', { path: 'glifno-duzeltildi.pdf' });
+  await call('close_document', {});
+  check(!(await call('open_pdf', { path: 'glifno-duzeltildi.pdf' })).data?.brokenText, 'the fixed file opens without the warning');
+  await call('close_document', {});
+
+  // a heading over two columns (in two rows) does not make them one column
+  await fs.writeFile(path.join(out, 'baslik.pdf'), await spanningHeaderDoc());
+  await call('open_pdf', { path: 'baslik.pdf' });
+  const spanT = ((await call('extract_tables', {})).data as any).tables as { rows: string[][]; columns: number }[];
+  check(spanT.length === 1 && spanT[0].columns === 4 && spanT[0].rows.some((r) => r.join('|') === '2011|995|1190|82.5') && spanT[0].rows.some((r) => r.includes('solidus') && r.includes('liquidus')), 'columns under a spanning heading stay apart');
+  await call('close_document', {});
+
+  // a workbook of many tables begins with a list of them
+  await fs.writeFile(path.join(out, 'cok-tablo.pdf'), await manyTablesDoc());
+  await call('open_pdf', { path: 'cok-tablo.pdf' });
+  await call('extract_tables', { path: 'cok-tablo.xlsx' });
+  const listS = office.xlsxSheets(new Uint8Array(await fs.readFile(path.join(out, 'cok-tablo.xlsx'))));
+  check(listS.length === 12 && listS[0].name === 'Tables' && listS[0].rows[3]?.[0] === 'p3 table 3' && /Table 3\. Sizes of series 3/.test(listS[0].rows[3]?.[2] ?? ''), 'the first sheet lists every table with its page and name');
+  check(new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'cok-tablo.xlsx')))).get('xl/worksheets/sheet1.xml')).includes(`location="'p3 table 3'!A1"`), 'each line of the list leads to its sheet');
   await call('close_document', {});
 
   // drawings, stamps, replies and status as real annotations; comments out and in as XFDF

@@ -94,7 +94,7 @@ export async function compareDocs(aId: string, bId: string) {
   const text = x?.data as TextDiff | undefined;
   const s = compareSummary(pages, text, tr);
 
-  const out = h('div', { class: 'compare-out' });
+  const out = h('div', { class: 'compare-out' }), urls: string[] = [];
   out.append(h('div', { class: `cmp-head${s.same ? ' same' : ''}` }, h('strong', {}, s.title), ...s.lines.map((l) => h('p', {}, l))));
   out.append(h('div', { class: 'cmp-names' },
     h('span', {}, `${tr ? '1. belge' : 'Document 1'}: ${A.name}`), h('span', {}, `${tr ? '2. belge' : 'Document 2'}: ${B.name}`)));
@@ -109,7 +109,8 @@ export async function compareDocs(aId: string, bId: string) {
       const i = shown.indexOf(p);
       if (i >= 0) {
         const img = v.images![i];
-        item.append(h('img', { src: URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType })), alt: pageLine(p, tr) }));
+        urls.push(URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType })));
+        item.append(h('img', { src: urls[urls.length - 1], alt: pageLine(p, tr) }));
       }
       list.append(item);
     }
@@ -140,6 +141,7 @@ export async function compareDocs(aId: string, bId: string) {
     out.append(sec);
   }
   await modal(tr ? 'Karşılaştırma sonucu' : 'Comparison result', out, [{ label: tr ? 'Kapat' : 'Close', primary: true }]);
+  urls.forEach((u) => URL.revokeObjectURL(u));
 }
 
 /** With two documents open, compare them; with more, ask which two. Resolves to false when fewer than two are open. */

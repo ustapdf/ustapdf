@@ -250,3 +250,25 @@ export async function priceTablesDoc(): Promise<Uint8Array> {
   put('N d', 98, 694); put('p', 300, 694);
   return doc.save();
 }
+
+/** Two ruled tables: over the first stands a letter of a drawing, over the second a footnote; and a sign of an equation font. */
+export async function notNamesDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica);
+  const put = (s: string, x: number, y: number) => page.drawText(s, { x, y, size: 9, font });
+  const line = (x1: number, y1: number, x2: number, y2: number) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.5 });
+  [[760, 'E'], [560, 'a Taps over this size are made to order']].forEach(([top, over], n) => {
+    const y = top as number;
+    put(over as string, n ? 100 : 180, y + 5);
+    for (let i = 0; i < 5; i++) line(100, y - i * 16, 340, y - i * 16);
+    for (const x of [100, 180, 260, 340]) line(x, y, x, y - 64);
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) put(r ? `${(r * 7 + c * 3) / 2}` : ['Size', 'Width', 'Depth'][c], 104 + c * 80, y - 11 - r * 16);
+  });
+  // a Type1 font of an equation editor: code 0x23 draws the times sign, its map calls it "#"
+  const map = doc.context.register(doc.context.flateStream('/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <23> <0023> endbfchar endcmap end end'));
+  const mm = doc.context.register(doc.context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'ABCDEF+MMBinary', FirstChar: 35, LastChar: 35, Widths: [600], ToUnicode: map }));
+  page.node.setFontDictionary(PDFName.of('MM'), mm);
+  const content = doc.context.register(doc.context.flateStream('BT /MM 12 Tf 100 300 Td (#) Tj ET'));
+  page.node.addContentStream(content);
+  return doc.save();
+}

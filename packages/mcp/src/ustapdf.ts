@@ -3,8 +3,10 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { callTool, parseWorkflowFile, resolveParams, runBatch, serializeWorkflows, substitute, toolJsonSchema, toolMap, tools, type ToolContext, type ToolResult } from '@ustapdf/core';
-import { createNodeContext, terminateOcr, workflowsPath } from './host.js';
+import { createNodeContext, surviveDamagedFiles, terminateOcr, workflowsPath } from './host.js';
 import { createFolderWatcher } from './watch.js';
+
+surviveDamagedFiles();
 
 const HELP = `UstaPDF command line
 

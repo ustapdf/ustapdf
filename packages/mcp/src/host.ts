@@ -47,6 +47,15 @@ const MONO_FILES: Record<UnicodeFontKey, string> = {
   boldItalic: '700Bold/NotoSansMono_700Bold.ttf',
 };
 
+/**
+ * pdf.js leaves some failures of its own unanswered when the cross-reference table of a file is damaged, and Node
+ * ends a process for that. One bad file must not stop a server others are using: the failure is noted and the
+ * call that met it reports its own error.
+ */
+export function surviveDamagedFiles() {
+  process.on('unhandledRejection', (e: any) => console.error(`UstaPDF: ${String(e?.name ?? 'Error').slice(0, 60)}: ${String(e?.message ?? e).slice(0, 300)}`));
+}
+
 export function nodeFonts(files?: FileHost): FontProvider {
   const dir = pkgDir('@expo-google-fonts/noto-sans');
   const cache = new Map<string, Promise<Uint8Array>>();

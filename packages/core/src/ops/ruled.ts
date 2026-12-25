@@ -17,11 +17,23 @@ import type { PageText, Rect, Rule, TextItem } from '../engine.js';
 export interface RuledTable { rect: Rect; rows: string[][]; cols: [number, number][]; /** top and bottom of each row */ bands: [number, number][]; /** cells over several rows or columns: first row, first column, last row, last column */ merges: [number, number, number, number][]; /** reading direction of its text, degrees clockwise */ angle: number }
 
 const FIGURE = /^[^\p{L}]*\d[^\p{L}]*\p{L}{0,3}$|^[.…–—-]+$/u; // an entry of figures, or the mark for none
+/** (only short text can be a figure; on a run of a hundred thousand digits the pattern would try every one as the end) */
+const isFigure = (t: string) => t.length <= 60 && FIGURE.test(t);
 const TOUCH = 1.6; // rules this close (points) meet
 
 interface Seg { at: number; from: number; to: number; /** the roof of a root sign */ root?: boolean; /** the words it is written with, when it is a row of hyphens */ of?: Word[] }
 /** `cx`, `y`: where it stands; `x0`, `x1`, `base`: along and across its own line of text */
 interface Word { /** how far it reaches up and down, when it is built of several lines (a fraction) */ top?: number; bot?: number; cx: number; x0: number; x1: number; y: number; base: number; size: number; text: string; glue: boolean; /** runs across the direction of the table (a heading set upright) */ upright?: boolean; /** runs on over the border of its cell */ over?: boolean }
+
+/**
+ * Work done for the page at hand. The steps below compare words, cells and lines with each other; a page made
+ * to hold tens of thousands of them must not keep the program busy for minutes. Past the limit (many times
+ * what the fullest printed tables take) the page's rules are left aside and its text is read by alignment.
+ */
+class TooMuch extends Error {}
+const WORK = 12e6;
+let work = 0;
+const spend = (n: number) => { work += n; if (work > WORK) throw new TooMuch(); };
 
 /**
  * Fractions set with a small raised numerator and a small lowered denominator ("1", "\u2044", "16") stand on the
@@ -50,7 +62,7 @@ export function levelFractions(items: TextItem[]): TextItem[] {
     if (!touch(up, slash)) return;
     if (!/^\d+$/.test(up.str.trim())) {
       // other text before it in the same run ("to 11", "\u2044", "2"): eleven halves are one and a half
-      const m = /^(.*\D)(\d{2,})$/.exec(up.str), den = parseInt(down ? down.str : slash.str.slice(1), 10);
+      const m = up.str.length <= 500 ? /^(.*\D)(\d{2,9})$/.exec(up.str) : null, den = parseInt(down ? down.str : slash.str.slice(1), 10);
       if (!m || !den || +m[2] < den || (down && up.fontSize <= down.fontSize * 1.15)) return;
       const k = Array.from({ length: m[2].length - 1 }, (_, i) => m[2].length - 1 - i).find((i) => m[2].at(-i) !== '0' && +m[2].slice(-i) < den);
       if (k) out[seen[n - 1]] = { ...up, str: `${m[1]}${m[2].slice(0, -k)} ${m[2].slice(-k)}` };
@@ -63,7 +75,7 @@ export function levelFractions(items: TextItem[]): TextItem[] {
     level(seen[n - 1], slash, apart ? ' ' : '');
     // the whole number and the small numerator in one run ("17", "\u2044", "8"): the run's width tells how many digits are small
     const digits = up.str.trim(), small = down?.fontSize ?? up.fontSize * 0.7, under = down ? down.str : slash.str.slice(1);
-    if (!apart && /^\d+/.test(under) && digits.length > 1 && up.fontSize > small * 1.15) {
+    if (!apart && /^\d+/.test(under) && digits.length > 1 && digits.length <= 12 && up.fontSize > small * 1.15) {
       const wide = down && /^\d+$/.test(down.str) ? (down.length ?? down.width) / down.str.length / small : 0.5; // of a digit, in ems
       const over = (k: number) => Math.abs((digits.length - k) * wide * up.fontSize + k * wide * small - (up.length ?? up.width));
       const den = parseInt(under, 10), ks = Array.from({ length: digits.length - 1 }, (_, n) => n + 1), proper = ks.filter((k) => digits.at(-k) !== '0' && +digits.slice(-k) < den);
@@ -96,6 +108,7 @@ function components(rules: Rule[], touch = TOUCH): Rule[][] {
   let live: number[] = [];
   for (const i of order) {
     const r = rules[i];
+    spend(live.length);
     live = live.filter((j) => rules[j].y2 >= r.y1 - touch);
     for (const j of live) { const o = rules[j]; if (o.x1 <= r.x2 + touch && o.x2 >= r.x1 - touch) parent[root(i)] = root(j); }
     live.push(i);
@@ -146,7 +159,7 @@ function joinFractions(words: Word[]): Word[] {
   for (const w of words) {
     if (!/^[\u2044/]/.test(w.text) || w.upright) continue;
     const beside = (v: Word) => v !== w && !gone.has(v) && !v.upright && Math.abs(v.base - w.base) < w.size;
-    const nearest = (ok: (v: Word) => boolean, gap: (v: Word) => number) => words.filter((v) => beside(v) && ok(v) && gap(v) <= w.size * 0.35).sort((p, q) => gap(p) - gap(q))[0];
+    const nearest = (ok: (v: Word) => boolean, gap: (v: Word) => number) => (spend(words.length), words).filter((v) => beside(v) && ok(v) && gap(v) <= w.size * 0.35).sort((p, q) => gap(p) - gap(q))[0];
     const n = nearest((v) => /^\d+$/.test(v.text), (v) => Math.abs(v.x1 - w.x0));
     if (!n) continue;
     w.text = n.text + w.text; w.x0 = n.x0; w.glue = n.glue; gone.add(n);
@@ -173,20 +186,23 @@ function foldFormulas(words: Word[], bars: Seg[]): Word[] {
   // a stroke written as a row of hyphens
   const dashes = ws.filter((w) => !w.upright && /^[-\u2013\u2014]+$/.test(w.text)).sort((a, b) => a.base - b.base || a.x0 - b.x0), rows: Seg[] = [];
   for (const w of dashes) {
+    spend(rows.length);
     const r = rows.find((v) => Math.abs(v.of![0].base - w.base) < 0.3 && w.x0 - v.to < w.size * (v.of!.length > 1 || v.of![0].text.length > 1 || w.text.length > 1 ? 0.55 : 0.12));
     if (r) { r.of!.push(w); r.to = Math.max(r.to, w.x1); } else rows.push({ at: w.base - w.size * 0.25, from: w.x0, to: w.x1, of: [w] });
   }
   bars = [...bars, ...rows.filter((r) => r.of!.reduce((n, w) => n + w.text.length, 0) >= 2)];
   for (const b of [...bars].sort((p, q) => (p.to - p.from) - (q.to - q.from))) {
+    spend(ws.length * 2);
     const on = ws.filter((w) => !w.upright && !b.of?.includes(w) && w.cx > b.from - 0.5 && w.cx < b.to + 0.5 && w.x0 > b.from - w.size * 0.5 && w.x1 < b.to + w.size * 0.5);
     /** what stands right at the stroke, with the raised and lowered signs that hang on it */
     const pile = (from: Word[], gap: (w: Word) => number) => {
       const got = from.filter((w) => gap(w) > -w.size * 0.45 && gap(w) < size * 0.55);
       if (!got.length) return got;
       for (let more = true; more;) {
-        more = false;
+        more = false; spend(got.length + from.length * 2);
         const t = Math.min(...got.map(top)), u = Math.max(...got.map(bot));
-        for (const w of from) if (!got.includes(w) && Math.min(bot(w), u) - Math.max(top(w), t) > (bot(w) - top(w)) * 0.35) { got.push(w); more = true; }
+        const have = new Set(got);
+        for (const w of from) if (!have.has(w) && Math.min(bot(w), u) - Math.max(top(w), t) > (bot(w) - top(w)) * 0.35) { got.push(w); more = true; }
       }
       return got;
     };
@@ -226,6 +242,7 @@ function cellLines(words: Word[], formula = words.some((w) => w.top !== undefine
   // full-size words first: an index or exponent joins the line it hangs on
   for (const w of [...words].sort((a, b) => (b.size >= size * 0.8 ? 1 : 0) - (a.size >= size * 0.8 ? 1 : 0) || a.base - b.base)) {
     let best: Word[] | undefined, dist = Infinity;
+    spend(lines.length);
     for (const l of lines) { const d = Math.abs(l[0].base - w.base); if (d < Math.max(l[0].size, w.size) * (formula && w.size < size * 0.8 ? 0.95 : 0.5) && d < dist) { best = l; dist = d; } }
     if (best) best.push(w); else lines.push([w]);
   }
@@ -246,14 +263,22 @@ function cellLines(words: Word[], formula = words.some((w) => w.top !== undefine
 }
 
 /** The lines of a cell as one text; figures standing over each other (a pair of limits) keep their lines. */
-const joinLines = (l: string[]) => l.length > 1 && l.length <= 4 && l.every((t) => FIGURE.test(t) && !/[,;(\/+=×]$/.test(t)) ? l.join('\n') : l.reduce((a, b) => (/\p{L}-$/u.test(a) && /^\p{Ll}/u.test(b) ? a.slice(0, -1) + b : a ? `${a} ${b}` : b), '');
+const joinLines = (l: string[]) => l.length > 1 && l.length <= 4 && l.every((t) => isFigure(t) && !/[,;(\/+=×]$/.test(t)) ? l.join('\n') : l.reduce((a, b) => (/\p{L}-$/u.test(a) && /^\p{Ll}/u.test(b) ? a.slice(0, -1) + b : a ? `${a} ${b}` : b), '');
 
 /** The tables whose cells are drawn on the page. */
 export function ruledTables(pt: PageText, why?: (reason: string, rect: Rect) => void): RuledTable[] {
   if (!pt.rules?.length) return [];
-  const out: RuledTable[] = [], groups = components(pt.rules), alone = components(pt.rules, 0.3).filter((g) => g.length === 1).map((g) => g[0]);
+  work = 0;
+  const out: RuledTable[] = [];
+  try { readRuled(pt, pt.rules, out, why); } catch (e) { if (!(e instanceof TooMuch) && !(e instanceof RangeError)) throw e; } // the tables read so far stay
+  return out;
+}
+
+function readRuled(pt: PageText, rules: Rule[], out: RuledTable[], why?: (reason: string, rect: Rect) => void) {
+  const groups = components(rules), alone = components(rules, 0.3).filter((g) => g.length === 1).map((g) => g[0]);
   for (const group of groups) {
     if (group.length < 4) continue;
+    spend(pt.items.length);
     const x0 = Math.min(...group.map((r) => r.x1)), x1 = Math.max(...group.map((r) => r.x2)), y0 = Math.min(...group.map((r) => r.y1)), y1 = Math.max(...group.map((r) => r.y2));
     const inside = pt.items.filter((i) => { const cx = i.x + i.width / 2, cy = i.y + i.height / 2; return i.str.trim() && cx >= x0 - 1 && cx <= x1 + 1 && cy >= y0 - 1 && cy <= y1 + 1; });
     if (x1 - x0 < 20 || y1 - y0 < 10 || !inside.length) continue;
@@ -266,7 +291,6 @@ export function ruledTables(pt: PageText, why?: (reason: string, rect: Rect) => 
     const t = grid(group, inside, angle, turner(angle, pt.width, pt.height), (r) => why?.(r, rect), alone.filter((r) => r.x1 >= x0 && r.x2 <= x1 && r.y1 >= y0 && r.y2 <= y1));
     if (t) out.push({ rect, angle, ...t });
   }
-  return out;
 }
 
 function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number, y: number) => [number, number], no: (reason: string) => void, alone: Rule[] = [], added: Rule[] = [], round = 0, pairs = new Set<string>()): Pick<RuledTable, 'rows' | 'cols' | 'bands' | 'merges'> | undefined {
@@ -287,6 +311,7 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   if (xs.length > 80 || ys.length > 400) return void no('too many rules for a table');
   const near = (v: number[], x: number) => v.reduce((b, y, i) => (Math.abs(y - x) < Math.abs(v[b] - x) ? i : b), 0);
   const nc = xs.length - 1, nr = ys.length - 1;
+  spend(H.length * ys.length + V.length * (xs.length + ys.length) + nr * nc * 20 + items.length * (xs.length + ys.length));
   // covered[k][i]: the stretch i of grid line k has a rule on it
   const cover = (segs: Seg[], lines: number[], cross: number[]) => {
     const len = lines.map(() => new Array<number>(cross.length - 1).fill(0));
@@ -311,9 +336,10 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
     let e = c + 1;
     while (e < nc && !vc[e][r]) e++;
     if (e - c >= 2) {
+      spend(words.length);
       const ws = words.filter((w) => !w.upright && w.y > ys[r] && w.y <= ys[r + 1] && w.cx > xs[c] && w.cx <= xs[e]);
       const lines = xs.slice(c + 1, e), used = new Set(ws.map((w) => lines.filter((x) => x < w.cx).length));
-      if (used.size >= 2 && used.size >= (e - c) * 0.5 && ws.every((w) => FIGURE.test(w.text) && !lines.some((x) => x > w.x0 + w.size * 0.2 && x < w.x1 - w.size * 0.2))) {
+      if (used.size >= 2 && used.size >= (e - c) * 0.5 && ws.every((w) => isFigure(w.text) && !lines.some((x) => x > w.x0 + w.size * 0.2 && x < w.x1 - w.size * 0.2))) {
         for (let k = c + 1; k < e; k++) vc[k][r] = true;
         for (let k = c; k < e; k++) hc[r][k] = hc[r + 1][k] = true;
       }
@@ -345,9 +371,10 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   }
   const cells = new Map<number, Word[]>();
   let across = 0, placed = 0;
+  spend(words.length * (xs.length * 2 + ys.length));
   for (const w of words) {
     const cx = w.cx;
-    if (cx < xs[0] - 1 || cx > xs[nc] + 1 || w.y < ys[0] - 1 || w.y > ys[nr] + 1) continue;
+    // (a run whose middle is in the table belongs to it whole: a word that reaches past the edge goes to the cell at the edge)
     let c = xs.findIndex((x, i) => i > 0 && cx <= x) - 1, r = ys.findIndex((y, i) => i > 0 && w.y <= y) - 1;
     if (c < 0) c = nc - 1; if (r < 0) r = nr - 1;
     placed++;
@@ -359,12 +386,14 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   // the strokes of fractions and roots, cell by cell
   const strokes = new Map<number, Seg[]>();
   for (const [k, l] of cells) if (l.some((w) => /^[-\u2013\u2014]{2,}$/.test(w.text)) && l.some((w) => /[=\u222b]/.test(w.text))) strokes.set(k, []);
+  spend(alone.length * 2);
   for (const s of alone) {
     const [ax, ay] = turn(s.x1, s.y1), [bx, by] = turn(s.x2, s.y2), x = (ax + bx) / 2, y = (ay + by) / 2;
     if (Math.abs(by - ay) > 0.3 || Math.abs(bx - ax) < 2) continue;
     const c = xs.findIndex((v, i) => i > 0 && x <= v) - 1, r = ys.findIndex((v, i) => i > 0 && y <= v) - 1;
     if (c < 0 || r < 0) continue;
-    const k = root(r * nc + c); strokes.set(k, [...(strokes.get(k) ?? []), { at: y, from: Math.min(ax, bx), to: Math.max(ax, bx), root: s.root }]);
+    const k = root(r * nc + c), l = strokes.get(k), bar = { at: y, from: Math.min(ax, bx), to: Math.max(ax, bx), root: s.root };
+    if (!l) strokes.set(k, [bar]); else if (l.length <= 60) l.push(bar);
   }
   for (const [k, bars] of strokes) { const l = cells.get(k); if (l && bars.length <= 60) cells.set(k, foldFormulas(l, bars)); }
   if (across > placed * 0.1) return void no('text lies across the rules: a drawing');
@@ -384,13 +413,14 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
 
   // Columns the rules leave together (a pair of limits under one heading): white space that the figures of
   // nearly every line of the column share, wider than a word space, parts them.
-  const more: Rule[] = [], figures = (ws: Word[]) => ws.every((w) => FIGURE.test(w.text));
+  const more: Rule[] = [], figures = (ws: Word[]) => ws.every((w) => isFigure(w.text));
   for (const span of new Set(real.map(([, b]) => `${b.c0} ${b.c1}`))) {
     const [c, d] = span.split(' ').map(Number);
+    spend(real.length);
     const own = real.filter(([k, b]) => b.c0 === c && b.c1 === d && cells.has(k));
     const seen = own.flatMap(([k]) => {
       const l: Word[][] = [];
-      for (const w of cells.get(k)!) { if (w.upright) continue; const m = l.find((v) => Math.abs(v[0].base - w.base) < w.size * 0.5); if (m) m.push(w); else l.push([w]); }
+      for (const w of cells.get(k)!) { if (w.upright) continue; spend(l.length); const m = l.find((v) => Math.abs(v[0].base - w.base) < w.size * 0.5); if (m) m.push(w); else l.push([w]); }
       return l;
     }).filter((l) => l.some((w) => /\d/.test(w.text)));
     // (degrees, minutes and seconds are one figure)
@@ -404,6 +434,7 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
       for (let i = 0; i + 1 < edges.length; i++) for (let j = i + 1; j < Math.min(edges.length, i + far); j++) {
         const g0 = edges[i], g1 = edges[j];
         if (g1 - g0 < size * (lines.length < 3 ? 1.2 : 0.38) || (best && g1 - g0 <= best[1] - best[0])) continue;
+        spend(lines.length * 3);
         const share = (f: (w: Word) => boolean) => lines.filter((ws) => ws.some(f)).length / lines.length;
         if (share((w) => w.x1 <= g0 + 0.01 && w.cx > a) >= 0.6 && share((w) => w.x0 >= g1 - 0.01 && w.cx < b) >= 0.6 && share((w) => w.x0 < g1 - 0.01 && w.x1 > g0 + 0.01) <= 0.15) best = [g0, g1];
       }
@@ -424,21 +455,25 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   // of its own; two are rows when cells beside them have rows at the same heights (else they are a pair, a
   // figure and its limits). The cells beside them that hold one entry for all of them stay whole.
   const tall = real.filter(([k]) => cells.has(k) && !cells.get(k)![0].upright).map(([k, b]) => ({ k, b, lines: cellLines(cells.get(k)!.filter((w) => !w.upright)) }));
-  const entry = (t: string) => t.length <= 14 && !/[,;(\/+=×–-]$/.test(t) && (FIGURE.test(t) || /^\(?\p{L}{0,3}[\d.]+[^\s,]*$/u.test(t));
+  const entry = (t: string) => t.length <= 14 && !/[,;(\/+=×–-]$/.test(t) && (isFigure(t) || /^\(?\p{L}{0,3}[\d.]+[^\s,]*$/u.test(t));
   const stacks = tall.filter((t) => t.lines.length >= 2 && t.lines.every((l) => entry(l.text)));
+  const stacked = new Set(stacks);
   const level = (a: number, b: number) => Math.abs(a - b) < size * 0.35;
   // two lines beside rows of another column that stand at other heights (feed over speed, for the three grades
   // beside them) belong to the cell as a whole: a pair, there and in the other cells of the table that look so
+  spend(tall.length * 4);
   const deep = (b: { r0: number; r1: number }) => `${ys[b.r0].toFixed(1)} ${ys[b.r1 + 1].toFixed(1)}`;
   if (!round) for (const t of stacks) {
     if (t.lines.length !== 2 || pairs.has(deep(t.b))) continue;
+    spend(tall.length + stacks.length * 3);
     const y0 = ys[t.b.r0], y1 = ys[t.b.r1 + 1], band = tall.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1);
-    if (band.filter((o) => stacks.includes(o) && o.lines.length === 2 && o.lines.every((l, n) => level(l.base, t.lines[n].base))).length < 4) continue;
+    if (band.filter((o) => stacked.has(o) && o.lines.length === 2 && o.lines.every((l, n) => level(l.base, t.lines[n].base))).length < 4) continue;
     if (stacks.some((o) => (o.b.r0 !== t.b.r0 || o.b.r1 !== t.b.r1 || o.lines.length >= 3) && o.lines.length >= 2 && (() => { const l = o.lines.filter((v) => v.base > y0 && v.base < y1 + size * 0.3); return l.length >= 1 && l.some((v) => !t.lines.some((m) => Math.abs(m.base - v.base) < size * 0.5)); })())) pairs.add(deep(t.b));
   }
-  if (pairs.size) for (const t of stacks) if (t.lines.length === 2 && tall.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1 && o.lines.length === 2 && stacks.includes(o)).length >= 4) pairs.add(deep(t.b));
+  if (pairs.size) for (const t of stacks) if (t.lines.length === 2 && (spend(tall.length), tall.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1 && o.lines.length === 2 && stacked.has(o))).length >= 4) pairs.add(deep(t.b));
   const paired = (b: { r0: number; r1: number }) => pairs.has(deep(b));
   for (const t of stacks) {
+    spend(tall.length * 2 + ys.length * t.lines.length);
     // one entry in each of the rows ruled beside it: those borders are its own too
     const cuts = t.lines.slice(1).map((l, i) => ys.filter((v, n) => n > t.b.r0 && n <= t.b.r1 && v > t.lines[i].base && v < l.base - size * 0.5 && ruledAcross[n]));
     // (each in the middle of its row: two lines close to the border between them are a pair set over both rows)
@@ -447,11 +482,12 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
     if (t.lines.length === 2 && paired(t.b)) continue;
     const beside = tall.filter((o) => o !== t && o.b.r0 <= t.b.r1 && o.b.r1 >= t.b.r0);
     const rowsBeside = (y0: number, y1: number) => {
+      spend(beside.length * 4);
       const a = beside.filter((o) => o.lines.some((l) => level(l.base, y0))), b = beside.filter((o) => o.lines.some((l) => level(l.base, y1)));
-      return a.some((o) => o.lines.length >= 3 && stacks.includes(o) && b.includes(o)) || a.some((o) => b.some((p) => p !== o && p.b.c0 === o.b.c0 && !b.includes(o)));
+      return a.some((o) => o.lines.length >= 3 && stacked.has(o) && b.includes(o)) || a.some((o) => b.some((p) => p !== o && p.b.c0 === o.b.c0 && !b.includes(o)));
     };
     // a band whose cells nearly all hold the same two lines is two rows
-    const band = beside.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1), twins = band.filter((o) => o.lines.length === t.lines.length && stacks.includes(o) && o.lines.every((l, n) => level(l.base, t.lines[n].base)));
+    const band = beside.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1), twins = band.filter((o) => o.lines.length === t.lines.length && stacked.has(o) && o.lines.every((l, n) => level(l.base, t.lines[n].base)));
     const all = t.lines.length >= 3 || (band.length >= 3 && twins.length >= band.length * 0.75);
     for (let i = 1; i < t.lines.length; i++) {
       const y0 = t.lines[i - 1].base, y1 = t.lines[i].base, y = (y0 + y1) / 2 - size * 0.3;
@@ -463,7 +499,8 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   }
   // …and so are the lines of a cell of labels ("M4 × 0.7"), when columns beside it have an entry at each of its lines
   for (const t of tall) {
-    if (t.lines.length < 3 || stacks.includes(t) || t.lines.some((l) => l.text.length > 30 || /[,;(\/+=–-]$/.test(l.text))) continue;
+    if (t.lines.length < 3 || stacked.has(t) || t.lines.some((l) => l.text.length > 30 || /[,;(\/+=–-]$/.test(l.text))) continue;
+    spend(stacks.length);
     const same = stacks.filter((o) => o.b.r0 === t.b.r0 && o.b.r1 === t.b.r1 && o.lines.length === t.lines.length && o.lines.every((l, n) => level(l.base, t.lines[n].base)));
     if (same.length < 2) continue;
     for (let i = 1; i < t.lines.length; i++) { const y = (t.lines[i - 1].base + t.lines[i].base) / 2 - size * 0.3; if (y > ys[t.b.r0] + 2 && y < ys[t.b.r1 + 1] - 2) more.push({ x1: xs[t.b.c0], x2: xs[t.b.c1 + 1], y1: y, y2: y }); }
@@ -471,12 +508,14 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   // …and the entries of a column of labels, some of them of several lines, when the space between two entries is
   // wider than that between their lines and each has rows of its own in two columns beside it
   for (const t of tall) {
-    if (t.lines.length < 2 || t.b.r0 === 0 || stacks.includes(t) || !t.lines.some((l) => /\p{L}{3}/u.test(l.text))) continue;
+    if (t.lines.length < 2 || t.b.r0 === 0 || stacked.has(t) || !t.lines.some((l) => /\p{L}{3}/u.test(l.text))) continue;
     const y0 = t.lines[0].base, y1 = t.lines[t.lines.length - 1].base;
+    spend(tall.length * 3);
     const cols = new Map<number, number[]>();
     for (const o of tall) if (o.b.c1 < t.b.c0 || o.b.c0 > t.b.c1) for (const l of o.lines) if (/\d/.test(l.text) && entry(l.text) && !(o.lines.length === 2 && paired(o.b)) && l.base > ys[t.b.r0] && l.base < ys[t.b.r1 + 1]) cols.set(o.b.c0, [...(cols.get(o.b.c0) ?? []), l.base]);
     const all = [...cols.values()].filter((c) => c.length >= 2), rowsAt = clusters(all.flat(), size * 0.45).filter((y) => all.filter((c) => c.some((v) => level(v, y))).length >= (pairs.size ? 1 : 2));
     if (rowsAt.length < 2) continue;
+    spend(rowsAt.length * t.lines.length + all.length);
     const gaps = t.lines.slice(1).map((l, i) => l.base - t.lines[i].base), least = Math.min(...gaps);
     const each = (t.lines.length >= 3 || gaps[0] > size * 1.4) && t.lines.every((l) => rowsAt.some((y) => level(y, l.base)));
     const cutAt = gaps.map((g, i) => (each || g > least * 1.3 ? i + 1 : 0)).filter(Boolean);
@@ -496,7 +535,8 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   for (const [k, all] of cells) {
     const b = box.get(k)!, flat = all.filter((w) => !w.upright), ws = flat.length >= all.length / 2 ? flat : all.filter((w) => w.upright);
     if (ws !== all && ws.length < all.length) ws.push(...all.filter((w) => !ws.includes(w)).map((w) => ({ ...w, base: Math.max(...ws.map((v) => v.base)) + w.size * 2 })));
-    byBand[b.r0].push({ c: b.c0, lines: cellLines(ws), tall: b.r1 > b.r0 || !!ws[0].upright });
+    // under its own first place: the corner of the box around an open shape may be the place of another cell
+    byBand[Math.floor(k / nc)].push({ c: k % nc, lines: cellLines(ws), tall: b.r1 > b.r0 || !!ws[0].upright });
   }
   const rows: string[][] = [], bands: [number, number][] = [];
   const first = new Array<number>(nr).fill(-1), last = new Array<number>(nr).fill(-1); // the rows each band became
@@ -548,6 +588,6 @@ function ownRows(cells: { base: number; text: string }[][], n: number): boolean 
   const headed = (c: { text: string }[]) => { const k = c.findIndex((l) => !/\p{L}{3}/u.test(l.text)), rest = k < 0 ? [] : c.slice(k); return k >= 2 && rest.length <= 2 && rest.every((l) => /\d/.test(l.text) && !/\p{L}{3}/u.test(l.text)); };
   if (cells.filter(headed).length >= cells.length * 0.4) return false;
   // …and each line is an entry by itself: a figure
-  const lines = cells.flat(), figures = lines.filter((l) => /^[^\p{L}]*\d[^\p{L}]*\p{L}{0,3}$/u.test(l.text) || /^[…–—-]+$/.test(l.text)).length;
+  const lines = cells.flat(), figures = lines.filter((l) => l.text.length <= 60 && (/^[^\p{L}]*\d[^\p{L}]*\p{L}{0,3}$/u.test(l.text) || /^[…–—-]+$/.test(l.text))).length;
   return figures >= lines.length * (n >= 5 ? 0.3 : 0.5);
 }

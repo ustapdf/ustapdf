@@ -9,13 +9,15 @@ import { spawn } from 'node:child_process';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { createNodeContext, editorDistDir, terminateOcr } from './host.js';
+import { createNodeContext, editorDistDir, surviveDamagedFiles, terminateOcr } from './host.js';
 import { createMcpServer } from './server.js';
 import { EditorBridge } from './bridge.js';
 import { localOrigin } from './origin.js';
 import { veraPdfValidator, VERAPDF_VERSION } from './verapdf.js';
 import { createRestApi } from './rest.js';
 import { addKey, createAuth, keysFile, loadKeys, revokeKey } from './auth.js';
+
+surviveDamagedFiles();
 
 /** Open a local http URL in the default browser (only ever our own editor address). */
 function openUrl(url: string) {

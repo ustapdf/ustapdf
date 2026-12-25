@@ -56,6 +56,31 @@ interface FontInfo {
   guess?: Map<number, string>;
 }
 
+/**
+ * What looking at the fonts of one document may take. The check runs whenever a file is opened, and a small file
+ * can ask for a lot: a compressed font that unpacks to gigabytes, thousands of fonts that share one long table.
+ */
+class Budget {
+  private left = 6e6; private bytes = 96e6; private files = new Map<PDFRawStream, Uint8Array | undefined>();
+  /** false when the steps are used up: no more fonts are looked at */
+  spend(n: number): boolean { this.left -= n; return this.left > 0; }
+  /** An unpacked stream, or undefined when it is larger than `max`. Read once however many fonts share it. */
+  unpack(s: PDFRawStream, max: number): Uint8Array | undefined {
+    if (this.files.has(s)) return this.files.get(s);
+    if (!this.spend(50)) return undefined;
+    // piece by piece: asked for the limit at once, the decoder sets that much memory aside for every glyph
+    const from = decodePDFRawStream(s), limit = Math.min(max, this.bytes), pieces: Uint8Array[] = [];
+    let n = 0;
+    while (n <= limit) { const p = from.getBytes(PIECE); if (!p.length) break; pieces.push(new Uint8Array(p)); n += p.length; }
+    this.bytes -= n;
+    let ok: Uint8Array | undefined;
+    if (n <= limit) { ok = new Uint8Array(n); let at = 0; for (const p of pieces) { ok.set(p, at); at += p.length; } }
+    this.files.set(s, ok);
+    return ok;
+  }
+}
+const PIECE = 16384, FONT_FILE = 48e6, GLYPH = 1e6, CMAP = 2e6; // bytes, unpacked
+
 /** FNV-1a of a glyph drawing, with the font matrix (same drawing, other scale = other glyph size). */
 function fingerprint(bytes: Uint8Array, matrix: string): string {
   let h = 0x811c9dc5;
@@ -64,7 +89,7 @@ function fingerprint(bytes: Uint8Array, matrix: string): string {
 }
 
 /** Simple fonts without a ToUnicode map, with the codes they define. */
-function suspectFonts(doc: PDFDocument): FontInfo[] {
+function suspectFonts(doc: PDFDocument, budget = new Budget()): FontInfo[] {
   const fonts: FontInfo[] = [];
   for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
     if (!(obj instanceof PDFDict) || obj.get(PDFName.of('Type')) !== PDFName.of('Font') || obj.get(PDFName.of('ToUnicode'))) continue;
@@ -76,6 +101,7 @@ function suspectFonts(doc: PDFDocument): FontInfo[] {
     const diffs = enc instanceof PDFDict ? enc.lookup(PDFName.of('Differences')) : undefined;
     if (diffs instanceof PDFArray) {
       let code = 0;
+      if (!budget.spend(diffs.size())) break;
       for (let i = 0; i < diffs.size(); i++) {
         const v = diffs.get(i);
         if (v instanceof PDFNumber) code = v.asNumber();
@@ -92,7 +118,8 @@ function suspectFonts(doc: PDFDocument): FontInfo[] {
         const st = procs.lookup(name);
         if (!(st instanceof PDFRawStream)) continue;
         try {
-          const bytes = decodePDFRawStream(st).decode();
+          const bytes = budget.unpack(st, GLYPH);
+          if (!bytes || !budget.spend(bytes.length / 8)) continue;
           shapes.set(code, fingerprint(bytes, matrix));
           const head = new TextDecoder('latin1').decode(bytes.subarray(0, 160));
           const m = /(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+d1/.exec(head);
@@ -105,7 +132,7 @@ function suspectFonts(doc: PDFDocument): FontInfo[] {
     const fc = obj.lookup(PDFName.of('FirstChar')), first = fc instanceof PDFNumber ? fc.asNumber() : 0;
     const wa = obj.lookup(PDFName.of('Widths')), widths = wa instanceof PDFArray ? wa : undefined;
     const width = new Map<number, number>();
-    if (widths) for (let i = 0; i < widths.size(); i++) { const wv = widths.lookup(i), w = wv instanceof PDFNumber ? wv.asNumber() : 0; if (w) { codes.add(first + i); width.set(first + i, w); } }
+    if (widths) for (let i = 0; i < Math.min(widths.size(), 256); i++) { /* one-byte codes */ const wv = widths.lookup(i), w = wv instanceof PDFNumber ? wv.asNumber() : 0; if (w) { codes.add(first + i); width.set(first + i, w); } }
     const list = [...codes].filter((c) => c >= 0 && c < 256).sort((a, b) => a - b);
     const ws = [...width.values()].sort((a, b) => a - b), median = ws[ws.length >> 1] ?? 0;
     // spacers: Type3 glyphs that draw nothing and are narrow; other fonts: far narrower than any letter
@@ -189,9 +216,41 @@ function standardOrder(f: Sfnt): number {
   } catch { return 0; }
 }
 
+/**
+ * How many characters the cmap table names; 0 when it cannot be true. A few bytes can claim the range 0 to 4 billion, and
+ * the font library would write all of them out.
+ */
+function cmapSize(b: Uint8Array): number {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), kind = dv.getUint32(0);
+  if (kind !== 0x00010000 && kind !== 0x74727565 /* true */ && kind !== 0x4f54544f /* OTTO */) return 0; // no packed font, no collection
+  let cmap = 0;
+  for (let i = 0, n = dv.getUint16(4); i < n; i++) if (dv.getUint32(12 + i * 16) === 0x636d6170) cmap = dv.getUint32(12 + i * 16 + 8);
+  if (!cmap) return 0;
+  const subs = dv.getUint16(cmap + 2);
+  if (subs > 64) return 0;
+  let all = 0;
+  for (let s = 0; s < subs; s++) {
+    const at = cmap + dv.getUint32(cmap + 4 + s * 8 + 4), format = dv.getUint16(at);
+    let count = 0;
+    if (format === 4) {
+      const segs = dv.getUint16(at + 6) >> 1;
+      for (let i = 0; i < segs && count <= 0x20000; i++) count += Math.max(0, dv.getUint16(at + 14 + i * 2) - dv.getUint16(at + 16 + segs * 2 + i * 2) + 1);
+    } else if (format === 12 || format === 13) {
+      const groups = dv.getUint32(at + 12);
+      if (groups > 0x20000) return 0;
+      for (let i = 0; i < groups && count <= 0x20000; i++) count += Math.max(0, dv.getUint32(at + 16 + i * 12 + 4) - dv.getUint32(at + 16 + i * 12) + 1);
+    } else if (format === 10) count = dv.getUint32(at + 16);
+    if (count > 0x20000) return 0;
+    all = Math.max(all, count, 256);
+  }
+  return all;
+}
+
 /** Glyph number to character from the font's own cmap table (private-use codes say nothing and are left out). */
-function cmapOf(bytes: Uint8Array): Map<number, string> | undefined {
+function cmapOf(bytes: Uint8Array, budget: Budget): Map<number, string> | undefined {
   try {
+    const size = cmapSize(bytes);
+    if (!size || !budget.spend(size * 2 + 5000)) return undefined;
     const fk: any = (fontkit as any).create(bytes);
     const out = new Map<number, string>();
     for (const cp of [...(fk.characterSet as number[])].sort((a, b) => a - b)) {
@@ -209,8 +268,8 @@ const pdfText = (v: unknown) => (v instanceof PDFString || v instanceof PDFHexSt
  * Composite fonts whose text cannot be right: Identity encoding, no ToUnicode map, and no character
  * collection a reader knows (Adobe-Japan1 and its like). Their codes are glyph numbers.
  */
-function compositeFonts(doc: PDFDocument): FontInfo[] {
-  const fonts: FontInfo[] = [], unproven = new Set<FontInfo>();
+function compositeFonts(doc: PDFDocument, budget = new Budget()): FontInfo[] {
+  const fonts: FontInfo[] = [], unproven = new Set<FontInfo>(), cmaps = new Map<Uint8Array, Map<number, string> | undefined>();
   for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
     try {
       if (!(obj instanceof PDFDict) || obj.get(PDFName.of('Type')) !== PDFName.of('Font') || obj.get(PDFName.of('Subtype')) !== PDFName.of('Type0') || obj.get(PDFName.of('ToUnicode'))) continue;
@@ -227,17 +286,22 @@ function compositeFonts(doc: PDFDocument): FontInfo[] {
       const widths = new Map<number, number>();
       const w = cid.lookup(PDFName.of('W'));
       if (w instanceof PDFArray) for (let i = 0; i < w.size();) {
+        if (!budget.spend(1)) return []; // made to keep a reader busy
         const first = w.lookup(i), next = w.lookup(i + 1);
         if (!(first instanceof PDFNumber)) break;
-        if (next instanceof PDFArray) { for (let k = 0; k < next.size(); k++) { const v = next.lookup(k); if (v instanceof PDFNumber) widths.set(first.asNumber() + k, v.asNumber()); } i += 2; }
-        else { const v = w.lookup(i + 2); if (next instanceof PDFNumber && v instanceof PDFNumber) for (let c = first.asNumber(); c <= Math.min(next.asNumber(), 0xffff); c++) widths.set(c, v.asNumber()); i += 3; }
+        if (next instanceof PDFArray) { if (!budget.spend(next.size())) return []; for (let k = 0; k < next.size(); k++) { const v = next.lookup(k); if (v instanceof PDFNumber) widths.set(first.asNumber() + k, v.asNumber()); } i += 2; }
+        else { const v = w.lookup(i + 2); if (next instanceof PDFNumber && v instanceof PDFNumber) { const from = Math.max(0, first.asNumber()), to = Math.min(next.asNumber(), 0xffff); if (!budget.spend(Math.max(0, to - from))) return []; for (let c = from; c <= to; c++) widths.set(c, v.asNumber()); } i += 3; }
       }
       let own: Map<number, string> | undefined, guess: Map<number, string> | undefined, glyphs = 0, maybe = false;
       const fd = cid.lookup(PDFName.of('FontDescriptor')), file = truetype && fd instanceof PDFDict ? fd.lookup(PDFName.of('FontFile2')) : undefined;
-      const bytes = file instanceof PDFRawStream ? decodePDFRawStream(file).decode() : undefined;
+      const bytes = file instanceof PDFRawStream ? budget.unpack(file, FONT_FILE) : undefined;
       const sfnt = bytes ? readSfnt(bytes) : undefined;
       if (sfnt) glyphs = sfnt.glyphs;
-      if (bytes && sfnt?.hasCmap) own = cmapOf(bytes);
+      if (bytes && sfnt?.hasCmap) {
+        if (!cmaps.has(bytes)) cmaps.set(bytes, budget.spend(bytes.length / 50) ? cmapOf(bytes, budget) : undefined);
+        const read = cmaps.get(bytes);
+        if (read) { if (!budget.spend(read.size)) return []; own = new Map(read); }
+      }
       if (!own) {
         // no TrueType file to look into: the widths the PDF lists for the codes
         const shape: Sfnt | undefined = sfnt ?? (widths.size ? { glyphs: 0x10000 /* not known: the file is not read */, hasCmap: false, outlines: false, advance: (g) => widths.get(g) ?? 0, drawn: (g) => widths.has(g) } : undefined);
@@ -251,6 +315,7 @@ function compositeFonts(doc: PDFDocument): FontInfo[] {
           for (let g = 3; g < end; g++) { const ch = standardGlyph(g, windows); if (!ch) continue; if (g < upTo) own.set(g, ch); else (guess ??= new Map()).set(g, ch); }
         }
       }
+      if (!budget.spend(Math.min(glyphs, 4096) + (own?.size ?? 0))) return [];
       // the codes the font defines: those it gives a width, or every glyph of its file when it names none
       const codes = new Set<number>(widths.size ? widths.keys() : Array.from({ length: Math.min(glyphs, 4096) }, (_, g) => g));
       for (const c of own?.keys() ?? []) codes.add(c);
@@ -304,9 +369,9 @@ async function oddShare(engine: Engine, bytes: Uint8Array, pages = 3): Promise<n
 export async function hasBrokenText(engine: Engine, bytes: Uint8Array, parsed?: PDFDocument): Promise<boolean> {
   try {
     const doc = parsed ?? await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 });
-    const composite = compositeFonts(doc);
+    const budget = new Budget(), composite = compositeFonts(doc, budget);
     if (composite.some((f) => f.own || f.guess)) return true; // glyph numbers read as characters, and the font says which
-    const fonts = suspectFonts(doc);
+    const fonts = suspectFonts(doc, budget);
     if (!fonts.length && !composite.length) return false;
     return looksEbcdic(fonts) || (await oddShare(engine, bytes)) > 0.03;
   } catch { return false; }
@@ -578,8 +643,10 @@ function signs(from: string, to: string): Record<string, string> { return Object
 /** The characters a ToUnicode map gives one-byte codes. */
 function mapOf(cmap: string): Map<number, string> {
   const out = new Map<number, string>(), text = (h: string) => { let s = ''; for (let i = 0; i + 4 <= h.length; i += 4) s += String.fromCharCode(parseInt(h.slice(i, i + 4), 16)); return s; };
-  for (const b of cmap.matchAll(/beginbfchar([^]*?)endbfchar/g)) for (const m of b[1].matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]+)>/g)) out.set(parseInt(m[1], 16), text(m[2]));
-  for (const b of cmap.matchAll(/beginbfrange([^]*?)endbfrange/g)) for (const m of b[1].matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]{2})>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g)) {
+  // (cut up at the words themselves: a pattern that looks for the end from every beginning takes for ever on a file of beginnings)
+  const parts = (word: string) => cmap.split(`begin${word}`).slice(1).map((s) => { const e = s.indexOf(`end${word}`); return e < 0 ? '' : s.slice(0, e); });
+  for (const b of parts('bfchar')) for (const m of b.matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]{1,128})>/g)) out.set(parseInt(m[1], 16), text(m[2]));
+  for (const b of parts('bfrange')) for (const m of b.matchAll(/<([0-9A-Fa-f]{2})>\s*<([0-9A-Fa-f]{2})>\s*(?:<([0-9A-Fa-f]{1,128})>|\[([^\][]*)\])/g)) {
     const from = parseInt(m[1], 16), to = parseInt(m[2], 16), list = m[4] ? [...m[4].matchAll(/<([0-9A-Fa-f]+)>/g)].map((x) => text(x[1])) : undefined;
     for (let c = from; c <= to; c++) { const t = list ? list[c - from] : text(m[3]); if (t) out.set(c, list ? t : t.slice(0, -1) + String.fromCharCode(t.charCodeAt(t.length - 1) + c - from)); }
   }
@@ -587,7 +654,7 @@ function mapOf(cmap: string): Map<number, string> {
 }
 
 /** Give the glyphs of Pi fonts their characters; returns how many fonts and codes. */
-function namePiGlyphs(doc: PDFDocument): { fonts: number; codes: number } {
+function namePiGlyphs(doc: PDFDocument, budget = new Budget()): { fonts: number; codes: number } {
   let fonts = 0, codes = 0;
   for (const [, obj] of doc.context.enumerateIndirectObjects()) {
     try {
@@ -596,7 +663,9 @@ function namePiGlyphs(doc: PDFDocument): { fonts: number; codes: number } {
       if (own) {
         const map = obj.lookup(PDFName.of('ToUnicode'));
         if (!(map instanceof PDFRawStream) || obj.get(PDFName.of('Subtype')) === PDFName.of('Type0')) continue;
-        const had = mapOf(new TextDecoder('latin1').decode(decodePDFRawStream(map).decode()));
+        const raw = budget.unpack(map, CMAP);
+        if (!raw || !budget.spend(raw.length / 4)) continue;
+        const had = mapOf(new TextDecoder('latin1').decode(raw));
         let n = 0;
         for (const [c, t] of had) if (own[t] && t === String.fromCharCode(c)) { had.set(c, own[t]); n++; }
         if (!n) continue;
@@ -606,11 +675,14 @@ function namePiGlyphs(doc: PDFDocument): { fonts: number; codes: number } {
       }
       const enc = obj.lookup(PDFName.of('Encoding')), diffs = enc instanceof PDFDict ? enc.lookup(PDFName.of('Differences')) : undefined;
       if (!(diffs instanceof PDFArray)) continue;
+      if (!budget.spend(diffs.size())) break;
       const mine = new Map<number, string>();
       let code = 0;
-      for (let i = 0; i < diffs.size(); i++) { const v = diffs.get(i); if (v instanceof PDFNumber) code = v.asNumber(); else if (v instanceof PDFName) { const ch = PI_NAMES[v.decodeText()]; if (ch) mine.set(code, ch); code++; } }
+      for (let i = 0; i < diffs.size(); i++) { const v = diffs.get(i); if (v instanceof PDFNumber) code = v.asNumber(); else if (v instanceof PDFName) { const name = v.decodeText(), ch = Object.hasOwn(PI_NAMES, name) ? PI_NAMES[name] : undefined; if (ch) mine.set(code, ch); code++; } }
       if (!mine.size) continue;
-      const tu = obj.lookup(PDFName.of('ToUnicode')), had = tu instanceof PDFRawStream ? mapOf(new TextDecoder('latin1').decode(decodePDFRawStream(tu).decode())) : new Map<number, string>();
+      const tu = obj.lookup(PDFName.of('ToUnicode')), raw = tu instanceof PDFRawStream ? budget.unpack(tu, CMAP) : undefined;
+      if (tu instanceof PDFRawStream && (!raw || !budget.spend(raw.length / 4))) continue;
+      const had = raw ? mapOf(new TextDecoder('latin1').decode(raw)) : new Map<number, string>();
       const add = [...mine].filter(([c]) => !had.has(c) || had.get(c)! < ' ');
       // without a map at all, the other codes must keep the meaning their names give them
       if (!add.length || (!(tu instanceof PDFRawStream) && mine.size < diffs.size() - 2)) continue;

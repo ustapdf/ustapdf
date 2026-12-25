@@ -92,6 +92,23 @@ export interface PdfjsEngineOptions {
 }
 
 /**
+ * A picture has at most 16 bits a component. pdf.js takes the file's word for it, and with "4294967295" it never
+ * comes back; such a number is replaced by 8 in the copy pdf.js is given.
+ */
+export function saneDepths(b: Uint8Array): Uint8Array {
+  const key = [...'BitsPerComponent'].map((c) => c.charCodeAt(0));
+  for (let i = b.indexOf(key[0]); i >= 0; i = b.indexOf(key[0], i + 1)) {
+    if (!key.every((c, k) => b[i + k] === c)) continue;
+    let j = i + key.length;
+    while (b[j] === 32 || b[j] === 10 || b[j] === 13 || b[j] === 9) j++;
+    const from = j;
+    while ((b[j] >= 48 && b[j] <= 57) || b[j] === 46) j++;
+    if (j - from > 40 || +String.fromCharCode(...b.subarray(from, j)) > 16) { b.fill(32, from, j); b[from] = 56; }
+  }
+  return b;
+}
+
+/**
  * Drop the spaces pdf.js invents inside words. pdf.js adds a space wherever the gap between two
  * text runs is large compared with the font size; fonts used at a tiny size with large glyphs
  * (mainframe Type3 fonts at 0.24 pt with 20-unit glyphs) then get a space between almost every
@@ -121,7 +138,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     let p = cache.get(bytes);
     if (!p) {
       p = pdfjs.getDocument({
-        data: bytes.slice(), // pdf.js transfers (detaches) the buffer it is given
+        data: saneDepths(bytes.slice()), // pdf.js transfers (detaches) the buffer it is given
         standardFontDataUrl: opts.standardFontDataUrl,
         cMapUrl: opts.cMapUrl,
         cMapPacked: true,
@@ -130,6 +147,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
         isEvalSupported: false,
         fontExtraProperties: true,
         useSystemFonts: false,
+        maxImageSize: 400e6, // pixels: a picture that claims billions keeps pdf.js busy for ever (400 million are 1.6 GB unpacked)
         verbosity: 0,
         ...opts.docParams,
       }).promise;
@@ -297,6 +315,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
  * The horizontal and vertical lines among the drawing operations of a page: stroked lines and the sides of
  * stroked boxes, and filled boxes so thin that they are lines (word processors draw borders that way).
  */
+const MAX_RULES = 20000; // of a page; a page of more lines is a drawing
 function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: any[] }, page: number[]): Rule[] {
   const O = pdfjs.OPS, mul = pdfjs.Util.transform as (a: number[], b: number[]) => number[];
   const strokes = new Set([O.stroke, O.closeStroke, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]), fills = new Set([O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
@@ -304,10 +323,10 @@ function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: a
   let m = page;
   const add = (ax: number, ay: number, bx: number, by: number, root = false) => {
     const w = Math.abs(bx - ax), h = Math.abs(by - ay);
-    if (Math.max(w, h) < 2 || Math.min(w, h) > 0.3) return;
+    if (Math.max(w, h) < 2 || Math.min(w, h) > 0.3 || out.length >= MAX_RULES) return; // (one path may hold any number of lines)
     out.push({ x1: Math.min(ax, bx), y1: Math.min(ay, by), x2: Math.max(ax, bx), y2: Math.max(ay, by), ...(root ? { root } : {}) });
   };
-  for (let i = 0; i < list.fnArray.length && out.length < 20000; i++) {
+  for (let i = 0; i < list.fnArray.length && out.length < MAX_RULES; i++) {
     const f = list.fnArray[i], a = list.argsArray[i];
     if (f === O.save) stack.push(m);
     else if (f === O.restore) m = stack.pop() ?? m;
@@ -322,8 +341,9 @@ function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: a
       let pts: [number, number][] = [], curved = false;
       const flush = (closed: boolean) => {
         if (pts.length >= 2) {
-          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-          const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys), w = x2 - x1, h = y2 - y1;
+          let x1 = Infinity, x2 = -Infinity, y1 = Infinity, y2 = -Infinity;
+          for (const [x, y] of pts) { if (x < x1) x1 = x; if (x > x2) x2 = x; if (y < y1) y1 = y; if (y > y2) y2 = y; }
+          const w = x2 - x1, h = y2 - y1;
           if (fill && !curved && Math.min(w, h) <= 2.5 && Math.max(w, h) > Math.min(w, h) * 3) { if (w > h) add(x1, (y1 + y2) / 2, x2, (y1 + y2) / 2); else add((x1 + x2) / 2, y1, (x1 + x2) / 2, y2); }
           else if (stroke && !curved) {
             // the last stroke straight, the ones before it slanted: a root sign with its roof

@@ -847,12 +847,42 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
 
 export interface DiffLine { op: '=' | '+' | '-'; text: string }
 
-export function diffLines(a: string[], b: string[]): DiffLine[] {
+/** Longer texts are cut at the lines that stand once in both; what is between two of them is compared by itself. */
+export function diffLines(a: string[], b: string[], depth = 0): DiffLine[] {
+  let s = 0, e = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const same = (l: string[]): DiffLine[] => l.map((text) => ({ op: '=', text }));
+  if (s || e) return [...same(a.slice(0, s)), ...diffMiddle(a.slice(s, a.length - e), b.slice(s, b.length - e), depth), ...same(a.slice(a.length - e))];
+  return diffMiddle(a, b, depth);
+}
+
+function diffMiddle(a: string[], b: string[], depth: number): DiffLine[] {
   const n = a.length, m = b.length;
   if (n * m > 4_000_000) {
-    // too big for LCS: fall back to set difference
-    const sb = new Set(b), sa = new Set(a);
-    return [...a.filter((l) => !sb.has(l)).map((text) => ({ op: '-' as const, text })), ...b.filter((l) => !sa.has(l)).map((text) => ({ op: '+' as const, text }))];
+    const once = (l: string[]) => { const at = new Map<string, number>(); l.forEach((t, i) => at.set(t, at.has(t) ? -1 : i)); return at; };
+    const ia = once(a), ib = once(b), pairs: [number, number][] = [];
+    if (depth < 12) for (const [t, i] of ia) { const j = ib.get(t); if (i >= 0 && j !== undefined && j >= 0) pairs.push([i, j]); }
+    // the longest run of them that is in the same order in both
+    const tails: number[] = [], back = new Int32Array(pairs.length).fill(-1);
+    pairs.forEach(([, j], k) => {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pairs[tails[mid]][1] < j) lo = mid + 1; else hi = mid; }
+      if (lo) back[k] = tails[lo - 1];
+      tails[lo] = k;
+    });
+    const anchors: [number, number][] = [];
+    for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = back[k]) anchors.push(pairs[k]);
+    // nothing to hold on to: all of the one, then all of the other (true, if not the shortest way to say it)
+    if (!anchors.length) return [...a.map((text) => ({ op: '-' as const, text })), ...b.map((text) => ({ op: '+' as const, text }))];
+    const out: DiffLine[] = [];
+    let pa = 0, pb = 0;
+    for (const [i, j] of [...anchors.reverse(), [n, m]]) {
+      for (const d of diffLines(a.slice(pa, i), b.slice(pb, j), depth + 1)) out.push(d);
+      if (i < n) out.push({ op: '=', text: a[i] });
+      pa = i + 1; pb = j + 1;
+    }
+    return out;
   }
   const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);

@@ -158,12 +158,16 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
 
 /** Text drawn twice in one place (to make it look bold, or by oversight) reads once. */
 function once(items: TextItem[]): TextItem[] {
-  const seen = new Map<string, TextItem[]>();
+  // looked up by place, so that a page of one word a hundred thousand times takes no longer than any other
+  const seen = new Map<string, Map<string, TextItem[]>>();
   return items.filter((i) => {
     if (i.str.trim().length < 2) return true;
-    const l = seen.get(i.str), near = i.fontSize * 0.15;
-    if (l?.some((o) => Math.abs(o.x - i.x) < near && Math.abs(o.y - i.y) < near && Math.abs(o.fontSize - i.fontSize) < 0.1 && (o.angle ?? 0) === (i.angle ?? 0))) return false;
-    if (l) l.push(i); else seen.set(i.str, [i]);
+    const near = i.fontSize * 0.15, step = 2 ** Math.ceil(Math.log2(Math.max(1, near + 0.02))), cx = Math.floor(i.x / step), cy = Math.floor(i.y / step);
+    let at = seen.get(i.str);
+    if (!at) seen.set(i.str, at = new Map());
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (at.get(`${step} ${cx + dx} ${cy + dy}`)?.some((o) => Math.abs(o.x - i.x) < near && Math.abs(o.y - i.y) < near && Math.abs(o.fontSize - i.fontSize) < 0.1 && (o.angle ?? 0) === (i.angle ?? 0))) return false;
+    const k = `${step} ${cx} ${cy}`, l = at.get(k);
+    if (!l) at.set(k, [i]); else if (l.length < 64) l.push(i);
     return true;
   });
 }
@@ -260,6 +264,15 @@ function nameTable(t: Table, over: Line[], top: { y: number; fontSize: number; r
 
 const within = (i: Rect, r: Rect) => { const x = i.x + i.width / 2, y = i.y + i.height / 2; return x >= r.x - 1 && x <= r.x + r.width + 1 && y >= r.y - 1 && y <= r.y + r.height + 1; };
 
+/** The lines of a page read sideways, once for all the tables on it. */
+const sideways = new WeakMap<PageText, Map<number, Line[]>>();
+function turnedLines(pt: PageText, q: number): Line[] {
+  const m = sideways.get(pt) ?? new Map<number, Line[]>();
+  sideways.set(pt, m);
+  if (!m.has(q)) m.set(q, buildLines(turnedPage(pt, q)));
+  return m.get(q)!;
+}
+
 /** A ruled table among the lines of its page. */
 function fromRules(pt: PageText, t: RuledTable, lines: Line[], keepLines = false): Table {
   const idx: number[] = [], rowOfLine: number[] = [];
@@ -275,7 +288,7 @@ function fromRules(pt: PageText, t: RuledTable, lines: Line[], keepLines = false
   // the lines over it, nearest first (a table set sideways: as the page reads when turned)
   const q = t.angle, r = t.rect;
   const at = q === 270 ? { x: pt.height - r.y - r.height, y: r.x, width: r.height } : q === 90 ? { x: r.y, y: pt.width - r.x - r.width, width: r.height } : r;
-  const own = q === 90 || q === 270 ? buildLines(turnedPage(pt, q)) : q ? [] : lines.filter((_, k) => !idx.includes(k));
+  const own = q === 90 || q === 270 ? turnedLines(pt, q) : q ? [] : lines.filter((_, k) => !idx.includes(k));
   const over = own.filter((l) => l.y + l.height <= at.y + l.height * 0.5 && l.x1 > at.x && l.x0 < at.x + at.width).sort((a, b) => b.y - a.y);
   nameTable(out, over.slice(0, 6), { y: at.y, fontSize: over[0]?.fontSize ?? 10 });
   return out;
@@ -320,7 +333,7 @@ function holds(t: Table, rules: Rule[], drawings: Rect[]): boolean {
   // a list set in columns (an index): every column holds entries that end in their page numbers
   // (or, where an entry has many, in a line of nothing else)
   const entry = /^(\p{L}.*\s\d+([,–-]\s?\d+)*|\d+(,\s\d+([–-]\d+)?)+),?$/u;
-  const lists = t.rows[0].map((_, c) => t.rows.map((r) => r[c]).filter(Boolean)).filter((col) => col.length >= 5 && col.filter((x) => entry.test(x)).length >= col.length * 0.45);
+  const lists = t.rows[0].map((_, c) => t.rows.map((r) => r[c]).filter(Boolean)).filter((col) => col.length >= 5 && col.filter((x) => x.length <= 200 && entry.test(x)).length >= col.length * 0.45);
   if (lists.length >= 2 && lists.length >= t.columns * 0.6) return false;
   // two lines: a rule drawn along them, or figures in several columns
   if (t.rows.length <= 2) {
@@ -334,26 +347,31 @@ function holds(t: Table, rules: Rule[], drawings: Rect[]): boolean {
  * Running heads and feet: lines at one height on page after page that say the same, or hold a number that
  * counts the pages. They are no part of what the pages say.
  */
-export function runningLines(pages: PageText[]): (pt: PageText) => PageText {
+export function runningLines(pages: PageText[]): (pt: PageText) => PageText { const r = runningLineFinder(); pages.forEach(r.add); return r.without; }
+function runningLineFinder(): { add: (p: PageText) => void; without: (pt: PageText) => PageText } {
   const say = new Map<string, Set<number>>(), count = new Map<string, Set<number>>();
   const key = (i: TextItem) => Math.round(baseOf(i) / 2);
   const edge = (i: TextItem, p: PageText) => i.y < p.height * 0.12 || i.y > p.height * 0.88;
-  const add = (m: Map<string, Set<number>>, k: string, p: number) => { const s = m.get(k); if (s) s.add(p); else m.set(k, new Set([p])); };
+  const put = (m: Map<string, Set<number>>, k: string, p: number) => { const s = m.get(k); if (s) s.add(p); else m.set(k, new Set([p])); };
   const near = (m: Map<string, Set<number>>, k: number, what: string) => (m.get(`${k} ${what}`)?.size ?? 0) + (m.get(`${k - 1} ${what}`)?.size ?? 0) + (m.get(`${k + 1} ${what}`)?.size ?? 0) >= 3;
-  for (const p of pages) for (const i of p.items) {
+  const add = (p: PageText) => { for (const i of p.items) {
     if (!edge(i, p) || i.angle || !i.str.trim()) continue;
-    if (/^\s*\d{1,5}\s*$/.test(i.str)) add(count, `${key(i)} ${+i.str - p.page}`, p.page); else if (i.str.trim().length >= 6) add(say, `${key(i)} ${i.str.trim()}`, p.page);
-  }
-  return (p) => {
+    if (/^\s*\d{1,5}\s*$/.test(i.str)) put(count, `${key(i)} ${+i.str - p.page}`, p.page); else if (i.str.trim().length >= 6) put(say, `${key(i)} ${i.str.trim()}`, p.page);
+  } };
+  const without = (p: PageText): PageText => {
     // the name of a numbered table ("Table 5. (Continued) …") is no running head, nor are the lines right under it
     const names = p.items.filter((i) => edge(i, p) && !i.angle && (START.test(i.str.trim()) || GOES_ON.test(i.str)));
-    const at = p.items.filter((i) => edge(i, p) && !i.angle && i.str.trim() && (/^\s*\d{1,5}\s*$/.test(i.str) ? near(count, key(i), String(+i.str - p.page)) : i.str.trim().length >= 6 && near(say, key(i), i.str.trim()))).map(baseOf)
+    const heights = p.items.filter((i) => edge(i, p) && !i.angle && i.str.trim() && (/^\s*\d{1,5}\s*$/.test(i.str) ? near(count, key(i), String(+i.str - p.page)) : i.str.trim().length >= 6 && near(say, key(i), i.str.trim()))).map(baseOf);
+    const lines = [...new Set(heights)];
+    if (lines.length > 60) return p; // no page has that many running lines
+    const at = lines
       .filter((y) => !names.some((n) => y - baseOf(n) > -2 && y - baseOf(n) < n.fontSize * 2.6))
       // a table that goes on over several pages repeats the heads of its columns: they stand between its rules, or side by side
       .filter((y) => (p.rules ?? []).filter((r) => r.x2 - r.x1 < 1 && r.y1 < y - 1 && r.y2 > y - 1).length < 2)
       .filter((y) => p.items.filter((i) => !i.angle && i.str.trim() && Math.abs(baseOf(i) - y) < 2).sort((a, b) => a.x - b.x).filter((i, n, l) => !n || i.x - (l[n - 1].x + l[n - 1].width) > i.fontSize).length <= 3);
     return at.length ? { ...p, items: p.items.filter((i) => !edge(i, p) || i.angle || !at.some((y) => Math.abs(y - baseOf(i)) < 2)) } : p;
   };
+  return { add, without };
 }
 
 /** The page as it reads when turned so that its sideways text runs left to right. */
@@ -440,10 +458,13 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
   };
   const words = multi.map(wordsOf);
   const few = multi.length >= 3 ? Math.max(1, Math.floor(multi.length * 0.25)) : 0;
+  const inked = words.reduce((n, w) => n + w.length, 0);
+  let work = 0; // a page made of tens of thousands of scraps must not keep the program busy for minutes
   const part = ([a, b]: [number, number]): [number, number][] => {
     // every edge of a word inside the stretch is a place where the count of rows with ink changes
     const edges = [...new Set(words.flat().flatMap(([x0, x1]) => [x0, x1]).filter((x) => x > a && x < b))].sort((p, q) => p - q);
     let best: [number, number] | undefined;
+    if ((work += edges.length * inked) > 15e6) return [[a, b]];
     for (let n = 0; n + 1 < edges.length; n++) {
       const g0 = edges[n], g1 = edges[n + 1];
       if (g1 - g0 < size * 0.5) continue;
@@ -576,10 +597,20 @@ export async function extractTables(engine: Engine | undefined, bytes: Uint8Arra
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
   const n = await engine.pageCount(bytes);
   const out: Table[] = [];
-  const list: PageText[] = [];
-  for (const i of parsePages(pages, n)) list.push(await engine.pageText(bytes, i + 1, { rules: true }));
-  const body = runningLines(list);
-  for (const p of list) out.push(...pageTables(body(p), true));
+  // The running heads show only when every page has been seen. The pages are kept for the second look as long as
+  // they are not too many for the memory; the rest are read again.
+  const running = runningLineFinder(), kept = new Map<number, PageText>(), wanted = parsePages(pages, n);
+  let held = 0;
+  for (const i of wanted) {
+    const p = await engine.pageText(bytes, i + 1, { rules: true });
+    running.add(p);
+    if ((held += p.items.length) <= 1e6) kept.set(i, p);
+  }
+  for (const i of wanted) {
+    const p = kept.get(i) ?? await engine.pageText(bytes, i + 1, { rules: true });
+    kept.delete(i);
+    for (const t of pageTables(running.without(p), true)) out.push(t);
+  }
   // a line that stands over tables on page after page is the running head of the book, not the name of any of them
   const seen = new Map<string, Set<number>>();
   for (const t of out) if (t.title) seen.set(t.title, (seen.get(t.title) ?? new Set()).add(t.page));
@@ -791,7 +822,8 @@ export function toMarkdown(blocks: DocBlock[]): string {
 
 export function tableMarkdown(rows: string[][]): string {
   if (!rows.length) return '';
-  const cell = (s: string) => s.replace(/\n/g, ' ').replace(/\|/g, '\\|');
+  // (text of the document is text: a viewer that runs HTML must not take it for a tag)
+  const cell = (s: string) => s.replace(/\n/g, ' ').replace(/\\(?=\|)/g, '\\\\').replace(/\|/g, '\\|').replace(/<(?=[a-z/!?])/gi, '&lt;');
   const [head, ...rest] = rows;
   return [`| ${head.map(cell).join(' | ')} |`, `|${head.map(() => ' --- ').join('|')}|`, ...rest.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n');
 }
@@ -807,8 +839,12 @@ export function toHtml(blocks: DocBlock[], title = 'Document'): string {
 }
 
 export function toCsv(rows: string[][], sep = ','): string {
-  const q = (s: string) => (/[",;\n\r\t]/.test(s) || s.includes(sep) ? `"${s.replace(/"/g, '""')}"` : s);
-  return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n';
+  // A spreadsheet runs a cell that begins like a formula. The text comes from a document anyone may have made, so
+  // such a cell gets the apostrophe that marks it as text (a number with its sign stays a number).
+  // (also after a semicolon or a tab inside a cell: that is where a spreadsheet of another country parts its cells)
+  const plain = (t: string) => { const s = t.length > 1 ? t.replace(/([;\t]\s{0,20})(?=[=@\uff1d\uff20]|[+-][^;\t]{0,200}[(!|])/g, "$1'") : t; return /^\s*[=@\uff1d\uff20]/.test(s) || (/^\s*[+-]/.test(s) && /[(!|]/.test(s)) || /^[\t\r]/.test(s) ? `'${s}` : s; };
+  const q = (t: string, s = plain(t)) => (/[",;\n\r\t]/.test(s) || s.includes(sep) ? `"${s.replace(/"/g, '""')}"` : s);
+  return rows.map((r) => r.map((c) => q(c)).join(sep)).join('\r\n') + '\r\n';
 }
 
 /** Which sign is the decimal sign: comma ("1.234,56") or point ("1,234.56"). */
@@ -932,7 +968,7 @@ export function toXlsx(sheets: XlsxSheet[], report?: { asText?: string[] }): Uin
       const st = ri === 0 ? ' s="1"' : v.includes('\n') ? ' s="2"' : '';
       const num = ri === 0 ? undefined : readNumber(v, styles[ci]);
       if (num === 'ambiguous') unsure.push(v);
-      return num && num !== 'ambiguous' ? `<c r="${ref}"${styleOf(num.format)}><v>${num.value}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+      return num && num !== 'ambiguous' ? `<c r="${ref}"${styleOf(num.format)}><v>${num.value}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${esc(v.slice(0, 32767).replace(/_(?=x[0-9a-f]{4}_)/gi, '_x005F_')) /* the most a cell may hold; Excel refuses a file with more */}</t></is></c>`;
     }).join('')}</row>`).join('');
     files[`xl/worksheets/sheet${i + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${widths.length ? `<cols>${widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}<sheetData>${rowsXml}</sheetData>${s.merges?.length ? `<mergeCells count="${s.merges.length}">${s.merges.map(([a, b, c, d]) => `<mergeCell ref="${colName(b)}${a + 1}:${colName(d)}${c + 1}"/>`).join('')}</mergeCells>` : ''}${s.links?.length ? `<hyperlinks>${s.links.map((l) => `<hyperlink ref="${l.cell}" location="${esc(`'${names[l.sheet].replace(/'/g, "''")}'!A1`)}"/>`).join('')}</hyperlinks>` : ''}</worksheet>`;
   });

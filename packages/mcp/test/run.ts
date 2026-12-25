@@ -7,10 +7,11 @@ import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
 import { secureTests } from './secure.js';
+import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc, formulaTableDoc, glyphNumbersDoc, manyTablesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { ebcdicDoc, formulaTableDoc, glyphNumbersDoc, manyTablesDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1483,6 +1484,15 @@ async function main() {
   check(fx[1]?.rows.length === 7 && fx[1].rows[1].join('|') === 'Class 10|120|11\n210|12\n220|13\n230|14\n240' && fx[1].rows[2].join('|') === 'Class 20|130||||' && !!fx[1].merges?.some((m) => m.join() === '1,2,3,2'), `a pair beside three rows stays one cell over them: ${JSON.stringify(fx[1])}`);
   await call('close_document', {});
 
+  // what stands over a table is not always its name; the signs of an equation font are read as what they show
+  await fs.writeFile(path.join(out, 'adsiz.pdf'), await notNamesDoc());
+  await call('open_pdf', { path: 'adsiz.pdf' });
+  const nn = ((await call('extract_tables', {})).data as any).tables as { title?: string; rows: string[][] }[];
+  check(nn.length === 2 && nn.every((t) => !t.title && t.rows.length === 4), `a letter of a drawing and a footnote are no names: ${JSON.stringify(nn.map((t) => t.title ?? null))}`);
+  await call('fix_text_encoding', { ocr: false });
+  check(((await call('get_text', {})).text).includes('\u00d7'), 'the times sign of an equation font reads as \u00d7, not as #');
+  await call('close_document', {});
+
   // a workbook of many tables begins with a list of them
   await fs.writeFile(path.join(out, 'cok-tablo.pdf'), await manyTablesDoc());
   await call('open_pdf', { path: 'cok-tablo.pdf' });
@@ -1800,6 +1810,7 @@ async function main() {
   await call('close_document', { doc: 'etiket.pdf' });
 
   await secureTests(call, check, ctx, out);
+  await hostileTests(check, ctx.engine!);
   await cleanSecTests(call, check, ctx, out);
   await sigSecTests(call, check, ctx, out);
   await roadmapTests(call, check, ctx, out);

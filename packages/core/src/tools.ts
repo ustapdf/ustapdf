@@ -379,8 +379,10 @@ export const tools: ToolDef[] = [
       }
       const info = probe.encrypted ? await document.getInfo(bytes) : probe.info;
       const damage = await checkDamage(ctx, bytes, info.pageCount, a.path);
-      // text that copies as garbage (fonts without a character map): a quick look, no OCR; big files skipped
-      const brokenText = !restricted && !!ctx.engine && bytes.length < 30e6 && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes);
+      // text that copies as garbage (fonts without a character map): a quick look, no OCR. The file is parsed
+      // already; a big one that is not (it was decrypted here) is not parsed a second time for this
+      const parsed = probe.encrypted ? undefined : probe.parsed;
+      const brokenText = !restricted && !!ctx.engine && (!!parsed || bytes.length < 30e6) && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes, parsed);
       // pages without text but with something drawn on them: a scan
       // every page is read (a sample would miss a scan between two pages read); a host that finishes later reads the first ones here
       const scanned = brokenText ? undefined : await scan.scannedPages(ctx.engine, bytes, info.pageCount, { to: ctx.scanAtOpen });
@@ -393,7 +395,7 @@ export const tools: ToolDef[] = [
         r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${may.length ? `; ${may.join(', ')}, and it stays protected` : ''}${restricted.copying ? '' : '; its text may not be copied'}. Anything else needs the owner password (decrypt_pdf).`;
       }
       if (brokenText) {
-        r.text += '\n⚠ Its text copies and searches as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements). Next: fix_text_encoding reads the right characters off the page with OCR.';
+        r.text += '\n⚠ Its text copies, searches and extracts as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements, or fonts that write glyph numbers). Next: fix_text_encoding gives them a character map, from the font files where they settle it and otherwise read off the page with OCR; run it before get_text, extract_tables or export_document.';
         r.data = { ...(r.data as object), brokenText: true };
       }
       if (scanned) {
@@ -1715,15 +1717,15 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'fix_text_encoding', title: 'Fix garbled text', category: 'convert', needsEngine: true,
-    description: 'Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". The tool reads the pages with OCR, learns which character every code of those fonts is, and adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.',
+    description: 'Make text that copies, searches or extracts as garbage read correctly, when the page itself looks right. Some fonts do not say which character each code is (no ToUnicode map, meaningless glyph names, custom code layouts; typical of mainframe bank statements in IBM EBCDIC): copying "TALIMAT" gives "ãÁÓÉÔÁã". Others write glyph numbers in place of characters (composite fonts with Identity encoding and no map): "Natural" copies as "1DWXUDO" and digits vanish. Where the font file settles what each code is (its cmap table, or the standard order of its glyphs) the map is taken from it, with no OCR; otherwise the tool reads the pages with OCR and learns which character every code of those fonts is. It adds the missing character maps; the page looks exactly the same. Works for any code layout and language (lang: tesseract codes, default "tur+eng"). Fonts that already read correctly are left alone unless force.',
     input: z.object({ doc, lang: z.string().optional(), pages: z.number().int().min(1).max(20).optional().describe('Pages read with OCR first (default 3); up to as many more are read where unknown characters remain'), ocr: z.boolean().optional().describe('false: no OCR, only known code tables (EBCDIC); fast but cannot learn custom codes'), force: z.boolean().optional() }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const fix = await textenc.fixTextEncoding(ctx.engine!, d.bytes, { lang: a.lang, maxPages: a.pages ?? 3, force: a.force, ocr: a.ocr });
       if (!fix) return { text: 'Nothing to fix: the text of this document already reads correctly (or no font lacks a character map). Use force to check every such font anyway.', data: { fixed: false } };
-      const r = await change(ctx, a.doc, 'Fix garbled text', async () => fix.bytes, `${fix.fonts} font(s): ${fix.learned} character(s) read with OCR${fix.guessed ? `, ${fix.guessed} from the ${fix.layout} table` : ''}${fix.unknown ? `, ${fix.unknown} code(s) not seen on the pages read` : ''}`);
+      const r = await change(ctx, a.doc, 'Fix garbled text', async () => fix.bytes, `${fix.fonts} font(s): ${fix.known ? `${fix.known} character(s) from the fonts' own glyph tables, ` : ''}${fix.learned} character(s) read with OCR${fix.guessed ? `, ${fix.guessed} from the ${fix.layout} table` : ''}${fix.unknown ? `, ${fix.unknown} code(s) not seen on the pages read` : ''}`);
       r.text += '\nCheck with get_text or search_text.';
-      r.data = { ...(r.data as object), fixed: true, fonts: fix.fonts, learned: fix.learned, guessed: fix.guessed, unknown: fix.unknown, layout: fix.layout, pagesRead: fix.pagesRead };
+      r.data = { ...(r.data as object), fixed: true, fonts: fix.fonts, known: fix.known, learned: fix.learned, guessed: fix.guessed, unknown: fix.unknown, layout: fix.layout, pagesRead: fix.pagesRead };
       return r;
     },
   }),
@@ -1942,7 +1944,7 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- structure & export */
   tool({
     name: 'extract_tables', title: 'Extract tables', category: 'inspect', needsEngine: true, output: { param: 'path', ext: 'xlsx' },
-    description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table), .csv or .md. Works on digital PDFs; for scans run ocr first.',
+    description: 'Detect tables in the text of pages (aligned columns) and return them as rows of cells. Optionally save them as .xlsx (one sheet per table; ten tables or more also get a first sheet that lists them with links), .csv or .md. Works on digital PDFs; for scans run ocr first.',
     input: z.object({ overwrite: replaceArg, doc, pages: pagesSel(), path: z.string().optional().describe('Save to .xlsx / .csv / .md / .json (optional)'), maxRows: z.number().int().min(1).optional().describe('Rows shown per table in the reply (default 40)') }),
     annotations: { readOnly: true },
     async run(a, ctx) {
@@ -1952,7 +1954,7 @@ export const tools: ToolDef[] = [
       const xr: { asText?: string[] } = {};
       if (a.path) {
         const ext = a.path.toLowerCase().split('.').pop();
-        const out = ext === 'xlsx' ? structure.toXlsx(tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows })), xr)
+        const out = ext === 'xlsx' ? structure.toXlsx(structure.tableSheets(tables), xr)
           : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows)).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
         saved = `\nSaved → ${await needFiles(ctx).write(a.path, out)}`;
         if (xr.asText?.length) saved += `\n${unsureNumbers(xr.asText)}`;
@@ -1984,14 +1986,14 @@ export const tools: ToolDef[] = [
       }
       if (a.format === 'xlsx') {
         const tables = await structure.extractTables(ctx.engine, d.bytes, a.pages);
-        const sheets = tables.length ? tables.map((t, i) => ({ name: `p${t.page} table ${i + 1}`, rows: t.rows }))
+        const sheets: structure.XlsxSheet[] = tables.length ? structure.tableSheets(tables)
           : [{ name: 'Text', rows: (await eng.extractText(ctx.engine, d.bytes, a.pages)).flatMap((p) => p.text.split('\n').map((l) => [l])) }];
         const xr: { asText?: string[] } = {};
         const xlsx = structure.toXlsx(sheets, xr);
         const p = await needFiles(ctx).write(a.path ?? `${base}.xlsx`, xlsx);
         const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: tables.length ? 'kept' : 'partly', editing: 'kept', lost: tables.length ? ['outsideTables', 'images'] : ['layout', 'images'] };
-        withMeasure(quality, tables.length ? await pdfText(ctx, d.bytes, a.pages) : await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length } : undefined);
-        return { text: `Wrote ${sheets.length} sheet(s) → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
+        withMeasure(quality, tables.length ? await pdfText(ctx, d.bytes, a.pages) : await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length - (sheets.length - tables.length) } : undefined);
+        return { text: `Wrote ${sheets.length} sheet(s)${sheets.length > tables.length && tables.length ? ' (the first lists the tables)' : ''} → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
       }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
       // rebuilt from the text: it reads and edits like a document, but does not look like the page

@@ -399,7 +399,7 @@
     "tsaCleared": "The default time-stamp server will be used",
     "activity": "Log",
     "t_field": "Draw field",
-    "brokenText": "Text in this document copies and searches as garbage: some fonts do not say which character each code is. UstaPDF can read the characters off the page with OCR and fix it; the page looks the same.",
+    "brokenText": "Text in this document copies and searches as garbage: some fonts do not say which character each code is. UstaPDF can fix it (the characters are taken from the font files, or read off the page with OCR where needed); the page looks the same. Text and tables extracted before the fix come out as garbage too.",
     "brokenTextTitle": "Text copies as garbage",
     "fixText": "Fix text",
     "notNow": "Not now",

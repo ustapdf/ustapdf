@@ -57,7 +57,8 @@ const CATS: Record<Cat, Group[]> = {
       { act: 'zout', label: t.zoomOut, tip: 'Ctrl −', icon: 'zoomOut', run: () => setZoom(app.zoom / 1.2), off: none },
     ] },
     { title: t.g_layout, items: [
-      { act: 'turnr', label: t.turnView, icon: 'rotr', big: true, tip: t.turnViewTip, run: () => turnView(90), on: () => app.viewRot !== 0, off: none },
+      { act: 'turnl', label: t.turnViewL, icon: 'rotl', big: true, tip: t.turnViewTip, run: () => turnView(-90), on: () => app.viewRot === 270, off: none },
+      { act: 'turnr', label: t.turnViewR, icon: 'rotr', big: true, tip: t.turnViewTip, run: () => turnView(90), on: () => app.viewRot === 90 || app.viewRot === 180, off: none },
       ...LAYOUTS.map(([k, ic, label]) => ({ act: k, label, icon: ic, run: () => setLayout(k), on: () => app.layout === k })),
     ] },
     { title: t.g_show, items: [

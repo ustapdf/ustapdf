@@ -9,6 +9,7 @@ import { ctx, engine, files, ws } from './host';
 import { lang, t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
 import { showPanel, showResult } from './panels';
+import { reportProblem } from './report';
 import { compareDocs, compareOpen } from './compare';
 import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
 export type { Scanned } from './scan-offer';
@@ -104,7 +105,7 @@ async function readScan(mode: 'searchable' | 'editable', pages?: string) {
 
 /* ------------------------------------------------------------------ what a conversion kept */
 
-const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '✕', unknown: '?' };
+const MARK: Record<string, string> = { kept: '✓', partly: '◐', 'not kept': '–', unknown: '?' };
 
 /** The report of a conversion (looks, text, editing, what was left out), or nothing for other results. */
 export function qualityBox(r: ToolResult): HTMLElement | null {
@@ -143,13 +144,42 @@ function pagesBox(q: ConversionQuality): HTMLElement | null {
     h('div', { class: 'qengine' }, t.convPagesHint));
 }
 
-/** Show the report of a conversion that made a new document or file. */
-export function conversionReport(r: ToolResult) {
-  const box = qualityBox(r);
-  if (!box) return;
+/** The one sentence a user needs after a conversion: all is there, or what to look at. */
+export function conversionNote(q: ConversionQuality): { good: boolean; text: string } {
+  const check = pagesToCheck(q), m = q.measured;
+  if (q.lost.includes('noText')) return { good: false, text: t.lost_noText };
+  if (q.text === 'not kept') return { good: true, text: t.convSayPicture };
+  if (check.length) return { good: false, text: fill(t.convSayPages, { pages: ranges(check.map((p) => p.page)) }) };
+  if (m?.words && m.share < 0.98) return { good: false, text: fill(t.convSayWords, { p: Math.floor(m.share * 100) }) };
+  return { good: true, text: q.looks === 'not kept' ? t.convSayText : t.convSayGood };
+}
+
+/** What to show after a conversion: a title, one sentence, the details folded, and what can be done with the file. */
+export function conversionResult(r: ToolResult): { title: string; body: HTMLElement; actions: { label: string; primary?: boolean; onClick: () => Promise<false> }[] } | undefined {
+  const box = r.isError ? null : qualityBox(r);
+  if (!box) return undefined;
+  const d = r.data as { path?: string; quality: ConversionQuality; warnings?: string[] }, q = d.quality;
+  const file = d.path ?? '', ext = /\.([a-z]+)$/i.exec(file)?.[1].toLowerCase() ?? '';
+  const title = fill(t.convReady, { kind: ({ docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint' } as Record<string, string>)[ext] ?? (ext ? ext.toUpperCase() : 'PDF') });
+  const said = conversionNote(q);
   // the report as text, for a note or a message: what the window says, in the user's language
   const copy = () => { void navigator.clipboard.writeText(`${t.convTitle}\n${box.innerText}`).then(() => toast(t.convCopied), () => toast(t.convCopyFailed, true)); return false; };
-  void modal(t.convTitle, box, [{ label: t.convCopy, onClick: copy }, { label: t.close, primary: true }]);
+  // a file saved by the desktop program can be opened from here
+  const saved = !!desktop?.openWritten && /[\\/]/.test(file);
+  const open = async (how: 'open' | 'show') => { if (!await desktop!.openWritten!(file, how).catch(() => false)) { toast(t.convCannotOpen, true); } return false as const; }; // the window stays: the file may be opened and shown
+  const body = h('div', { class: 'convdone' },
+    file && saved ? h('div', { class: 'convfile' }, file.split(/[\\/]/).pop()!) : null,
+    h('p', { class: said.good ? 'convgood' : 'convwarn' }, said.text),
+    h('details', {}, h('summary', {}, t.convDetails), box, h('div', { class: 'row' }, h('button', { type: 'button', onclick: copy }, t.convCopy), h('button', { type: 'button', onclick: () => reportProblem({ tool: `export ${ext}`, message: said.text }) }, t.repButton))));
+  const opens = ['docx', 'xlsx', 'pptx', 'pdf'].includes(ext);
+  const actions = saved ? [{ label: t.convShow, primary: !opens, onClick: () => open('show') }, ...(opens ? [{ label: t.convOpen, primary: true, onClick: () => open('open') }] : [])] : [];
+  return { title, body, actions };
+}
+
+/** Show the report of a conversion that made a new document or file. */
+export function conversionReport(r: ToolResult) {
+  const c = conversionResult(r);
+  if (c) void modal(c.title, c.body, [{ label: t.close, primary: !c.actions.length }, ...c.actions]);
 }
 
 /* ------------------------------------------------------------------ what a text edit did */

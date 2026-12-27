@@ -21,9 +21,9 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<s
 }
 
 let toastTimer: any;
-export function toast(msg: string, err = false, ms = 3200) {
+export function toast(msg: string, err = false, ms = 3200, action?: { label: string; run: () => void }) {
   document.querySelector('.toast')?.remove();
-  const el = h('div', { class: `toast${err ? ' err' : ''}` }, msg);
+  const el = h('div', { class: `toast${err ? ' err' : ''}` }, msg, action ? h('button', { type: 'button', class: 'toastbtn', onclick: () => { el.remove(); action.run(); } }, action.label) : '');
   document.body.append(el);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.remove(), err ? ms * 1.8 : ms);
@@ -38,6 +38,10 @@ export function busy(on: boolean) {
 }
 
 /** Run a shared tool from the UI: same code path the AI and MCP clients use. */
+/** What an error message offers besides its words (set by the program: report the problem). */
+let action: ((tool: string, message: string) => { label: string; run: () => void }) | undefined;
+export const onErrorOffer = (f: typeof action) => { action = f; };
+
 export async function run(name: string, args: Record<string, unknown>, o: { quiet?: boolean } = {}): Promise<ToolResult> {
   busy(true);
   try {
@@ -45,7 +49,7 @@ export async function run(name: string, args: Record<string, unknown>, o: { quie
     let r = await call();
     // a restricted document: ask for the owner password, then do what was asked
     if (r.isError && (r.data as any)?.error?.code === 'restricted' && await unlock()) r = await call();
-    if (r.isError) toast(r.text, true);
+    if (r.isError) toast(r.text, true, action ? 6000 : undefined, action?.(name, r.text));
     else if (!o.quiet) toast(r.text.split('\n')[0].replace(/^✓\s*/, '✓ '));
     if (r.signaturesInvalidated) await signatureBroken();
     return r;

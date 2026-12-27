@@ -266,15 +266,16 @@ function cellLines(words: Word[], formula = words.some((w) => w.top !== undefine
 const joinLines = (l: string[]) => l.length > 1 && l.length <= 4 && l.every((t) => isFigure(t) && !/[,;(\/+=×]$/.test(t)) ? l.join('\n') : l.reduce((a, b) => (/\p{L}-$/u.test(a) && /^\p{Ll}/u.test(b) ? a.slice(0, -1) + b : a ? `${a} ${b}` : b), '');
 
 /** The tables whose cells are drawn on the page. */
-export function ruledTables(pt: PageText, why?: (reason: string, rect: Rect) => void): RuledTable[] {
+/** `above`: the edges of the columns of the last table of the page before; a grid with the same columns is that table going on. */
+export function ruledTables(pt: PageText, why?: (reason: string, rect: Rect) => void, above?: number[]): RuledTable[] {
   if (!pt.rules?.length) return [];
   work = 0;
   const out: RuledTable[] = [];
-  try { readRuled(pt, pt.rules, out, why); } catch (e) { if (!(e instanceof TooMuch) && !(e instanceof RangeError)) throw e; } // the tables read so far stay
+  try { readRuled(pt, pt.rules, out, why, above); } catch (e) { if (!(e instanceof TooMuch) && !(e instanceof RangeError)) throw e; } // the tables read so far stay
   return out;
 }
 
-function readRuled(pt: PageText, rules: Rule[], out: RuledTable[], why?: (reason: string, rect: Rect) => void) {
+function readRuled(pt: PageText, rules: Rule[], out: RuledTable[], why?: (reason: string, rect: Rect) => void, above?: number[]) {
   const groups = components(rules), alone = components(rules, 0.3).filter((g) => g.length === 1).map((g) => g[0]);
   for (const group of groups) {
     if (group.length < 4) continue;
@@ -288,12 +289,12 @@ function readRuled(pt: PageText, rules: Rule[], out: RuledTable[], why?: (reason
     const angle = [...by].sort((a, b) => b[1] - a[1])[0][0];
     if (angle < 0) continue;
     const rect = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
-    const t = grid(group, inside, angle, turner(angle, pt.width, pt.height), (r) => why?.(r, rect), alone.filter((r) => r.x1 >= x0 && r.x2 <= x1 && r.y1 >= y0 && r.y2 <= y1));
+    const t = grid(group, inside, angle, turner(angle, pt.width, pt.height), (r) => why?.(r, rect), alone.filter((r) => r.x1 >= x0 && r.x2 <= x1 && r.y1 >= y0 && r.y2 <= y1), [], 0, undefined, above);
     if (t) out.push({ rect, angle, ...t });
   }
 }
 
-function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number, y: number) => [number, number], no: (reason: string) => void, alone: Rule[] = [], added: Rule[] = [], round = 0, pairs = new Set<string>()): Pick<RuledTable, 'rows' | 'cols' | 'bands' | 'merges'> | undefined {
+function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number, y: number) => [number, number], no: (reason: string) => void, alone: Rule[] = [], added: Rule[] = [], round = 0, pairs = new Set<string>(), above?: number[]): Pick<RuledTable, 'rows' | 'cols' | 'bands' | 'merges'> | undefined {
   const H: Seg[] = [], V: Seg[] = [];
   for (const r of group) {
     const [ax, ay] = turn(r.x1, r.y1), [bx, by] = turn(r.x2, r.y2);
@@ -409,7 +410,10 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
   const odd = real.filter(([, b]) => b.n !== (b.r1 - b.r0 + 1) * (b.c1 - b.c0 + 1)).length;
   if (odd > real.length * 0.1) return void no('its spaces are no rectangles: a drawing');
   const full = real.filter(([k]) => cells.has(k)).length;
-  if (full < 3 || full < real.length * 0.35) return void no('most cells are empty: a drawing or graph paper');
+  // a table to be filled in: empty cells, but near its top a row in which every column has its heading
+  const headed = () => nc >= 3 && nr >= 3 && [0, 1, 2].some((r) => r < nr - 1 && Array.from({ length: nc }, (_, c) => cells.has(root(r * nc + c))).filter(Boolean).length >= nc * 0.9 && new Set(Array.from({ length: nc }, (_, c) => root(r * nc + c))).size >= 3);
+  const goesOn = !!above && nc >= 3 && full > 0 && above.length === xs.length && xs.every((x, k) => Math.abs(x - above[k]) < 2.5);
+  if (!goesOn && (full < 3 || (full < real.length * 0.35 && !headed()))) return void no('most cells are empty: a drawing or graph paper');
 
   // Columns the rules leave together (a pair of limits under one heading): white space that the figures of
   // nearly every line of the column share, wider than a word space, parts them.
@@ -528,7 +532,7 @@ function grid(group: Rule[], items: TextItem[], angle: number, turn: (x: number,
       if (y > y0 - size && y < y1 + size) more.push({ x1: xs[t.b.c0], x2: xs[t.b.c1 + 1], y1: at ?? y, y2: at ?? y });
     }
   }
-  if (more.length && round < 6) return grid(group, items, angle, turn, no, alone, [...added, ...more], round + 1, pairs); // the grid again, with those borders in it
+  if (more.length && round < 6) return grid(group, items, angle, turn, no, alone, [...added, ...more], round + 1, pairs, above); // the grid again, with those borders in it
 
   // rows; a stretch without row borders is cut where its columns share lines of text
   const byBand = Array.from({ length: nr }, () => [] as { c: number; lines: { base: number; text: string }[]; tall: boolean }[]);

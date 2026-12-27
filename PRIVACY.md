@@ -1,6 +1,6 @@
 # Privacy / Gizlilik
 
-*Last updated: 24 December 2026. Applies to the UstaPDF desktop application (including the Microsoft Store package), the editor in the browser, the Android app, the MCP server and the command line.*
+*Last updated: 28 December 2026. Applies to the UstaPDF desktop application (including the Microsoft Store package), the editor in the browser, the Android app, the MCP server and the command line.*
 
 ## Summary
 
@@ -17,6 +17,7 @@ UstaPDF connects to the network only in the cases listed below. In each of them 
 | **Time-stamp** (RFC 3161) | A hash of the document, never the document | The time-stamp server you chose (DigiCert by default) | When you sign with a time-stamp or add a document time-stamp |
 | **Long-term validation, signature checks** | A request for certificate revocation data (OCSP/CRL) | The addresses written in the certificates | When you add LTV data or verify a signature |
 | **OCR in the editor** | A request for the OCR engine and language data. The page being read is not sent | A public content delivery network | The first time you use OCR for a language |
+| **Report a problem** | The text you see and can change: what you wrote, the version, the kind of operating system, the action used and the program's error message (quotations, file names, folders, addresses and long numbers are taken out). Your document is not attached | As you choose: the project's e-mail address (with your own e-mail program) or a public GitHub page | Only when you send it yourself; the program sends nothing on its own |
 | **veraPDF / Java** (MCP server) | A download request | Maven Central, Adoptium | Once, on the first PDF/A or PDF/UA validation. The desktop application carries veraPDF inside it |
 
 As with any connection, the service you connect to sees your IP address. What those services do with a request is governed by their own privacy policies.
@@ -46,7 +47,7 @@ Changes to this text are recorded in the history of this file. Questions: open a
 
 # Gizlilik (Türkçe)
 
-*Son güncelleme: 24 Aralık 2026. UstaPDF masaüstü uygulaması (Microsoft Store paketi dahil), tarayıcıdaki editör, Android uygulaması, MCP sunucusu ve komut satırı için geçerlidir.*
+*Son güncelleme: 28 Aralık 2026. UstaPDF masaüstü uygulaması (Microsoft Store paketi dahil), tarayıcıdaki editör, Android uygulaması, MCP sunucusu ve komut satırı için geçerlidir.*
 
 ## Özet
 
@@ -63,6 +64,7 @@ UstaPDF ağa yalnızca aşağıdaki durumlarda bağlanır. Her birinde bağlant�
 | **Zaman damgası** (RFC 3161) | Belgenin özeti (hash); belgenin kendisi asla | Seçtiğiniz zaman damgası sunucusuna (varsayılan DigiCert) | Zaman damgalı imza attığınızda ya da belge zaman damgası eklediğinizde |
 | **Uzun süreli doğrulama, imza denetimi** | Sertifika iptal bilgisi (OCSP/CRL) isteği | Sertifikalarda yazan adreslere | LTV bilgisi eklediğinizde ya da imza doğruladığınızda |
 | **Editörde OCR** | OCR motoru ve dil verisi için bir istek. Okunan sayfa gönderilmez | Herkese açık bir içerik dağıtım ağına | Bir dil için OCR'ı ilk kullandığınızda |
+| **Sorun bildir** | Gördüğünüz ve değiştirebildiğiniz metin: ne yazdıysanız, sürüm, işletim sisteminin türü, kullanılan işlem ve programın hata iletisi (alıntılar, dosya adları, klasörler, adresler ve uzun sayılar çıkarılır). Belgeniz eklenmez | Seçiminize göre proje e-postası (kendi e-posta programınızla) ya da herkese açık GitHub sayfası | Yalnızca siz gönderdiğinizde; program kendiliğinden hiçbir şey göndermez |
 | **veraPDF / Java** (MCP sunucusu) | İndirme isteği | Maven Central, Adoptium | İlk PDF/A ya da PDF/UA doğrulamasında bir kez. Masaüstü uygulamasında veraPDF içinde gelir |
 
 Her bağlantıda olduğu gibi, bağlandığınız hizmet IP adresinizi görür. Bu hizmetlerin bir istekle ne yaptığı kendi gizlilik politikalarına bağlıdır.

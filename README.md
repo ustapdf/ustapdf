@@ -71,7 +71,7 @@ Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
     - **grafikler:** sütun, çubuk (yığılmış, %100), çizgi, alan, pasta, halka, dağılım
     - **üst ve alt bilgi:** Word'de ilk sayfa ve çift sayfalar için ayrı üst bilgi, `PAGE`/`NUMPAGES` alanları; Excel'de `&P`, `&N`, `&A`, `&D` kodları
     - **dipnotlar:** her dipnot kendi sayfasının altına yazılır; son notlar belgenin sonuna eklenir
-  - **PDF'ten Office:** Word (.docx; başlıklar, paragraflar, listeler, tablolar), Excel (.xlsx; her tablo ayrı sayfa), Markdown, HTML
+  - **PDF'ten Office:** Word (.docx; sayfadaki yazı tipleri, renkler, hizalama, resimler, birleşik ve renkli hücreler, kenar boşluklarıyla), Excel (.xlsx; her tablo ayrı sayfa), Markdown, HTML
   - Tablo çıkarma (JSON, CSV, XLSX, Markdown)
   - Gömülü resimleri özgün çözünürlükte çıkarma (JPEG olduğu gibi, diğerleri saydamlıkla PNG)
   - **PDF/A (arşiv):** 2b, 2u, 3b, 3u. Gömülü olmayan fontların yerine serbestçe dağıtılabilen eşdeğerleri gömülür; JavaScript ve yasak eylemler kaldırılır; sRGB çıktı profili, XMP meta verisi ve dosya kimliği eklenir.
@@ -151,7 +151,7 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 ### Yeni sürüm yayımlama (geliştiriciler için)
 
 1. `packages/core`, `packages/mcp` ve `apps/editor` içindeki `version` alanlarını ve `server.json` dosyasını aynı sürüme getirin (`@ustapdf/mcp`'nin `@ustapdf/core` bağımlılığı da).
-2. `git tag v0.6.5 && git push --tags` komutlarını çalıştırın.
+2. `git tag v0.6.6 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
 
 Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Test sürümleri için `v0.1.0-beta.3` gibi bir etiket yeterlidir: aynı iş akışı Windows, macOS ve Linux kurulumlarını ve tüm `.mcpb` paketlerini bir taslak ön sürüme (pre-release) ekler; npm'e, MCP kayıt defterine ve Store'a hiçbir şey yayımlamaz. Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).

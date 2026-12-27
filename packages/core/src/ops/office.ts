@@ -263,6 +263,9 @@ function docxParagraph(p: XNode, ctx: DocxCtx): Block[] {
           else runs.push({ ...base, text: '\n' });
         } else if (ct === 'drawing' || ct === 'pict' || ct === 'object' || ct === 'AlternateContent') {
           const src = ct === 'AlternateContent' ? (kids(c, 'Choice').find((ch) => find(ch, 'drawing')) ?? kid(c, 'Fallback') ?? c) : c;
+          // the words of a text box stand after the paragraph it hangs on
+          const boxes = findAll(src, 'txbxContent');
+          if (boxes.length) { for (const b of boxes) images.push(...docxBlocks(kids(b), ctx)); continue; }
           const chartRef = findAll(src, 'chart').find((x) => attr(x, 'id'));
           const ext = find(src, 'extent');
           if (chartRef) {

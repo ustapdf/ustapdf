@@ -13,7 +13,7 @@ import { pageFrame, parsePages, PdfToolError, userRegex } from '../util.js';
 import { encodePng } from './binary.js';
 import { load, loadToRead, save } from './common.js';
 import { redact, searchText } from './engineOps.js';
-import { fillColor, invert, pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type GlyphEdit } from './glyphs.js';
+import { coveredGlyphs, fillColor, glyphText, invert, openForms, pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type GlyphEdit } from './glyphs.js';
 import { mul, type Matrix } from './contentstream.js';
 
 function needPixels(engine?: Engine) {
@@ -189,8 +189,74 @@ export interface ReplaceEffects {
   rotated: number;
 }
 
+/** The text that can be seen in an area of the page: without letters lying under a colour painted over them later. */
+export async function visibleText(bytes: Uint8Array, pageNo: number, area: Rect): Promise<string | undefined> {
+  const doc = await loadToRead(bytes), page = doc.getPage(pageNo - 1), pg = pageGlyphs(doc, page), hidden = coveredGlyphs(doc, page, pg);
+  const seen = pg.glyphs.filter((g) => !hidden.has(g) && inArea(g, area) && !pg.shows.get(g.op)?.invisible);
+  return hidden.size && seen.length ? glyphText(pg, seen) : undefined;
+}
+const inArea = (g: Glyph, a: Rect) => g.upright && g.baseline > a.y && g.baseline < a.y + a.height * 1.1 && (g.x0 + g.x1) / 2 > a.x - 1 && (g.x0 + g.x1) / 2 < a.x + a.width + 1;
+
+/** Every place on a line whose letters, left to right (or as written, for a word lying over its neighbour) and spaces apart, are those of a text. */
+function sameLetters(pg: ReturnType<typeof pageGlyphs>, line: Glyph[], text: string): Glyph[][] {
+  const placed = lettersIn(pg, [...line].sort((a, b) => a.x0 - b.x0), text);
+  return placed.length ? placed : lettersIn(pg, [...line].sort((a, b) => a.op - b.op || a.idx - b.idx), text);
+}
+function lettersIn(pg: ReturnType<typeof pageGlyphs>, all: Glyph[], text: string): Glyph[][] {
+  const norm = (t: string) => t.normalize('NFKC').replace(/[\s\u00ad]+/g, ''), target = norm(text), out: Glyph[][] = [];
+  const chars = all.map((g) => norm(pg.shows.get(g.op)?.font.unicode?.(g.code) ?? '\uFFFD'));
+  if (!target) return out;
+  for (let i = 0; i < all.length; i++) {
+    if (!chars[i]) continue;
+    let t = '', k = i;
+    while (k < all.length && t.length < target.length && target.startsWith(t)) t += chars[k++];
+    if (t === target) out.push(all.slice(i, k));
+  }
+  return out;
+}
+
+/** The words of an area as they stand on the page, when reading the file in its own order does not give them (a word drawn later than its neighbours). */
+async function placedHit(bytes: Uint8Array, pageIndex: number, area: Rect, find: string): Promise<Awaited<ReturnType<typeof searchText>>[number] | undefined> {
+  const doc = await loadToRead(bytes), pg = pageGlyphs(doc, doc.getPage(pageIndex));
+  const seen = pg.glyphs.filter((g) => inArea(g, area) && !pg.shows.get(g.op)?.invisible);
+  const hits = seen.length ? sameLetters(pg, seen.filter((g) => Math.abs(g.baseline - seen[0].baseline) < g.size * 0.3), find) : [];
+  if (!hits.length) return undefined;
+  const m = hits[0], x = Math.min(...m.map((g) => g.x0)), x1 = Math.max(...m.map((g) => g.x1)), size = Math.max(...m.map((g) => g.size));
+  const rect = { x, y: m[0].baseline - size * 0.85, width: x1 - x, height: size };
+  return { page: pageIndex + 1, text: find, rects: [rect], runs: [rect], baselines: [m[0].baseline], exact: true, context: find } as Awaited<ReturnType<typeof searchText>>[number];
+}
+
+/** Take out the letters of an area that lie under a colour painted over them: what an earlier edit covered must not be found again. */
+async function dropCovered(e: Engine & { renderPixels: NonNullable<Engine['renderPixels']> }, bytes: Uint8Array, n: number, area: Rect): Promise<Uint8Array> {
+  const without = async (patches: boolean): Promise<Uint8Array | undefined> => {
+    const doc = await load(bytes), page = doc.getPage(n), pg = pageGlyphs(doc, page), by = new Map<number, Glyph[]>(), edit: GlyphEdit = { remove: new Map(), shift: new Map() };
+    for (const g of coveredGlyphs(doc, page, pg, by)) if (inArea(g, area)) { if (!edit.remove.has(g.op)) edit.remove.set(g.op, new Set()); edit.remove.get(g.op)!.add(g.idx); }
+    if (!edit.remove.size) return undefined;
+    // the colour put over them goes too: it would hide what moves there next
+    if (patches) for (const [k, gs] of by) if (gs.every((g) => inArea(g, area))) pg.ops[k] = { op: 'n', operands: [], raw: 'n' };
+    setPageContent(doc, page, rewriteGlyphs(pg, edit));
+    return save(doc);
+  };
+  const clean = await without(true);
+  if (!clean) return bytes;
+  // only when the page looks the same without it (it may have hidden a line or a picture as well)
+  const look = { dpi: 100, region: { x: area.x - 4, y: area.y - 4, width: area.width + 8, height: area.height + 8 }, annotations: false };
+  const a = await e.renderPixels(bytes, n + 1, look), b = await e.renderPixels(clean, n + 1, look);
+  let off = 0;
+  for (let i = 0; i < a.data.length; i += 4) if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) > 60) off++;
+  return a.data.length === b.data.length && off <= 40 ? clean : (await without(false))!;
+}
+
 export async function replaceText(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: ReplaceOptions): Promise<{ bytes: Uint8Array; replaced: number; matches: { page: number; text: string; rect: Rect; font: string; size: number; color: string }[]; effects: ReplaceEffects; note: string }> {
   const e = needPixels(engine);
+  let placed: Awaited<ReturnType<typeof placedHit>>;
+  if (o.area && o.pages && !o.secure) {
+    const list = parsePages(o.pages, (await loadToRead(bytes)).getPageCount());
+    if (list.length === 1) {
+      bytes = await dropCovered(e, bytes, list[0], o.area);
+      if (!o.regex && !o.wholeWord) placed = await placedHit(bytes, list[0], o.area, o.find);
+    }
+  }
   let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? undefined : o.limit });
   if (o.area) {
     const a = o.area;
@@ -198,6 +264,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     hits = hits.filter((h) => h.rects.length && overlap(h.rects[0]))
       .sort((p, q) => Math.abs(p.rects[0].y - a.y) - Math.abs(q.rects[0].y - a.y) || Math.abs(p.rects[0].x - a.x) - Math.abs(q.rects[0].x - a.x))
       .slice(0, o.limit ?? Infinity);
+    if (!hits.length && placed) hits = [placed];
     if (!hits.length) throw new PdfToolError(`"${o.find}" was not found in the given area`, { next: 'check the area with get_text_layout, or call again without area' });
   }
   if (!hits.length) throw new PdfToolError(`"${o.find}" was not found`, { why: 'the text is spelled differently in the file (spaces, hyphenation, letter case), split over lines, or the page is a scan without a text layer', next: 'search_text with a shorter part of it, or get_text to see the exact text; on a scanned page run ocr first (mode editable to edit it)' });
@@ -295,9 +362,11 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const pagesWithJobs = [...new Set(jobs.map((j) => j.page))];
     for (const pn of pagesWithJobs) {
       const page = doc.getPage(pn - 1);
+      const pageJobs = jobs.filter((j) => j.page === pn);
+      const onJob = (g: Glyph) => g.upright && pageJobs.some((j) => Math.abs(g.baseline - j.baseline) < Math.max(1.5, j.size * 0.4) && (g.x0 + g.x1) / 2 > j.rect.x && (g.x0 + g.x1) / 2 < j.rect.x + j.rect.width);
+      openForms(doc, page, onJob);
       const pg = pageGlyphs(doc, page);
       const edit: GlyphEdit = { remove: new Map(), shift: new Map() };
-      const pageJobs = jobs.filter((j) => j.page === pn);
       // glyphs of each job (text-carrying and continuation rects alike)
       const found = new Map<Job, Glyph[]>();
       for (const j of pageJobs) {
@@ -317,6 +386,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
               if (err < bestErr) { bestErr = err; best = line.slice(i, k); }
             }
           }
+          if (!best) for (const m of sameLetters(pg, line, j.oldText)) { const err = Math.abs(m[0].x0 - j.rect.x); if (err < bestErr) { bestErr = err; best = m; } }
           if (best && bestErr < Math.max(40, j.width * 3)) gs = best;
           else if (j.oldLen && gs.length > j.oldLen) {
             let b0 = 0, e0 = Infinity;
@@ -369,7 +439,13 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           prevX1 = g.x1;
           segEnd = Math.max(segEnd, g.x1);
         }
-        let deltas = spans.map((sp) => sp.newW - (sp.x1 - sp.x0));
+        // a word written over the start of the next one (an earlier edit that did not move the line): make room for the space again
+        const blank = (g: Glyph) => !!pg.shows.get(g.op)?.font.isSpace?.(g.code);
+        const room = spans.map((sp) => {
+          const after = line.filter((g) => !sp.gs.has(g) && (g.x0 + g.x1) / 2 >= sp.x1 - 0.1), word = after.find((g) => !blank(g));
+          return word && word.x0 < sp.x1 - 0.1 && after.some((g) => blank(g) && g.x0 < word.x1) ? sp.x1 - word.x0 + size0 * 0.28 : 0;
+        });
+        let deltas = spans.map((sp, i) => sp.newW - (sp.x1 - sp.x0) + room[i]);
         let scale = 1;
         // word spaces after the first match that may be tightened (justified text keeps its edge)
         const spaceCut = new Map<Glyph, number>();
@@ -388,16 +464,16 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           if (deficit > 0.5) {
             const matched = new Set(spans.flatMap((sp) => [...sp.gs]));
             const spaces = line.filter((g) => g.x0 > firstX && g.x1 <= segEnd + 0.1 && !matched.has(g) && !!pg.shows.get(g.op)?.font.isSpace?.(g.code));
-            const room = spaces.reduce((a, g) => a + (g.x1 - g.x0) * 0.45, 0);
-            const take = Math.min(deficit, room);
-            if (take > 0) for (const g of spaces) spaceCut.set(g, ((g.x1 - g.x0) * 0.45 * take) / room);
+            const give = spaces.reduce((a, g) => a + (g.x1 - g.x0) * 0.45, 0);
+            const take = Math.min(deficit, give);
+            if (take > 0) for (const g of spaces) spaceCut.set(g, ((g.x1 - g.x0) * 0.45 * take) / give);
             deficit -= take;
           }
           if (deficit > 0.5) {
             const allowed2 = allowed + [...spaceCut.values()].reduce((a, b) => a + b, 0);
             const oldW = spans.reduce((a, sp) => a + (sp.x1 - sp.x0), 0), newW = spans.reduce((a, sp) => a + sp.newW, 0);
             scale = Math.max(0.85, (oldW + allowed2) / Math.max(1, newW));
-            deltas = spans.map((sp) => sp.newW * scale - (sp.x1 - sp.x0));
+            deltas = spans.map((sp, i) => sp.newW * scale - (sp.x1 - sp.x0) + room[i]);
           }
           if (scale < 0.999 || spaceCut.size) squeezed++;
           const over = deltas.reduce((a, b) => a + b, 0) - [...spaceCut.values()].reduce((a, b) => a + b, 0) - allowed;
@@ -420,7 +496,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           for (const g of line) {
             if (g.x0 < firstX - 0.1 || g.x0 > segEnd + 0.1) continue;
             let d = 0;
-            spans.forEach((sp, i) => { if (g.x0 >= sp.x1 - 0.1) d += deltas[i]; });
+            spans.forEach((sp, i) => { if (!sp.gs.has(g) && (g.x0 + g.x1) / 2 >= sp.x1 - 0.1) d += deltas[i]; });
             d -= cutBefore(g.x0);
             if (d) want.set(g, d);
           }
@@ -460,7 +536,10 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
         const f = pageFrame(page);
         for (const d of draws) {
           const gs = [...(found.get(d.job) ?? [])].sort((p, q) => p.op - q.op || p.idx - q.idx);
-          const at = gs[0];
+          // after anything painted between its letters, so that nothing lies over it
+          let from = 0;
+          for (let i = 1; i < gs.length; i++) if (gs[i].op > gs[i - 1].op + 1 && pg.ops.slice(gs[i - 1].op + 1, gs[i].op).some((x) => /^(f|F|f\*|B|B\*|b|b\*|Do|sh|BI|EI)$/.test(x.op))) from = i;
+          const at = gs[from];
           const info = at ? pg.shows.get(at.op) : undefined;
           const font = await resolveFont(doc, fonts, { family: d.job.family, bold: d.job.bold, italic: d.job.italic }, d.job.text);
           const key = page.node.newFontDictionary('UstaR', font.ref);
@@ -485,7 +564,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       }
     }
   }
-  // fallback (text in form XObjects, Type3 fonts, secure mode…): cover and draw
+  // fallback (text in unusual fonts or see-through forms, secure mode…): cover and draw
   for (const j of jobs) {
     if (handled.has(j)) continue;
     const page = doc.getPage(j.page - 1);
@@ -533,7 +612,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       overflows.length ? `Too long for its line, runs past the column edge: ${overflows.join('; ')} — use a shorter replacement or edit the paragraph with redact + add_text.` : '',
       rotated ? (o.secure ? `⚠ ${rotated} match(es) are in rotated text: the old text was removed with its whole run, but the new text was NOT written there (add it with add_text, rotated).` : `⚠ ${rotated} match(es) are in rotated text and were left as they are (replace_text cannot write rotated text): cover them with whiteout and write the new text with add_text.`) : '',
       scanned ? `${scanned} match(es) are on a scanned page (an invisible OCR layer over an image): the image text was covered with its background colour and the new text drawn on top.` : '',
-      covered > 0 && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (form XObjects / Type3 fonts): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
+      covered > 0 && !o.secure ? `${covered} match(es) are in text UstaPDF cannot edit directly (an unusual font, or a see-through or tagged form XObject): they were covered with their background colour; the old text is still in the file (secure=true removes it).` : '',
     ].filter(Boolean).join(' '),
   };
 }

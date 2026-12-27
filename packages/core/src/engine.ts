@@ -61,7 +61,7 @@ export interface Engine {
   pageCount(bytes: Uint8Array): Promise<number>;
   renderPage(bytes: Uint8Array, page: number, opts?: RenderOptions): Promise<RenderedPage>;
   /** Render to raw RGBA pixels (for comparisons and colour sampling) */
-  renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number }): Promise<PagePixels>;
+  renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number; /** false: the page without its text */ text?: boolean }): Promise<PagePixels>;
   /** Encode raw RGBA pixels as PNG/JPEG */
   encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg' | 'image/webp', quality?: number): Promise<Uint8Array>;
   /** Decode an image file the host understands (WEBP, GIF, AVIF…) to RGBA pixels */
@@ -168,6 +168,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     return doc.getPage(n);
   };
 
+  const { showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText } = pdfjs.OPS, shows = new Set<number>([showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText]);
   let measureCtx: any;
   return {
     ocr: opts.ocr,
@@ -261,7 +262,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       const { canvas, context } = host.create(w, h);
       context.fillStyle = '#ffffff';
       context.fillRect(0, 0, w, h);
-      await page.render({ canvas, canvasContext: context, viewport: vp, annotationMode: o.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE }).promise;
+      await page.render({ canvas, canvasContext: context, viewport: vp, annotationMode: o.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE, ...(o.text === false ? { operationsFilter: (i: number, list: { fnArray: ArrayLike<number> }) => !shows.has(list.fnArray[i]) } : {}) }).promise;
       const img = context.getImageData(0, 0, w, h);
       page.cleanup();
       return { width: w, height: h, data: img.data as Uint8ClampedArray, scale, pageWidth: base.width, pageHeight: base.height, region: reg };

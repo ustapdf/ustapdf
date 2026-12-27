@@ -124,6 +124,8 @@ export interface DesktopApi {
   /** write a file into a chosen folder; returns the path written (unique name unless overwrite) */
   writeInFolder?(folder: string, name: string, data: Uint8Array, overwrite?: boolean): Promise<string>;
   showFolder?(folder: string): Promise<void>;
+  /** open a file this program wrote in this session, or show it in its folder; false: not possible */
+  openWritten?(file: string, how: 'open' | 'show'): Promise<boolean>;
   /** native save dialog for an output file; the path it returns becomes writable for writePath */
   pickSavePath?(o: { name?: string; ext?: string; title?: string }): Promise<string | null>;
   writePath?(file: string, data: Uint8Array): Promise<string>;

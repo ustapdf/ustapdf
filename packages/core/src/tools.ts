@@ -27,6 +27,7 @@ import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
 import * as mail from './ops/mail.js';
 import * as pptx from './ops/pptx.js';
+import * as docx from './ops/docx.js';
 import * as pdfx from './ops/pdfx.js';
 import * as trust from './ops/trust.js';
 import * as textedit from './ops/textedit.js';
@@ -326,7 +327,7 @@ function pagesText(q: ConversionQuality): string {
   return ` Pages to check (${v.length} of ${q.pages.length}): ${v.slice(0, 12).map((p) => `p${p.page} (${p.words ? `${Math.floor((p.kept / p.words) * 100)}% of its words` : 'no text: a scan? run ocr'})`).join(', ')}${v.length > 12 ? ', …' : ''}.`;
 }
 function qualityText(q: ConversionQuality): string {
-  const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', officeLayout: 'details of the Office layout (see the notes)' };
+  const names: Record<string, string> = { noText: 'the PDF has no text to carry over (a scan? run ocr first)', images: 'pictures', layout: 'the exact layout (positions, columns, page breaks)', outsideTables: 'everything outside the tables', vectors: 'drawings and text inside forms stay part of the page picture', fonts: 'fonts missing on the viewing computer are replaced', text: 'the text (each slide is only a picture)', lineBreaks: 'line and page ends (they can fall elsewhere: every program sets text a little differently)', officeLayout: 'details of the Office layout (see the notes)' };
   const m = q.measured;
   const text = m ? `text ${Math.floor(m.share * 100)}% kept (measured: ${m.kept} of ${m.words} words found in the result${m.tablesFound !== undefined ? `; ${m.tablesWritten ?? '?'} of ${m.tablesFound} table(s) written` : ''})${m.words > 20 && m.order !== undefined && m.order < 0.8 ? ` ⚠ order: only ${Math.floor(m.order * 100)}% of neighbouring words are still next to each other (the text was regrouped, e.g. tables or columns read differently)` : ''}${m.parts ? ` · order: ${m.parts} part(s), ${Math.max(1, Math.round((m.moved ?? 0) * 100))}% of the text, stand in another order than the PDF stores its text in. Columns and side notes are often stored in another order than they are read, so this need not be a mistake: check the order` : ''}`
     : q.text === 'unknown' ? 'text and tables: not known (the written file could not be read back to count)' : `text and tables ${q.text} (not measured)`;
@@ -1955,20 +1956,20 @@ export const tools: ToolDef[] = [
       if (a.path) {
         const ext = a.path.toLowerCase().split('.').pop();
         const out = ext === 'xlsx' ? structure.toXlsx(structure.tableSheets(tables), xr)
-          : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows.map((r) => r.map((c) => c.replace(/\n/g, ' '))))).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
+          : new TextEncoder().encode(ext === 'csv' ? tables.map((t) => structure.toCsv(t.rows.map((r) => r.map((c) => c.replace(/\n/g, ' '))))).join('\r\n') : ext === 'json' ? JSON.stringify(tables.map(({ lineIndexes, bands, ...t }) => t), null, 1) : tables.map((t) => `<!-- page ${t.page} -->\n${structure.tableMarkdown(t.rows)}`).join('\n\n'));
         saved = `\nSaved → ${await needFiles(ctx).write(a.path, out)}`;
         if (xr.asText?.length) saved += `\n${unsureNumbers(xr.asText)}`;
       }
       const max = a.maxRows ?? 40;
       return {
         text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : 'No tables found (tables drawn as images need ocr first).',
-        data: { tables: tables.map(({ lineIndexes, ...t }) => t) },
+        data: { tables: tables.map(({ lineIndexes, bands, ...t }) => t) },
       };
     },
   }),
   tool({
     name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
-    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
+    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
     input: z.object({ overwrite: replaceArg, doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
@@ -1995,6 +1996,14 @@ export const tools: ToolDef[] = [
         withMeasure(quality, tables.length ? await pdfText(ctx, d.bytes, a.pages) : await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('xlsx', xlsx), tables.length ? { found: tables.length, written: office.xlsxSheets(xlsx).length - (sheets.length - tables.length) } : undefined);
         return { text: `Wrote ${sheets.length} sheet(s)${sheets.length > tables.length && tables.length ? ' (the first lists the tables)' : ''} → ${p}${tables.length ? '' : ' (no tables found: text lines were exported)'}\n${qualityText(quality)}${xr.asText?.length ? `\n${unsureNumbers(xr.asText)}` : ''}`, data: { path: p, sheets: sheets.length, quality, numbersAsText: xr.asText?.length ?? 0 } };
       }
+      if (a.format === 'docx') {
+        const info = await document.getInfo(d.bytes);
+        const r = await docx.pdfToDocx(ctx.engine, d.bytes, { pages: a.pages, title: info.metadata.title ?? base });
+        const quality: ConversionQuality = { engine: 'built-in converter', looks: 'partly', text: 'kept', editing: 'kept', lost: ['fonts', 'lineBreaks'], found: { headings: r.found.headings, paragraphs: r.found.paragraphs, listItems: r.found.listItems, tables: r.found.tables } };
+        withMeasure(quality, await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('docx', r.docx), { found: r.found.tables, written: measure.tablesIn('docx', r.docx) });
+        const p = await needFiles(ctx).write(a.path ?? `${base}.docx`, r.docx);
+        return { text: `Wrote Word document (${r.found.headings} headings, ${r.found.paragraphs + r.found.listItems} paragraphs, ${r.found.tables} tables, ${r.found.pictures} pictures) → ${p}\n${qualityText(quality)}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, pictures: r.found.pictures, quality, warnings: r.notes } };
+      }
       const blocks = await structure.documentStructure(ctx.engine, d.bytes, a.pages);
       // rebuilt from the text: it reads and edits like a document, but does not look like the page
       const quality: ConversionQuality = { engine: 'built-in converter', looks: 'not kept', text: 'kept', editing: 'kept', lost: ['images', 'layout'] };
@@ -2003,13 +2012,6 @@ export const tools: ToolDef[] = [
       quality.found = { headings: blocks.filter((b) => b.type === 'heading').length, paragraphs: blocks.filter((b) => b.type === 'paragraph' && !b.list).length, listItems: blocks.filter((b) => b.type === 'paragraph' && b.list).length, tables: found };
       const measured = (bytes: Uint8Array) => withMeasure(quality, source, measure.textOfFile(a.format, bytes), { found, written: measure.tablesIn(a.format, bytes) });
       const stats = `${blocks.filter((b) => b.type === 'heading').length} headings, ${blocks.filter((b) => b.type === 'paragraph').length} paragraphs, ${blocks.filter((b) => b.type === 'table').length} tables`;
-      if (a.format === 'docx') {
-        const info = await document.getInfo(d.bytes);
-        const docx = structure.toDocx(blocks, { title: info.metadata.title ?? base, pageWidthPt: info.pages[0]?.width, pageHeightPt: info.pages[0]?.height });
-        const p = await needFiles(ctx).write(a.path ?? `${base}.docx`, docx);
-        measured(docx);
-        return { text: `Wrote Word document (${stats}) → ${p}\n${qualityText(quality)}`, data: { path: p, quality } };
-      }
       const textOut = a.format === 'md' ? structure.toMarkdown(blocks) : structure.toHtml(blocks, base);
       if (a.path || (!a.maxChars && textOut.length > 60000 && ctx.files)) {
         const out = new TextEncoder().encode(textOut);

@@ -4,7 +4,7 @@
  * rest of a line while every other byte of the stream stays as it was.
  *
  * Supported fonts: simple fonts (Type1, TrueType, MMType1, standard 14 without /Widths) and
- * Type0 with Identity-H. Text in other fonts (Type3, other CMaps, vertical) is reported as
+ * Type3 and Type0 with Identity-H. Text in other fonts (other CMaps, vertical) is reported as
  * "opaque": it is left alone and callers fall back to covering it.
  */
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFPage, PDFRawStream, PDFRef, PDFStream, decodePDFRawStream } from '@cantoo/pdf-lib';
@@ -19,7 +19,7 @@ const fromLatin1 = (s: string) => { const b = new Uint8Array(s.length); for (let
 
 /* ------------------------------------------------------------------ fonts */
 
-interface FontInfo { bytes: 1 | 2; width: (code: number) => number; ok: boolean; isSpace?: (code: number) => boolean; unicode?: (code: number) => string | undefined }
+interface FontInfo { bytes: 1 | 2; width: (code: number) => number; ok: boolean; /** letters are free drawings (Type3): they can reach past their width */ drawn?: boolean; isSpace?: (code: number) => boolean; unicode?: (code: number) => string | undefined }
 
 /** ToUnicode CMap: code → text. */
 function toUnicode(font: PDFDict): Map<number, string> | undefined {
@@ -46,7 +46,7 @@ function toUnicode(font: PDFDict): Map<number, string> | undefined {
 }
 
 const SPACE = /^[\s\u00a0\u3000]$/;
-const NAME_UNI = (() => { const m = new Map<string, string>(); for (const cp of Encodings.WinAnsi.supportedCodePoints) m.set(Encodings.WinAnsi.encodeUnicodeCodePoint(cp).name, String.fromCodePoint(cp)); return m; })();
+const NAME_UNI = (() => { const m = new Map<string, string>(); for (const cp of Encodings.WinAnsi.supportedCodePoints) { const n = Encodings.WinAnsi.encodeUnicodeCodePoint(cp).name; if (cp !== 0xa0 && cp !== 0xad || !m.has(n)) m.set(n, String.fromCodePoint(cp)); } return m; })();
 const glyphNameText = (n: string | undefined) => {
   if (!n) return undefined;
   const u = /^uni([0-9A-F]{4})$/i.exec(n) ?? /^u([0-9A-F]{4,6})$/i.exec(n);
@@ -102,7 +102,15 @@ export function fontInfo(doc: PDFDocument, font: PDFDict | undefined): FontInfo 
     const tu = toUnicode(font);
     return { bytes: 2, width: (c) => (widths.get(c) ?? dw) / 1000, ok: true, isSpace: (c) => SPACE.test(tu?.get(c) ?? ''), unicode: (c) => tu?.get(c) };
   }
-  if (sub === 'Type3') return bad;
+  if (sub === 'Type3') {
+    // glyphs drawn by small procedures: their widths are in the font's own units, which FontMatrix turns into text units
+    const num3 = (v: unknown) => { const x = v instanceof PDFRef ? doc.context.lookup(v) : v; return x instanceof PDFNumber ? x.asNumber() : undefined; };
+    const m = font.lookupMaybe(N('FontMatrix'), PDFArray)?.asArray().map(num3), ws = font.lookupMaybe(N('Widths'), PDFArray)?.asArray().map(num3);
+    if (!ws || !m || !m[0] || m[1] || m[2]) return bad; // no widths, or a slanted or turned font: positions are not known
+    const k = m[0], from = num3(font.get(N('FirstChar'))) ?? 0, tu = toUnicode(font), names = codeNames(doc, font, 'Helvetica');
+    const uni = (c: number) => tu?.get(c) ?? glyphNameText(names.get(c));
+    return { bytes: 1, width: (c) => (ws[c - from] ?? 0) * k, ok: true, drawn: true, isSpace: (c) => SPACE.test(uni(c) ?? ''), unicode: uni };
+  }
   const widthsArr = font.lookupMaybe(N('Widths'), PDFArray);
   const first = (font.lookup(N('FirstChar')) as PDFNumber | undefined)?.asNumber?.() ?? 0;
   const missing = (font.lookupMaybe(N('FontDescriptor'), PDFDict)?.lookup(N('MissingWidth')) as PDFNumber | undefined)?.asNumber?.() ?? 0;
@@ -206,16 +214,19 @@ export function pageContent(doc: PDFDocument, page: PDFPage): string {
 
 /** Walk the page content and compute every glyph position. */
 export function pageGlyphs(doc: PDFDocument, page: PDFPage): PageGlyphs {
-  const ops = parseContent(pageContent(doc, page));
+  return glyphsOf(doc, page, parseContent(pageContent(doc, page)), page.node.Resources());
+}
+
+function glyphsOf(doc: PDFDocument, page: PDFPage, ops: Operation[], resources: PDFDict | undefined): PageGlyphs {
   const frame = pageFrame(page);
-  const fontsDict = page.node.Resources()?.lookupMaybe(N('Font'), PDFDict);
+  const fontsDict = resources?.lookupMaybe(N('Font'), PDFDict);
   const fontCache = new Map<string, FontInfo>();
   const getFont = (name: string) => {
     let f = fontCache.get(name);
     if (!f) { const d = fontsDict?.lookup(N(name)); f = fontInfo(doc, d instanceof PDFDict ? d : undefined); fontCache.set(name, f); }
     return f;
   };
-  const gsDict = page.node.Resources()?.lookupMaybe(N('ExtGState'), PDFDict);
+  const gsDict = resources?.lookupMaybe(N('ExtGState'), PDFDict);
   const gsAlpha = (name: string): number | undefined => {
     const d = gsDict?.lookup(N(name));
     const ca = d instanceof PDFDict ? d.lookup(N('ca')) : undefined;
@@ -409,6 +420,232 @@ function rewriteOp(pg: PageGlyphs, edit: GlyphEdit, op: Operation, k: number, ou
     }
     emit();
   }
+}
+
+/* ------------------------------------------------------------------ what is painted where */
+
+interface Paint {
+  ctm: Matrix;
+  /** nothing makes the painting see-through: full opacity, normal blending, no soft mask */
+  flat: boolean;
+  /** the area painting is limited to, on the displayed page; undefined: not a plain rectangle */
+  clip: Box | undefined;
+  /** the fill is a colour (not a pattern) */
+  solid: boolean;
+}
+interface Box { x0: number; y0: number; x1: number; y1: number }
+
+/** Follow the graphics state through the operations of a page; `rect` is given for a fill of exactly one upright rectangle. */
+function walkPaint(doc: PDFDocument, page: PDFPage, ops: Operation[], see: (k: number, op: Operation, s: Paint, rect?: Box) => void) {
+  const frame = pageFrame(page), states = page.node.Resources()?.lookupMaybe(N('ExtGState'), PDFDict);
+  let s: Paint = { ctm: [...IDENTITY] as Matrix, flat: true, clip: { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 }, solid: true };
+  const stack: Paint[] = [];
+  let path: [number, number][] = [], shapes = 0, straight = true, clipping = false;
+  const boxOf = (): Box | undefined => {
+    if (shapes !== 1 || !straight || path.length < 4 || path.length > 5) return undefined;
+    const q = path.map(([x, y]) => { const u = apply(s.ctm, x, y); return frame.toVisual(u[0], u[1]); });
+    const b = { x0: Math.min(...q.map((v) => v.x)), y0: Math.min(...q.map((v) => v.y)), x1: Math.max(...q.map((v) => v.x)), y1: Math.max(...q.map((v) => v.y)) };
+    const corner = (v: { x: number; y: number }) => (Math.abs(v.x - b.x0) < 0.02 || Math.abs(v.x - b.x1) < 0.02) && (Math.abs(v.y - b.y0) < 0.02 || Math.abs(v.y - b.y1) < 0.02);
+    const far = q.length === 4 || Math.hypot(q[0].x - q[4].x, q[0].y - q[4].y) < 0.02;
+    return far && q.every(corner) && Math.abs(q[0].x - q[2].x) > 0.02 === b.x1 - b.x0 > 0.02 && Math.abs(q[0].y - q[2].y) > 0.02 === b.y1 - b.y0 > 0.02 ? b : undefined;
+  };
+  ops.forEach((op, k) => {
+    const a = op.operands;
+    switch (op.op) {
+      case 'q': stack.push(s); s = { ...s }; return;
+      case 'Q': s = stack.pop() ?? s; return;
+      case 'cm': s.ctm = mul([num(a[0], 1), num(a[1]), num(a[2]), num(a[3], 1), num(a[4]), num(a[5])], s.ctm); return;
+      case 'gs': {
+        const d = states?.lookup(N(a[0]?.text.slice(1) ?? ''));
+        if (!(d instanceof PDFDict)) return;
+        const n = (key: string) => { const v = d.lookup(N(key)); return v instanceof PDFNumber ? v.asNumber() : undefined; };
+        const bm = d.lookup(N('BM')), mask = d.lookup(N('SMask'));
+        const bad = (n('ca') ?? 1) < 1 || (n('CA') ?? 1) < 1 || (bm !== undefined && nameOf(bm) !== 'Normal' && nameOf(bm) !== 'Compatible') || (mask !== undefined && nameOf(mask) !== 'None');
+        // what a state does not mention stays as it was: it is flat again only when everything is said to be plain
+        if (bad) s.flat = false; else if (n('ca') === 1 && n('CA') === 1 && bm !== undefined && mask !== undefined) s.flat = true;
+        return;
+      }
+      case 'cs': s.solid = !/Pattern/.test(op.raw); return;
+      case 'g': case 'rg': case 'k': s.solid = true; return;
+      case 'sc': case 'scn': s.solid = a[a.length - 1]?.kind !== 'name'; return;
+      case 're': { const [x, y, w, h] = [num(a[0]), num(a[1]), num(a[2]), num(a[3])]; shapes++; path = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]; return; }
+      case 'm': shapes++; path = [[num(a[0]), num(a[1])]]; return;
+      case 'l': if (path.length < 8) path.push([num(a[0]), num(a[1])]); return;
+      case 'c': case 'v': case 'y': straight = false; return;
+      case 'h': return;
+      case 'W': case 'W*': clipping = true; return;
+    }
+    if (/^(f|F|f\*|B|B\*|b|b\*|S|s|n)$/.test(op.op)) {
+      const b = boxOf();
+      see(k, op, s, /^[fFBb]/.test(op.op) ? b : undefined);
+      if (clipping) s.clip = b && s.clip ? { x0: Math.max(b.x0, s.clip.x0), y0: Math.max(b.y0, s.clip.y0), x1: Math.min(b.x1, s.clip.x1), y1: Math.min(b.y1, s.clip.y1) } : undefined;
+      path = []; shapes = 0; straight = true; clipping = false;
+      return;
+    }
+    see(k, op, s);
+  });
+}
+
+/**
+ * Glyphs nobody can see: a solid rectangle was painted over them later. An edit that could not take the
+ * old text out leaves such glyphs behind; read together with the text on top they give words that are not on the page.
+ * `by` receives the painting operations and what each of them hides; only patches: not much higher than the text.
+ */
+export function coveredGlyphs(doc: PDFDocument, page: PDFPage, pg: PageGlyphs, by?: Map<number, Glyph[]>): Set<Glyph> {
+  const out = new Set<Glyph>(), over: { k: number; b: Box }[] = [];
+  walkPaint(doc, page, pg.ops, (k, _op, s, r) => {
+    if (!r || !s.flat || !s.solid || !s.clip) return;
+    const b = { x0: Math.max(r.x0, s.clip.x0), y0: Math.max(r.y0, s.clip.y0), x1: Math.min(r.x1, s.clip.x1), y1: Math.min(r.y1, s.clip.y1) };
+    if (b.x1 - b.x0 > 1 && b.y1 - b.y0 > 2) over.push({ k, b });
+  });
+  if (!over.length || pg.glyphs.length * over.length > 5e7) return out;
+  for (const g of pg.glyphs) {
+    if (!g.upright || !g.size) continue;
+    const slack = Math.min(1, g.size * 0.08);
+    for (const { k, b } of over) if (k > g.op && b.x0 <= g.x0 + slack && b.x1 >= g.x1 - slack && b.y0 <= g.baseline - g.size * 0.6 && b.y1 >= g.baseline + slack) {
+      out.add(g);
+      if (!by) break;
+      if (b.y1 - b.y0 < g.size * 2.5) { const l = by.get(k); if (l) l.push(g); else by.set(k, [g]); }
+    }
+  }
+  return out;
+}
+
+/** Text of the glyphs of one line, left to right, with a space where the page leaves one; undefined when a letter is not known. */
+export function glyphText(pg: PageGlyphs, line: Glyph[]): string | undefined {
+  let text = '', end = -Infinity;
+  const blank = (g: Glyph) => !!pg.shows.get(g.op)?.font.isSpace?.(g.code), all = [...line].sort((a, b) => a.x0 - b.x0), letters = all.filter((g) => !blank(g));
+  let next = 0;
+  for (const g of all) {
+    const c = pg.shows.get(g.op)?.font.unicode?.(g.code);
+    if (c === undefined || c === '\uFFFD') return undefined;
+    while (next < letters.length && letters[next].x1 <= g.x0) next++;
+    // a space left lying across a letter is not a space between words
+    if (blank(g) && letters[next] && letters[next].x0 < g.x0 - 0.1 && letters[next].x1 > g.x0 + g.size * 0.05) continue;
+    if (text && !/\s$/.test(text) && !/^\s/.test(c) && g.x0 - end > g.size * 0.2) text += ' ';
+    text += c;
+    end = Math.max(end, g.x1);
+  }
+  return text.normalize('NFKC').replace(/\s+/g, ' ').trim();
+}
+
+/* ------------------------------------------------------------------ text in form XObjects */
+
+/**
+ * Text drawn through a form XObject cannot be changed on the page itself. Where `wanted` finds a glyph of it, the
+ * form's content is written into the page in its place (same matrix, same clipping, its resources under new names):
+ * the page looks the same and the text can be edited like any other. Forms that would then look different
+ * (see-through groups, layers) or lose their tags are left as they are.
+ */
+export function openForms(doc: PDFDocument, page: PDFPage, wanted: (g: Glyph) => boolean): number {
+  // forms can call each other without end: only so many are read, and only so much of them
+  const left: Reading = { forms: 1500, bytes: 40e6 };
+  let opened = 0;
+  for (let round = 0; round < 6; round++) {
+    const res = page.node.Resources(), forms = res?.lookupMaybe(N('XObject'), PDFDict);
+    if (!res || !forms) break;
+    const ops = parseContent(pageContent(doc, page)), swap = new Map<number, string>();
+    let looked = 0;
+    walkPaint(doc, page, ops, (k, op, s) => {
+      if (op.op !== 'Do' || swap.size || ++looked > 2000) return;
+      const form = forms.lookup(N(op.operands[0]?.text.slice(1) ?? ''));
+      if (!(form instanceof PDFStream) || nameOf(form.dict.lookup(N('Subtype'))) !== 'Form') return;
+      const made = inlined(doc, page, res, form, s, wanted, left);
+      if (made) swap.set(k, made);
+    });
+    if (!swap.size || left.bytes < 0) break;
+    setPageContent(doc, page, ops.map((op, k) => swap.get(k) ?? op.raw).join('\n'));
+    opened++;
+  }
+  return opened;
+}
+
+interface Reading { forms: number; bytes: number }
+/** The content of a form, while there is something left of what may be read; else undefined. */
+function readForm(form: PDFStream, left: Reading): string | undefined {
+  if (--left.forms < 0 || left.bytes < 0) return undefined;
+  try {
+    const src = form instanceof PDFRawStream ? latin1(decodePDFRawStream(form).decode()) : latin1(form.getContents());
+    return (left.bytes -= src.length + 2000) < 0 ? undefined : src;
+  } catch { return undefined; }
+}
+
+const NAMED: Record<string, string> = { Tf: 'Font', Do: 'XObject', gs: 'ExtGState', sh: 'Shading', cs: 'ColorSpace', CS: 'ColorSpace', scn: 'Pattern', SCN: 'Pattern', BDC: 'Properties', DP: 'Properties' };
+
+function inlined(doc: PDFDocument, page: PDFPage, res: PDFDict, form: PDFStream, at: Paint, wanted: (g: Glyph) => boolean, left: Reading): string | undefined {
+  const own = form.dict.lookup(N('Resources')), nums = (key: string) => { const a = form.dict.lookup(N(key)); return a instanceof PDFArray ? a.asArray().map((v) => { const x = v instanceof PDFRef ? doc.context.lookup(v) : v; return x instanceof PDFNumber ? x.asNumber() : NaN; }) : undefined; };
+  if (!(own instanceof PDFDict) || form.dict.has(N('OC'))) return undefined;
+  const src = readForm(form, left);
+  if (src === undefined) return undefined;
+  const inner = parseContent(src), m = nums('Matrix') ?? [1, 0, 0, 1, 0, 0], bb = nums('BBox');
+  if (m.length !== 6 || !m.every(Number.isFinite) || !bb || bb.length !== 4 || !bb.every(Number.isFinite)) return undefined;
+  const has = (key: string) => (own.lookupMaybe(N(key), PDFDict)?.keys().length ?? 0) > 0;
+  if (!has('Font') && !has('XObject')) return undefined;
+  // its text, where the form puts it on the page
+  const start = `q ${at.ctm.join(' ')} cm ${m.join(' ')} cm`;
+  const drawn = glyphsOf(doc, page, [...parseContent(start), ...inner], own).glyphs;
+  const deeper = !drawn.some(wanted) && has('XObject') && inner.some((o) => o.op === 'Do') && holds(doc, page, own, [...parseContent(start), ...inner], wanted, 0, left);
+  if (!deeper && !drawn.some(wanted)) return undefined;
+  // would it look the same, and keep its tags?
+  if (form.dict.has(N('Group'))) {
+    if (!at.flat) return undefined;
+    const gs = own.lookupMaybe(N('ExtGState'), PDFDict);
+    for (const key of gs?.keys() ?? []) { const d = gs!.lookup(key), bm = d instanceof PDFDict ? d.lookup(N('BM')) : undefined; if (bm !== undefined && nameOf(bm) !== 'Normal' && nameOf(bm) !== 'Compatible') return undefined; }
+  }
+  if ((form.dict.has(N('StructParents')) || form.dict.has(N('StructParent'))) && inner.some((o) => (o.op === 'BDC') && /MCID/.test(o.raw))) return undefined;
+  let deep = 0;
+  for (const o of inner) { if (o.op === 'q') deep++; else if (o.op === 'Q' && --deep < 0) return undefined; else if ((o.op === 'BI' || o.op === 'EI') && has('ColorSpace')) return undefined; }
+  if (deep) return undefined;
+  // its resources, under names the page does not use
+  const merged = doc.context.obj({}) as PDFDict, names = new Map<string, string>();
+  for (const [key, v] of res.entries()) merged.set(key, v);
+  for (const cat of new Set(Object.values(NAMED))) {
+    const from = own.lookupMaybe(N(cat), PDFDict);
+    if (!from) continue;
+    const to = doc.context.obj({}) as PDFDict;
+    for (const [key, v] of res.lookupMaybe(N(cat), PDFDict)?.entries() ?? []) to.set(key, v);
+    for (const [key, v] of from.entries()) {
+      let n = 1;
+      while (to.has(N(`U${n}${key.decodeText()}`))) n++;
+      const nw = N(`U${n}${key.decodeText()}`);
+      to.set(nw, v);
+      names.set(`${cat} ${key.decodeText()}`, nw.toString());
+    }
+    merged.set(N(cat), to);
+  }
+  page.node.set(N('Resources'), merged);
+  const body = inner.map((o) => {
+    const cat = NAMED[o.op];
+    if (!cat) return o.raw;
+    const i = o.op === 'Tf' || o.operands.length === 1 ? 0 : o.operands.length - 1, x = o.operands[i];
+    const nw = x?.kind === 'name' ? names.get(`${cat} ${N(x.text.slice(1)).decodeText()}`) : undefined;
+    return nw ? [...o.operands.map((y, j) => (j === i ? nw : y.text)), o.op].join(' ') : o.raw;
+  });
+  return `q\n${m.join(' ')} cm\n${bb[0]} ${bb[1]} ${bb[2] - bb[0]} ${bb[3] - bb[1]} re W n\n${body.join('\n')}\nQ`;
+}
+
+/** Whether a form inside these operations draws a wanted glyph. */
+function holds(doc: PDFDocument, page: PDFPage, res: PDFDict, ops: Operation[], wanted: (g: Glyph) => boolean, depth: number, left: Reading): boolean {
+  if (depth > 4) return false;
+  const forms = res.lookupMaybe(N('XObject'), PDFDict);
+  let ctm: Matrix = [...IDENTITY] as Matrix, looked = 0;
+  const stack: Matrix[] = [];
+  for (const op of ops) {
+    const a = op.operands;
+    if (op.op === 'q') stack.push(ctm);
+    else if (op.op === 'Q') ctm = stack.pop() ?? ctm;
+    else if (op.op === 'cm') ctm = mul([num(a[0], 1), num(a[1]), num(a[2]), num(a[3], 1), num(a[4]), num(a[5])], ctm);
+    else if (op.op === 'Do' && ++looked < 200) {
+      const f = forms?.lookup(N(a[0]?.text.slice(1) ?? '')), own = f instanceof PDFStream ? f.dict.lookup(N('Resources')) : undefined;
+      if (!(f instanceof PDFStream) || !(own instanceof PDFDict) || nameOf(f.dict.lookup(N('Subtype'))) !== 'Form') continue;
+      const m = f.dict.lookup(N('Matrix'));
+      const src = readForm(f, left);
+      if (src === undefined) { if (left.forms < 0 || left.bytes < 0) return false; continue; }
+      const all = parseContent(`${ctm.join(' ')} cm ${m instanceof PDFArray ? `${m.asArray().map(String).join(' ')} cm` : ''}\n${src}`);
+      if (glyphsOf(doc, page, all, own).glyphs.some(wanted) || holds(doc, page, own, all, wanted, depth + 1, left)) return true;
+    }
+  }
+  return false;
 }
 
 export function setPageContent(doc: PDFDocument, page: PDFPage, content: string) {

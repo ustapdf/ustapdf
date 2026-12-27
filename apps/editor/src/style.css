@@ -499,7 +499,7 @@ details.tool[open] > summary::after { transform: rotate(90deg); }
 .qmark { font-weight: 700; text-align: center; }
 .q-kept .qmark, .q-kept strong { color: #16794a; }
 .q-partly .qmark, .q-partly strong { color: #a15c00; }
-.q-notkept .qmark, .q-notkept strong { color: var(--danger); }
+.q-notkept .qmark, .q-notkept strong { color: var(--muted); }
 .qlost ul, .quality details ul { margin: 4px 0 0; padding-left: 20px; color: var(--muted); }
 .quality details summary { cursor: pointer; color: var(--muted); }
 .qengine { color: var(--muted); font-size: 12px; }
@@ -696,3 +696,12 @@ ul.tree.comments { padding-left: 0; }
 .splitbody { overflow: auto; padding: 8px 0; display: grid; gap: 8px; justify-items: center; align-content: start; outline: none; }
 .spage { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .spage canvas { width: 100%; height: 100%; display: block; }
+
+/* the result of a conversion, and the problem report */
+.convdone { min-width: min(400px, 80vw); max-width: 520px; }
+.convdone p { margin: 8px 0 12px; font-size: 14px; }
+.convdone .convwarn::before { content: '⚠ '; }
+.convdone summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+.convfile { font-weight: 600; overflow-wrap: anywhere; }
+.reportbox p { max-width: 560px; margin: 6px 0; }
+.toastbtn { margin-left: 12px; padding: 2px 10px; background: transparent; color: inherit; border: 1px solid currentColor; }

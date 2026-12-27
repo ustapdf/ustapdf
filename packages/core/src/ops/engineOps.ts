@@ -346,7 +346,8 @@ function removalPlan(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, r
   const frame = pageFrame(page);
   let pg: PageGlyphs;
   try { pg = pageGlyphs(doc, page); } catch { return 'its content could not be read'; }
-  if (pg.opaque) return 'it has text in a font whose letters cannot be placed';
+  // letters that are free drawings can show more than their place says: not safe enough for removal
+  if (pg.opaque || [...pg.shows.values()].some((s) => s.font.drawn)) return 'it has text in a font whose letters cannot be placed';
   const res = page.node.Resources();
   const xobjects = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
   const props = res?.lookupMaybe(PDFName.of('Properties'), PDFDict);

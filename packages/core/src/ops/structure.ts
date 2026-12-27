@@ -9,7 +9,7 @@ import { levelFractions, ruledTables, type RuledTable } from './ruled.js';
 
 export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean; /** part of the page it belongs to, in reading order: a column, or a stretch of full-width text */ region: number }
 export interface Segment { x0: number; x1: number; text: string; /** the runs it is made of */ items?: TextItem[] }
-export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; /** cells over several rows or columns: first row, first column, last row, last column */ merges?: [number, number, number, number][]; /** what the page calls the table: the line that stands over it */ title?: string; /** …or a line across its columns among its first rows, when the line over it turns out to be a running head */ titleRow?: string; lineIndexes: number[]; /** its text runs sideways: degrees clockwise */ turned?: number; /** x-intervals of the columns */ cols?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
+export interface Table { page: number; rect: Rect; rows: string[][]; columns: number; /** cells over several rows or columns: first row, first column, last row, last column */ merges?: [number, number, number, number][]; /** what the page calls the table: the line that stands over it */ title?: string; /** …or a line across its columns among its first rows, when the line over it turns out to be a running head */ titleRow?: string; lineIndexes: number[]; /** its text runs sideways: degrees clockwise */ turned?: number; /** x-intervals of the columns */ cols?: [number, number][]; /** top and bottom of each row, when lines are drawn between them */ bands?: [number, number][]; /** row index of each entry of lineIndexes */ rowOfLine?: number[] }
 export type DocBlock =
   | { type: 'heading'; level: number; text: string; page: number }
   | { type: 'paragraph'; text: string; page: number; bold?: boolean; italic?: boolean; list?: boolean }
@@ -282,7 +282,7 @@ function fromRules(pt: PageText, t: RuledTable, lines: Line[], keepLines = false
     const y = l.y + l.height / 2, r = t.bands.findIndex(([, b]) => y <= b);
     idx.push(k); rowOfLine.push(r < 0 ? t.rows.length - 1 : r);
   });
-  const out: Table = { page: pt.page, rect: { x: r1(t.rect.x), y: r1(t.rect.y), width: r1(t.rect.width), height: r1(t.rect.height) }, rows: keepLines ? t.rows : t.rows.map((r) => r.map((c) => c.replace(/\n/g, ' '))), columns: t.cols.length, lineIndexes: idx, cols: t.cols, rowOfLine };
+  const out: Table = { page: pt.page, rect: { x: r1(t.rect.x), y: r1(t.rect.y), width: r1(t.rect.width), height: r1(t.rect.height) }, rows: keepLines ? t.rows : t.rows.map((r) => r.map((c) => c.replace(/\n/g, ' '))), columns: t.cols.length, lineIndexes: idx, cols: t.cols, rowOfLine, bands: t.bands };
   if (t.angle) out.turned = t.angle;
   if (t.merges.length) out.merges = t.merges;
   // the lines over it, nearest first (a table set sideways: as the page reads when turned)
@@ -295,10 +295,10 @@ function fromRules(pt: PageText, t: RuledTable, lines: Line[], keepLines = false
 }
 
 /** The tables of one page: those its rules draw, and in the rest of the text those that alignment shows. */
-export function pageTables(page: PageText, keepLines = false): Table[] {
+export function pageTables(page: PageText, keepLines = false, above?: number[]): Table[] {
   const pt = { ...page, items: levelFractions(once(page.items)) };
   const drawings: Rect[] = [];
-  const ruled = ruledTables(pt, (reason, r) => { if (/drawing/.test(reason)) drawings.push(r); });
+  const ruled = ruledTables(pt, (reason, r) => { if (/drawing/.test(reason)) drawings.push(r); }, above);
   const rest = ruled.length ? { ...pt, items: pt.items.filter((i) => !ruled.some((t) => within(i, t.rect))) } : pt;
   const lines = buildLines(rest);
   const out = [...ruled.map((t) => fromRules(pt, t, lines, keepLines)), ...detectTables(rest, lines).filter((t) => holds(t, pt.rules ?? [], drawings))];
@@ -387,9 +387,9 @@ function turnedPage(pt: PageText, q: number): PageText {
  * Find tables: runs of consecutive lines with several cells whose columns line up.
  * Column boundaries are the vertical "rivers" of white space shared by all rows.
  */
-export function detectTables(pt: PageText, lines = buildLines(pt), why?: (reason: string, rows: string[][]) => void): Table[] {
+export function detectTables(pt: PageText, lines = buildLines(pt), why?: (reason: string, rows: string[][]) => void, above?: number[]): Table[] {
   // tables the page draws with rules are read from the rules; their lines are not looked at again
-  const tables: Table[] = ruledTables(pt).filter((t) => !t.angle).map((t) => fromRules(pt, t, lines));
+  const tables: Table[] = ruledTables(pt, undefined, above).filter((t) => !t.angle).map((t) => fromRules(pt, t, lines));
   const taken = new Set(tables.flatMap((t) => t.lineIndexes));
   const segs = lines.map((l, k) => (taken.has(k) ? [] : segmentsOf(l)));
   let i = 0;
@@ -593,6 +593,12 @@ function blockToTable(page: number, lines: Line[], segs: Segment[][], idx: numbe
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
+/** Edges of the columns of the last table of page `page` (counted from 1), when its rules drew it. */
+const columnEdges = (tables: Table[] | undefined, page: number): number[] | undefined => {
+  const t = tables?.[tables.length - 1];
+  return t?.page === page && t.bands && t.cols?.length && !t.turned ? [t.cols[0][0], ...t.cols.map((c) => c[1])] : undefined;
+};
+
 export async function extractTables(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<Table[]> {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
   const n = await engine.pageCount(bytes);
@@ -609,7 +615,7 @@ export async function extractTables(engine: Engine | undefined, bytes: Uint8Arra
   for (const i of wanted) {
     const p = kept.get(i) ?? await engine.pageText(bytes, i + 1, { rules: true });
     kept.delete(i);
-    for (const t of pageTables(running.without(p), true)) out.push(t);
+    for (const t of pageTables(running.without(p), true, columnEdges(out, i))) out.push(t);
   }
   // a line that stands over tables on page after page is the running head of the book, not the name of any of them
   const seen = new Map<string, Set<number>>();
@@ -641,13 +647,16 @@ export async function analysePages(engine: Engine | undefined, bytes: Uint8Array
   for (const i of pageIdx) {
     const pt = await engine.pageText(bytes, i + 1, { fonts: true, rules: true });
     const lines = buildLines(pt);
-    pts.push({ pt, lines, tables: detectTables(pt, lines) });
+    pts.push({ pt, lines, tables: detectTables(pt, lines, undefined, columnEdges(pts[pts.length - 1]?.tables, i)) });
   }
   const body = median(pts.flatMap((p) => p.lines.flatMap((l) => Array(Math.max(1, Math.round(l.text.length / 20))).fill(l.fontSize)))) || 11;
   const headingSizes = [...new Set(pts.flatMap((p) => p.lines.filter((l) => l.fontSize >= body * 1.18 && l.text.length < 140).map((l) => Math.round(l.fontSize))))].sort((a, b) => b - a);
+  // where most of the text is bold, bold does not set a heading apart
+  const prose = pts.flatMap((p) => { const cells = new Set(p.tables.flatMap((t) => t.lineIndexes)); return p.lines.filter((l, k) => !cells.has(k) && l.fontSize < body * 1.18 && /\p{L}{3}/u.test(l.text)); });
+  const boldTells = prose.length < 6 || prose.filter((l) => l.bold).length <= prose.length * 0.5;
   const headingLevel = (l: Line) => {
     if (l.fontSize >= body * 1.18 && l.text.length < 140) return Math.min(6, headingSizes.indexOf(Math.round(l.fontSize)) + 1) || 1;
-    if (l.bold && l.text.length < 90 && !/[.:,;]$/.test(l.text)) return Math.min(6, headingSizes.length + 1);
+    if (l.bold && boldTells && l.text.length < 90 && !/[.:,;]$/.test(l.text)) return Math.min(6, headingSizes.length + 1);
     return 0;
   };
   return { pages: pts, headingLevel };
@@ -749,8 +758,19 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
   // A heading names what follows; it does not run on for sentences. Larger type over several lines that ends
   // as a sentence does (a full stop from two lines on, any sentence end from three; five lines however they
   // end) is text set large: an opening paragraph, a quotation pulled out beside the text. It stays a paragraph.
+  // Bold lines one after the other with nothing under them (an address, the lines of a cover, the entries of a form)
+  // name nothing: from three on they are text that is set bold.
+  const boldOnly = (b: LayoutBlock) => b.type === 'heading' && b.lines.every((k) => lines[k].bold && !headingLevel({ ...lines[k], bold: false }));
+  const listed = new Set<LayoutBlock>();
+  for (let i = 0; i < out.length; i++) {
+    let j = i;
+    while (j < out.length && boldOnly(out[j]) && (out[j] as { level: number }).level === (out[i] as { level: number }).level) j++;
+    if (j - i >= 3) for (let k = i; k < j; k++) listed.add(out[k]);
+    if (j > i) i = j - 1;
+  }
   return out.map((b) => {
     if (b.type !== 'heading') return b;
+    if (listed.has(b)) return { type: 'paragraph' as const, lines: b.lines, list: false };
     // a sentence that goes on in larger or bold type: it begins with a small letter and the line before it, right
     // above, has not ended (the name of a command as a heading also begins small, but stands after a gap or a full stop)
     const first = lines[b.lines[0]], before = lines[b.lines[0] - 1];
@@ -978,34 +998,4 @@ export function toXlsx(sheets: XlsxSheet[], report?: { asText?: string[] }): Uin
     .replace(/<cellXfs count="3">(.*?)<\/cellXfs>/, (_, x) => `<cellXfs count="${3 + formats.length}">${x}${formats.map((_f, k) => `<xf numFmtId="${164 + k}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}</cellXfs>`);
   if (report) report.asText = unsure;
   return zip(files);
-}
-
-/** Editable .docx with real headings, paragraphs, lists and tables. */
-export function toDocx(blocks: DocBlock[], o: { title?: string; pageWidthPt?: number; pageHeightPt?: number } = {}): Uint8Array {
-  const tw = (pt: number) => Math.round(pt * 20);
-  const run = (t: string, rpr = '') => `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
-  const body = blocks.map((b) => {
-    if (b.type === 'heading') return `<w:p><w:pPr><w:pStyle w:val="Heading${Math.min(b.level, 6)}"/></w:pPr>${run(b.text)}</w:p>`;
-    if (b.type === 'paragraph') {
-      const list = b.list ? '<w:pStyle w:val="ListParagraph"/><w:ind w:left="360" w:hanging="360"/>' : '';
-      return `<w:p>${list ? `<w:pPr>${list}</w:pPr>` : ''}${run(b.text, `${b.bold ? '<w:b/>' : ''}${b.italic ? '<w:i/>' : ''}`)}</w:p>`;
-    }
-    if (b.type === 'table') {
-      const cols = Math.max(...b.rows.map((r) => r.length));
-      const border = '<w:top w:val="single" w:sz="4" w:color="999999"/><w:left w:val="single" w:sz="4" w:color="999999"/><w:bottom w:val="single" w:sz="4" w:color="999999"/><w:right w:val="single" w:sz="4" w:color="999999"/><w:insideH w:val="single" w:sz="4" w:color="999999"/><w:insideV w:val="single" w:sz="4" w:color="999999"/>';
-      return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${border}</w:tblBorders></w:tblPr><w:tblGrid>${Array.from({ length: cols }, () => '<w:gridCol/>').join('')}</w:tblGrid>${b.rows.map((r, ri) => `<w:tr>${ri === 0 ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${Array.from({ length: cols }, (_, c) => `<w:tc><w:p>${run(r[c] ?? '', ri === 0 ? '<w:b/>' : '')}</w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl><w:p/>`;
-    }
-    return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
-  }).join('');
-  const W = tw(o.pageWidthPt ?? 595.28), H = tw(o.pageHeightPt ?? 841.89);
-  const sect = `<w:sectPr><w:pgSz w:w="${W}" w:h="${H}"${W > H ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>`;
-  const heading = (n: number, size: number) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="${n === 1 ? 360 : 240}" w:after="120"/><w:outlineLvl w:val="${n - 1}"/></w:pPr><w:rPr><w:b/><w:sz w:val="${size}"/></w:rPr></w:style>`;
-  return zip({
-    '[Content_Types].xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
-    '_rels/.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
-    'docProps/core.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(o.title ?? '')}</dc:title><dc:creator>UstaPDF</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</dcterms:created></cp:coreProperties>`,
-    'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
-    'word/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:lang w:val="tr-TR"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${heading(1, 36)}${heading(2, 30)}${heading(3, 26)}${heading(4, 24)}${heading(5, 22)}${heading(6, 22)}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/></w:style></w:styles>`,
-    'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${body}${sect}</w:body></w:document>`,
-  });
 }

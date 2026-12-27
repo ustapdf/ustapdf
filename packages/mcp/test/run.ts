@@ -11,7 +11,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { ebcdicDoc, formulaTableDoc, glyphNumbersDoc, manyTablesDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, ebcdicDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, looksDoc, manyTablesDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1055,7 +1055,7 @@ async function main() {
         ['text covered in white and written again', true, (_d, p, f) => { base(p, f); p.drawRectangle({ x: 50, y: 690, width: 400, height: 30, color: rgb(1, 1, 1) }); p.drawText(`Dosya numarasi ${SECRET} olarak`, { x: 60, y: 700, size: 12, font: f }); }],
         ['a turned page', true, (_d, p, f) => base(p, f), 90],
         ['a picture under the text', false, async (d, p, f) => { p.drawImage(await d.embedPng(png), { x: 50, y: 690, width: 400, height: 30 }); base(p, f); }],
-        ['an underline', false, (_d, p, f) => { base(p, f); p.drawLine({ start: { x: 60, y: 697 }, end: { x: 400, y: 697 }, thickness: 0.5 }); }],
+        ['an underline', false, (_d, p, f) => { base(p, f); p.drawLine({ start: { x: 60, y: 698 }, end: { x: 400, y: 698 }, thickness: 0.5 }); }],
         ['text inside a placed page', false, async (d, p, f) => { const o = await PDFDocument.create(); const of = await o.embedFont(StandardFonts.Helvetica); o.addPage([300, 40]).drawText(`Ek: ${SECRET}`, { x: 5, y: 15, size: 12, font: of }); const [e] = await d.embedPdf(await o.save()); p.drawText('Sayin yetkili', { x: 60, y: 760, size: 12, font: f }); p.drawPage(e, { x: 60, y: 690 }); }],
       ];
       const wrong: string[] = [];
@@ -1198,6 +1198,20 @@ async function main() {
     check(/"ESKI" \S+ 12pt #ffffff/i.test(w1.text), `white text on a small blue badge stays white: ${w1.text.split('\n')[1]}`);
     const w2 = await call('replace_text', { find: 'gri', replace: 'kul' });
     check(/7pt #9e9e9e/i.test(w2.text), `thin grey text keeps its exact colour: ${w2.text.split('\n')[1]}`);
+    await call('close_document', {});
+  }
+
+  // an edited word is really exchanged, also in letters drawn by procedures and in forms, and a second edit finds the new word only
+  for (const kind of ['type3', 'form', 'covered'] as const) {
+    await fs.writeFile(path.join(out, `zor-${kind}.pdf`), await hardToEditDoc(kind));
+    await call('open_pdf', { path: `zor-${kind}.pdf` });
+    const area = { x: 50, y: 70, width: 300, height: 45 }, was = kind === 'covered' ? '1-FFF' : '1-B';
+    const one = await call('replace_text', { find: was, replace: '1-F', pages: '1', area }), two = await call('replace_text', { find: '1-F', replace: '1-GG', pages: '1', area });
+    const t = (await call('get_text', {})).text;
+    check((one.data as any).effects.direct === 1 && (two.data as any).effects.covered === 0 && (kind === 'covered' ? /1-GG/.test(t) && /Okul\s+Listesi/.test(t) : /Okul\s+1-GG\s+Listesi/.test(t)) && !/1-B|1-F/.test(t), `replace_text (${kind}): the old word is gone and the rest of the line follows: ${t.replace(/\s+/g, ' ')}`);
+    if (kind === 'covered') { const { glyphs } = await import('@ustapdf/core'), { PDFDocument } = await import('@cantoo/pdf-lib'); const d = await PDFDocument.load(ctx.ws.get().bytes), pg = glyphs.pageGlyphs(d, d.getPage(0)); check(glyphs.coveredGlyphs(d, d.getPage(0), pg).size === 0 && !pg.ops.some((x) => x.op === 'f'), 'replace_text (covered): the old patch is taken away with what it hid, so nothing lies over the line'); }
+    if (kind === 'form') check(/Alt yazi/.test(t), 'replace_text (form): the rest of the page keeps its own fonts');
+    check((await call('replace_text', { find: '1-B', replace: 'x', pages: '1', area }, true)).isError === true, `replace_text (${kind}): the old word cannot be found again`);
     await call('close_document', {});
   }
 
@@ -1399,7 +1413,7 @@ async function main() {
 
   // conversions say what they keep
   const qd = await call('export_document', { format: 'docx', path: 'metin.docx' });
-  check((qd.data as any).quality.looks === 'not kept' && (qd.data as any).quality.text === 'kept' && /Not carried over: pictures/.test(qd.text), 'Word export says the layout and pictures are not carried over');
+  check((qd.data as any).quality.looks === 'partly' && (qd.data as any).quality.text === 'kept' && !/pictures/.test(qd.text.split('Not carried over')[1] ?? ''), 'Word export says the look is close, not the same');
   const qm = (qd.data as any).quality.measured;
   check(qm.words > 5 && qm.kept === qm.words && /text 100% kept \(measured: \d+ of \d+ words/.test(qd.text), 'Word export counts the words that reached the file');
   const qi = await call('export_document', { format: 'pptx', slides: 'image', path: 'metin-resim.pptx' });
@@ -1411,6 +1425,35 @@ async function main() {
   check((qc.data as any).quality.engine === 'built-in converter' && (qc.data as any).quality.looks === 'partly' && /Result: looks partly/.test(qc.text), 'Office to PDF names the converter and what it keeps');
   check((qc.data as any).quality.measured?.share === 1, 'Office to PDF finds every word of the source in the PDF');
   await call('close_document', {});
+
+  // Word keeps the look of the page: type, colours, drawings, merged and coloured cells; bold lines are not all headings
+  {
+  await fs.writeFile(path.join(out, 'gorunum.pdf'), await looksDoc());
+  await call('open_pdf', { path: 'gorunum.pdf' });
+  const lt = ((await call('extract_tables', {})).data as any).tables;
+  check(lt.length === 1 && lt[0].rows.length === 14 && lt[0].rows[0].length === 6 && lt[0].rows[0][2] === 'Reading' && lt[0].rows[1][5] === '2.2' && !('bands' in lt[0]), 'a table to be filled in, with two rows of headings, is one table');
+  const lk = await call('export_document', { format: 'docx', path: 'gorunum.docx' });
+  const lkq = (lk.data as any).quality;
+  check(lkq.measured.kept === lkq.measured.words && lkq.found.tables === 1 && lkq.found.headings === 1 && (lk.data as any).pictures === 1, `Word: every word, one table, one drawing and one heading (${JSON.stringify(lkq.found)}, ${lkq.measured.kept}/${lkq.measured.words})`);
+  const lz = binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'gorunum.docx'))));
+  const lx = new TextDecoder().decode(lz.get('word/document.xml')!);
+  check(/w:orient="landscape"/.test(lx) && /w:gridSpan w:val="2"/.test(lx) && (lx.match(/w:vMerge w:val="restart"/g) ?? []).length === 2 && (lx.match(/<w:tblHeader\/>/g) ?? []).length === 2, 'Word: page size, merged cells and both rows of headings');
+  check(/w:fill="0066CC"/.test(lx) && /w:fill="B[23]1A33"/.test(lx) && /w:color w:val="CC0000"/.test(lx) && /Times New Roman/.test(lx), 'Word: colours of cells and text, and the typeface');
+  check(lx.includes('&lt;w:t&gt; &amp; &quot;quotes&quot;') && [...lz.keys()].some((k) => /^word\/media\/image1\.(png|jpeg)$/.test(k)), 'Word: markup in the text stays text; the drawing is a picture');
+  check(![...lz].some(([k, v]) => /\.rels$/.test(k) && /TargetMode|https?:\/\/(?!schemas\.)/.test(new TextDecoder().decode(v))) && ![...lz.keys()].some((k) => /vba|embeddings|activeX/i.test(k)), 'Word: the file links to nothing outside and holds no program');
+  await call('close_document', {});
+  }
+
+  // small files made to keep the program busy: forms that call themselves, a page crowded with everything
+  for (const kind of ['forms', 'page'] as const) {
+    await fs.writeFile(path.join(out, `mesgul-${kind}.pdf`), await busyDoc(kind));
+    await call('open_pdf', { path: `mesgul-${kind}.pdf` });
+    const t0 = Date.now();
+    if (kind === 'forms') await call('replace_text', { find: 'Plain line', replace: 'Changed line', pages: '1', area: { x: 50, y: 120, width: 300, height: 40 } });
+    else await call('export_document', { format: 'docx', path: 'mesgul.docx' });
+    check(Date.now() - t0 < 60000, `a file made to keep the program busy (${kind}) ends in time (${Date.now() - t0} ms)`);
+    await call('close_document', {});
+  }
 
   // text stored in IBM EBCDIC codes (mainframe statements): copies as garbage until fixed
   await fs.writeFile(path.join(out, 'ebcdic.pdf'), await ebcdicDoc());

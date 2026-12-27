@@ -28,6 +28,7 @@ export * as meshio from './ops/meshio.js';
 export * as u3d from './ops/u3d.js';
 export * as structure from './ops/structure.js';
 export * as office from './ops/office.js';
+export * as docx from './ops/docx.js';
 export * as measure from './ops/measure.js';
 export * as scan from './ops/scan.js';
 export * as seal from './ops/seal.js';

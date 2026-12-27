@@ -272,3 +272,82 @@ export async function notNamesDoc(): Promise<Uint8Array> {
   page.node.addContentStream(content);
   return doc.save();
 }
+
+/**
+ * One line of text whose old words cannot be changed as ordinary page text: letters drawn by small procedures
+ * (Type3, one show operator per letter, as browsers print), a line inside a form XObject, and a line on which an
+ * earlier edit covered a word and wrote a wider one over it without moving the rest.
+ */
+export async function hardToEditDoc(kind: 'type3' | 'form' | 'covered'): Promise<Uint8Array> {
+  const d = await PDFDocument.create(), page = d.addPage([595, 842]), ctx = d.context, N = (s: string) => PDFName.of(s);
+  const text = 'Okul 1-B Listesi', codes = [...new Set(text)], w = 1000;
+  const proc = ctx.register(ctx.stream(`${w} 0 100 0 900 1400 d1 100 0 800 1400 re f`)), space = ctx.register(ctx.stream(`${w} 0 0 0 0 0 d1`));
+  const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange ${codes.length} beginbfchar ${codes.map((c, i) => `<${(i + 1).toString(16).padStart(2, '0')}> <${c.charCodeAt(0).toString(16).padStart(4, '0')}>`).join(' ')} endbfchar endcmap end end`;
+  const type3 = ctx.register(ctx.obj({
+    Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, w, 1500], FontMatrix: [1 / 2048, 0, 0, 1 / 2048, 0, 0], FirstChar: 1, LastChar: codes.length, Widths: codes.map(() => w),
+    CharProcs: Object.fromEntries(codes.map((c, i) => [`g${i + 1}`, c === ' ' ? space : proc])), Encoding: { Type: 'Encoding', Differences: [1, ...codes.map((_, i) => N(`g${i + 1}`))] }, Resources: {}, ToUnicode: ctx.register(ctx.stream(cmap)),
+  } as any));
+  const helv = (await d.embedFont('Helvetica')).ref, bold = (await d.embedFont('Helvetica-Bold')).ref;
+  const letters = `BT 1 0 0 1 60 740 Tm /T1 20 Tf ${[...text].map((c) => `<${(codes.indexOf(c) + 1).toString(16).padStart(2, '0')}> Tj ${(w / 2048) * 20} 0 Td`).join(' ')} ET`;
+  if (kind === 'form') {
+    const form = ctx.register(ctx.stream('q 0.1 0.2 0.6 rg BT /F1 20 Tf 10 40 Td (Okul 1-B Listesi) Tj ET Q', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 400, 100], Matrix: [1, 0, 0, 1, 50, 700], Resources: { Font: { F1: helv } } }));
+    // the page has a font of the same name already
+    page.node.set(N('Resources'), ctx.obj({ Font: { F1: bold }, XObject: { X1: form } }));
+    page.node.set(N('Contents'), ctx.register(ctx.stream('q /X1 Do Q BT /F1 12 Tf 60 600 Td (Alt yazi) Tj ET')));
+  } else {
+    page.node.set(N('Resources'), ctx.obj({ Font: { T1: type3, F1: bold } }));
+    // letters are 9.77 wide: "1-B" starts at 60 + 5 * 9.77
+    const cover = kind === 'covered' ? 'q 1 1 1 rg 108.5 734 29.4 24 re f Q BT 0 g /F1 20 Tf 108.8 740 Td (1-FFF) Tj ET' : '';
+    page.node.set(N('Contents'), ctx.register(ctx.stream(`${letters} ${cover}`)));
+  }
+  return d.save({ useObjectStreams: false });
+}
+
+/** A page with everything a Word file has to carry over: coloured type, a drawing, a list to be filled in under two rows of coloured headings, bold lines that are no headings. */
+export async function looksDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const [plain, bold, serif] = [await doc.embedFont(StandardFonts.Helvetica), await doc.embedFont(StandardFonts.HelveticaBold), await doc.embedFont(StandardFonts.TimesRoman)];
+  doc.setTitle('Looks <&> "test"');
+  const p = doc.addPage([842, 595]);
+  p.drawText('Class checklist', { x: 60, y: 540, size: 20, font: bold, color: rgb(0, 0.5, 0.4) });
+  p.drawText('Mark every item with <w:t> & "quotes" as seen.', { x: 60, y: 520, size: 10, font: serif, color: rgb(0.8, 0, 0) });
+  const xs = [60, 100, 260, 340, 420, 500, 580], top = 500, h = 20;
+  const fills = [rgb(0.1, 0.2, 0.3), rgb(0, 0.4, 0.8), rgb(0.7, 0.1, 0.2)];
+  p.drawRectangle({ x: 60, y: top - 2 * h, width: 200, height: 2 * h, color: fills[0] });
+  p.drawRectangle({ x: 260, y: top - h, width: 160, height: h, color: fills[1] });
+  p.drawRectangle({ x: 420, y: top - h, width: 160, height: h, color: fills[2] });
+  const line = (x1: number, y1: number, x2: number, y2: number) => p.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 0.75, color: rgb(0.4, 0.45, 0.5) });
+  const rows = 14;
+  for (let r = 0; r <= rows; r++) line(r === 1 ? 260 : 60, top - r * h, 580, top - r * h);
+  xs.forEach((x, k) => line(x, top - (k === 3 || k === 5 ? h : 0), x, top - rows * h));
+  const w = (t: string, x: number, r: number, f = plain, c = rgb(0, 0, 0)) => p.drawText(t, { x, y: top - r * h - 13, size: 9, font: f, color: c });
+  const white = rgb(1, 1, 1);
+  w('No', 70, 0.5, bold, white); w('Name', 105, 0.5, bold, white); w('Reading', 322, 0, bold, white); w('Writing', 484, 0, bold, white);
+  ['1.1', '1.2', '2.1', '2.2'].forEach((t, k) => w(t, 294 + k * 80, 1, bold));
+  for (let r = 2; r < rows; r++) w(String(r - 1), 76, r);
+  p.drawEllipse({ x: 700, y: 400, xScale: 60, yScale: 40, color: rgb(1, 0.6, 0) });
+  ['Teacher: ____________', 'Principal: ____________', 'Date and place of the meeting', 'Signature of the parent'].forEach((t, k) => p.drawText(t, { x: 60, y: 180 - k * 24, size: 10, font: bold }));
+  return doc.save();
+}
+
+/** A form that draws itself again and again (200 times at every level), and a page full of rules, letters and small drawings: small files made to keep a program busy. */
+export async function busyDoc(kind: 'forms' | 'page'): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica), ctx = doc.context;
+  if (kind === 'forms') {
+    const res = ctx.obj({ Font: { F1: font.ref } }), xo = ctx.obj({}) as any;
+    (res as any).set(PDFName.of('XObject'), xo);
+    const ref = ctx.register(ctx.stream(`BT /F1 9 Tf 10 10 Td (inner) Tj ET ${'/X Do '.repeat(200)}`, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 595, 842], Resources: res }));
+    xo.set(PDFName.of('X'), ref);
+    page.node.setXObject(PDFName.of('X'), ref);
+    page.drawText('Plain line of text', { x: 60, y: 700, size: 12, font });
+    page.node.addContentStream(ctx.register(ctx.stream('q /X Do Q')));
+    return doc.save();
+  }
+  let c = `BT /${page.node.newFontDictionary('Q', font.ref).asString().slice(1)} 8 Tf `;
+  for (let i = 0; i < 12000; i++) c += `1 0 0 1 ${20 + (i % 110) * 5} ${20 + Math.floor(i / 110) * 7} Tm (a${i % 10}) Tj `;
+  c += 'ET 0.4 w ';
+  for (let i = 0; i < 6000; i++) c += `${20 + (i % 60) * 9} ${19 + Math.floor(i / 60) * 7.9} m ${26 + (i % 60) * 9} ${19 + Math.floor(i / 60) * 7.9} l S `;
+  for (let i = 0; i < 3000; i++) c += `${15 + (i % 55) * 10} ${15 + Math.floor(i / 55) * 14} 2 2 re f `;
+  page.node.addContentStream(ctx.register(ctx.stream(c)));
+  return doc.save();
+}

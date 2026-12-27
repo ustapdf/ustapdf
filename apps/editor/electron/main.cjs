@@ -263,7 +263,17 @@ ipcMain.handle('ustapdf:write-path', async (_e, file, data) => {
   const tmp = `${target}.ustapdf-tmp`;
   await fs.writeFile(tmp, Buffer.from(data));
   await fs.rename(tmp, target);
+  written.add(target);
   return target;
+});
+// Open a result, or show it in its folder: only files written here in this session, and only kinds that hold no program.
+const written = new Set();
+const OPENS = new Set(['.docx', '.xlsx', '.pptx', '.pdf']);
+ipcMain.handle('ustapdf:open-written', async (_e, file, how) => {
+  const target = path.resolve(String(file));
+  if (!written.has(target) || !await fs.access(target).then(() => true, () => false)) return false;
+  if (how === 'show') { shell.showItemInFolder(target); return true; }
+  return how === 'open' && OPENS.has(path.extname(target).toLowerCase()) && await shell.openPath(target) === '';
 });
 /** Write one file into a picked folder; an existing name gets " (2)", " (3)"… unless overwrite. */
 ipcMain.handle('ustapdf:write-in-folder', async (_e, folder, name, data, overwrite) => {

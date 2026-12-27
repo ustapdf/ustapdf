@@ -510,7 +510,7 @@ Write the document text to a .txt or .md file.
 
 **Convert PDF to Word / Excel / PowerPoint / Markdown / HTML** · _needs the rendering engine_
 
-Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text. Images and exact layout are not carried over. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.
+Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

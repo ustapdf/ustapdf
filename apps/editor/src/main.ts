@@ -6,7 +6,8 @@ import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, logoSvg, modal, pickFiles, run, toast, unlock } from './ui';
+import { ask, fileBytes, h, icon, logoSvg, modal, onErrorOffer, pickFiles, run, toast, unlock } from './ui';
+import { reportProblem } from './report';
 import { mountSplit } from './split';
 import { applyFit, clearMarks, fitWidth, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
 import { percent, pageBox, setPercent } from './controls';
@@ -39,6 +40,8 @@ import type { Recent } from './recent-list';
 import { textWorkflowStore } from '@ustapdf/core';
 
 ctx.validator = editorValidator;
+// an error message offers to report it; names of open documents stay out of the text
+onErrorOffer((tool, message) => ({ label: t.repButton, run: () => reportProblem({ tool, message, names: ws.list().map((d) => d.name) }) }));
 if (desktop?.pkiHttp) ctx.http = (url, body, type) => desktop!.pkiHttp!(url, body, type);
 // the user's own time-stamp server: only its address is known here, the login is added by the main process
 void desktop?.tsaGet?.().then((x) => { if (x) ctx.tsa = { url: x.url }; }).catch(() => {});

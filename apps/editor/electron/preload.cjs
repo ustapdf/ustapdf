@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('ustapdfDesktop', {
   writePath: (file, data) => ipcRenderer.invoke('ustapdf:write-path', file, data),
   writeInFolder: (folder, name, data, overwrite) => ipcRenderer.invoke('ustapdf:write-in-folder', folder, name, data, overwrite),
   showFolder: (folder) => ipcRenderer.invoke('ustapdf:show-folder', folder),
+  openWritten: (file, how) => ipcRenderer.invoke('ustapdf:open-written', file, how),
   watchReady: () => ipcRenderer.invoke('ustapdf:watch-ready'),
   watchList: () => ipcRenderer.invoke('ustapdf:watch-list'),
   watchAdd: (cfg) => ipcRenderer.invoke('ustapdf:watch-add', cfg),

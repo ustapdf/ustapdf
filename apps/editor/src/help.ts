@@ -4,8 +4,9 @@ import { desktop } from './app';
 import { checkForUpdates } from './update';
 import { defaultAppLine } from './default-app';
 
-declare const __APP_VERSION__: string;
-export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
+import { APP_VERSION } from './version-info';
+import { reportProblem } from './report';
+export { APP_VERSION };
 declare const __APP_BUILD__: string;
 const APP_BUILD = typeof __APP_BUILD__ === 'string' ? __APP_BUILD__ : '';
 
@@ -71,7 +72,7 @@ export function showHelp() {
       h('table', { class: 'keys' }, ...SHORTCUTS.map(([k, a, b]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, tr ? a : b))))),
     section(tr ? 'Sorun mu var?' : 'Something wrong?',
       h('p', {}, tr ? 'Hata bildirmek ya da öneride bulunmak için: ' : 'To report a bug or suggest something: ',
-        link(`${REPO}/issues`, tr ? 'GitHub Issues' : 'GitHub Issues'))),
+        h('button', { type: 'button', onclick: () => reportProblem() }, tr ? 'Sorun bildir…' : 'Report a problem…'), ' ', link(`${REPO}/issues`, tr ? 'Bildirilen sorunlar (GitHub)' : 'Reported problems (GitHub)'))),
   );
   void modal(tr ? 'Yardım' : 'Help', body, [
     { label: tr ? 'Hakkında' : 'About', onClick: () => { setTimeout(showAbout, 0); } },
@@ -92,6 +93,7 @@ export function showAbout() {
       : 'Released under the MIT license. Third-party components (pdf.js, veraPDF and others) keep their own licenses.'),
     h('p', {}, link(REPO, 'github.com/ustapdf/ustapdf'), ' · ', link(`${REPO}/blob/main/LICENSE`, tr ? 'Lisans' : 'License'),
       ' · ', link(`${REPO}/releases`, tr ? 'Sürümler' : 'Releases')),
+    h('p', {}, h('button', { type: 'button', onclick: () => reportProblem() }, tr ? 'Sorun bildir…' : 'Report a problem…')),
     desktop?.updateCheck ? h('p', {},
       h('button', { onclick: () => void checkForUpdates(true) }, tr ? 'Güncellemeleri denetle' : 'Check for updates'), ' ',
       h('label', { class: 'muted' }, h('input', { type: 'checkbox', checked: localStorage.getItem('ustapdf.updates') === 'on', onchange: (e: Event) => localStorage.setItem('ustapdf.updates', (e.target as HTMLInputElement).checked ? 'on' : 'off') }), tr ? ' Yeni sürümü haber ver' : ' Tell me about new versions')) : '',

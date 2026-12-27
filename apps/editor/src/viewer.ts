@@ -1,6 +1,6 @@
 /* Page viewer: lazy pdf.js rendering, selectable text layer, and the direct-manipulation tools. */
 import type { DocEntry, Rect } from '@ustapdf/core';
-import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, toBase64 } from '@ustapdf/core';
+import { annotations, content, dropFakeSpaces, formdetect, forms, model3d as m3d, restrictionsOf, textedit, toBase64 } from '@ustapdf/core';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { ASSET_BASE, engine, pdfjs, ws } from './host';
 import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-tools';
@@ -1104,11 +1104,16 @@ function onEditClick(e: MouseEvent, v: PageView) {
   // a row may cross columns: keep only the segment under the pointer (split at wide gaps)
   const segs = rowSegments(layer, v, row.rect);
   const seg = segs.find((s) => x >= s.rect.x - 2 && x <= s.rect.x + s.rect.width + 2);
-  if (seg?.text) editLines(v, [seg]);
+  if (!seg?.text) return;
+  if (!seg.stacked) return editLines(v, [seg]);
+  // pieces on top of each other: an earlier edit covered old text there; show only what can be seen
+  const doc = activeDoc(), bytes = doc?.bytes;
+  if (!bytes) return;
+  void textedit.visibleText(bytes, v.n, seg.rect).catch(() => undefined).then((text) => { if (activeDoc() === doc && doc?.bytes === bytes && app.tool === 'edittext' && !v.el.querySelector('.edit-text')) editLines(v, [{ ...seg, text: text || seg.text }]); });
 }
 
 /** Split one visual row of the text layer into segments separated by column-sized gaps. */
-function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
+function rowSegments(layer: Element, v: PageView, row: Rect): (TextLine & { stacked?: boolean })[] {
   const box = v.el.getBoundingClientRect();
   const pieces: { text: string; x: number; y: number; w: number; h: number }[] = [];
   const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
@@ -1122,18 +1127,19 @@ function rowSegments(layer: Element, v: PageView, row: Rect): TextLine[] {
     if (cy >= row.y && cy <= row.y + row.height) pieces.push(p);
   }
   pieces.sort((a, b) => a.x - b.x);
-  const segs: TextLine[] = [];
+  const segs: (TextLine & { stacked?: boolean })[] = [];
   let cur: typeof pieces = [];
   const flush = () => {
     if (!cur.length) return;
-    let text = '', end = -Infinity;
+    let text = '', end = -Infinity, stacked = false;
     for (const p of cur) {
+      if (p.text.trim() && end - p.x > p.h * 0.4) stacked = true;
       if (text && p.x - end > p.h * 0.2 && !/\s$/.test(text) && !/^\s/.test(p.text)) text += ' ';
       text += p.text;
       end = Math.max(end, p.x + p.w);
     }
     const x = cur[0].x, y = Math.min(...cur.map((p) => p.y));
-    segs.push({ text: text.replace(/\s+/g, ' ').trim(), rect: { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...cur.map((p) => p.y + p.h)) - y) } });
+    segs.push({ ...(stacked ? { stacked } : {}), text: text.replace(/\s+/g, ' ').trim(), rect: { x: round(x), y: round(y), width: round(end - x), height: round(Math.max(...cur.map((p) => p.y + p.h)) - y) } });
     cur = [];
   };
   // a drawn vertical line between two pieces (a table or title-block cell border) also ends a segment

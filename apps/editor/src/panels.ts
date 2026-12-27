@@ -1,7 +1,7 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, restrictionsOf, toolJsonSchema, type DocEntry, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
-import { ctx, download, files } from './host';
+import { ctx, download, files, ws } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { ask, fileBytes, h, menu, pickFiles, run, toast, type MenuItem } from './ui';
 import { formDataBar } from './field-edit';
@@ -12,7 +12,8 @@ import { mountAi } from './ai';
 import { pagesArg } from './thumbs';
 import { workflowsPanel, workflowsTabTitle } from './workflows';
 import { recorder } from './recorder';
-import { conversionReport, effectsBox, qualityBox } from './tasks';
+import { conversionReport, conversionResult, effectsBox } from './tasks';
+import { reportProblem } from './report';
 import { activityPanel } from './activity';
 
 type Tab = 'ai' | 'tools' | 'flows' | 'log' | 'doc' | 'form';
@@ -299,7 +300,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       const after = activeDoc();
       const changed = !r.isError && (after ? `${after.id}:${after.version}` : '') !== v0;
       if (changed && opts.onChanged) { opts.onChanged(r); conversionReport(r); }
-      else showResult(out, r);
+      else showResult(out, r, tl.name);
     } finally {
       btn.disabled = false;
       btn.textContent = t.run;
@@ -340,7 +341,14 @@ function typeName(t: string, tr: boolean): string {
   return (m[t] ?? [t, t])[tr ? 0 : 1];
 }
 
-export function showResult(out: HTMLElement, r: ToolResult) {
+export function showResult(out: HTMLElement, r: ToolResult, tool?: string) {
+  // a conversion says it in the user's language, with what can be done with the file
+  const c = r.images?.length ? undefined : conversionResult(r);
+  if (c) {
+    out.replaceChildren(h('strong', {}, c.title), c.body, h('div', { class: 'row' }, ...c.actions.map((a) => h('button', { type: 'button', class: a.primary ? 'primary' : '', onclick: () => void a.onClick() }, a.label))));
+    out.scrollIntoView({ block: 'start' });
+    return;
+  }
   // a preview is shown in the user's language; the tool's own words are for the AI and the log
   const fx = effectsBox(r);
   const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : r.text);
@@ -348,8 +356,7 @@ export function showResult(out: HTMLElement, r: ToolResult) {
     const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
     box.append(h('img', { src: url }));
   }
-  const quality = qualityBox(r);
-  out.replaceChildren(...[quality, fx, box].filter((x): x is HTMLElement => !!x));
+  out.replaceChildren(...[fx, box, r.isError && tool ? h('button', { type: 'button', onclick: () => reportProblem({ tool, message: r.text, names: ws.list().map((d) => d.name) }) }, t.repButton) : null].filter((x): x is HTMLElement => !!x));
   out.scrollIntoView({ block: 'start' });
 }
 

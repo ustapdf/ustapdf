@@ -747,6 +747,26 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
   const inTable = new Map<number, Table>();
   for (const t of tables) for (const k of t.lineIndexes) inTable.set(k, t);
   const done = new Set<Table>();
+  // Text set with wide spacing (a manuscript, a thesis): the distance most of its lines keep, and where they end.
+  const spaced = new Map<number, { pitch: number; x1: number }>();
+  {
+    const steps = new Map<number, { d: number; x1: number }[]>();
+    lines.forEach((l, k) => {
+      const p = lines[k - 1];
+      if (!p || p.region !== l.region || Math.abs(p.fontSize - l.fontSize) > 1 || inTable.has(k) || inTable.has(k - 1) || p.text.length < 20) return;
+      const d = median(l.items.map(baseOf)) - median(p.items.map(baseOf)), v = steps.get(l.region) ?? [];
+      if (d > l.fontSize * 1.2 && d < l.fontSize * 2.7) { v.push({ d, x1: p.x1 }); steps.set(l.region, v); }
+    });
+    for (const [r, v] of steps) {
+      const pitch = median(v.map((q) => q.d)), like = v.filter((q) => Math.abs(q.d - pitch) < pitch * 0.04);
+      if (like.length >= 4 && like.length >= v.length * 0.6) spaced.set(r, { pitch, x1: Math.max(...like.map((q) => q.x1)) });
+    }
+  }
+  /** Line l goes on where p, which reaches the edge, ended. */
+  const runsOn = (p: Line, l: Line): boolean => {
+    const s = spaced.get(l.region);
+    return !!s && Math.abs(median(l.items.map(baseOf)) - median(p.items.map(baseOf)) - s.pitch) < s.pitch * 0.05 && p.x1 > s.x1 - l.fontSize * 3 && l.x0 < p.x0 + l.fontSize * 0.6 && !p.text.includes('\t') && !l.text.includes('\t');
+  };
   let para: number[] | undefined;
   const flush = () => {
     if (!para) return;
@@ -825,7 +845,7 @@ export function pageLayout({ pt, lines, tables }: PageAnalysis, headingLevel: (l
     // text that runs on into the next column is still the same paragraph, unless the column ended with a sentence
     const moved = !!prev && prev.region !== l.region;
     const newPara = !prev
-      || (moved ? /[.:!?]$/.test(prev.text) : l.y - (prev.y + prev.height) > Math.max(l.fontSize, prev.fontSize) * 0.9)
+      || (moved ? /[.:!?]$/.test(prev.text) : l.y - (prev.y + prev.height) > Math.max(l.fontSize, prev.fontSize) * 0.9 && !runsOn(prev, l))
       || Math.abs(l.fontSize - prev.fontSize) > 1
       || LIST_START.test(l.text)
       || (!moved && prev.x1 < pt.width * 0.6 && /[.:!?]$/.test(prev.text));

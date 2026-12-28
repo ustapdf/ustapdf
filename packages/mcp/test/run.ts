@@ -11,7 +11,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1484,6 +1484,18 @@ async function main() {
     check((n.x.match(/<w:tbl>/g) ?? []).length === 2 && /<w:tc>(?:(?!<\/w:tc>)[\s\S])*<w:tbl>/.test(n.x) && (n.x.match(/Algebra/g) ?? []).length === 1 && !/<\/w:tbl><\/w:tc>/.test(n.x), 'Word: a table within a table, once, with a paragraph after it');
     const c = await parts('yakin-sutun', closeColumnsDoc);
     check(c.x.indexOf('left 15') < c.x.indexOf('right 0') && (c.x.match(/<w:jc w:val="both"\/>/g) ?? []).length === 4 && !/w:val="right"/.test(c.x) && c.q.measured.order > 0.95, 'Word: close columns one after the other, two justified paragraphs in each');
+  }
+
+  // Word: a formula within a sentence stays in it, as an equation; lines set far apart are still one paragraph
+  {
+    await fs.writeFile(path.join(out, 'cumle-ici.pdf'), await inlineFormulaDoc());
+    await call('open_pdf', { path: 'cumle-ici.pdf' });
+    const d = (await call('export_document', { format: 'docx', path: 'cumle-ici.docx' })).data as any;
+    await call('close_document', {});
+    const x = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'cumle-ici.docx')))).get('word/document.xml')!);
+    const ps = [...x.matchAll(/<w:p>(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g)].map((m) => m[0]), at = ps.find((p) => p.includes('The ratio')) ?? '';
+    check(d.equations === 2 && d.formulaPictures === 0 && (at.match(/<m:oMath>/g) ?? []).length === 2 && /<m:f>/.test(at) && /The ratio.*<m:oMath>.*was the same.*<m:oMath>.*was not/.test(at) && !/[\ue900-\uebff]/.test(x), `Word: a fraction and a barred letter in their sentence (${JSON.stringify([d.equations, d.formulaPictures, ps.length])})`);
+    check(ps.filter((p) => /<w:t[ >]/.test(p)).length === 2 && ps.some((p) => p.includes('The energy') && p.includes('last run')), 'Word: widely spaced lines are paragraphs, not one paragraph each');
   }
 
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything

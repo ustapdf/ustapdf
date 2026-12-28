@@ -256,6 +256,89 @@ export function findFormulas(pt: PageText, tables: (Rect & { ruled?: boolean })[
   return out.length > 150 ? [] : out.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
 }
 
+/** A formula within a line of text: its zone, and the line it stands in. */
+export interface InlineFormula extends FormulaZone { base: number; size: number; like: TextItem }
+
+/**
+ * Formulas within sentences that a line of letters cannot show: with a root, a fraction, a large bracket or sign,
+ * or a mark over a letter. (x = 2 and the like stay text.) What is left out of doubt here is found out when it is read.
+ */
+export function findInline(pt: PageText, tables: Rect[] = []): InlineFormula[] {
+  const items = pt.items.filter((i) => i.str.trim() && !i.angle && i.fontSize > 0);
+  if (!items.length || items.length > 8000) return [];
+  const sizes = new Map<number, number>();
+  for (const i of items) { const s = Math.round(i.fontSize * 2) / 2; sizes.set(s, (sizes.get(s) ?? 0) + i.str.length); }
+  const body = [...sizes].sort((a, b) => b[1] - a[1])[0][0];
+  const bars = (pt.rules ?? []).filter((r) => r.y2 - r.y1 < 0.6 && r.x2 - r.x1 > 2 && r.x2 - r.x1 < body * 14).slice(0, 2000);
+  const hang = (i: TextItem) => HANGING.test(faceOf(i)), root = (i: TextItem) => i.str.trim() === '\u221a', full = (i: TextItem) => i.fontSize >= body * 0.86 && i.fontSize < body * 1.3 && !hang(i) && !root(i) && !mark(i);
+  const wordy = (i: TextItem) => !MATHFONT.test(faceOf(i)) && (i.str.match(/\p{L}{2,}/gu) ?? []).some((w) => !FUNCTIONS.test(w)), mark = (i: TextItem) => !!ACCENT[i.str.trim()];
+  const mid = (i: Rect) => i.x + i.width / 2;
+  // the lines of text: those with words on them
+  const lines: { base: number; x0: number; x1: number; items: TextItem[] }[] = [];
+  for (const i of [...items].filter(full).sort((a, b) => baseOf(a) - baseOf(b) || a.x - b.x)) {
+    const l = lines.find((q) => Math.abs(q.base - baseOf(i)) < 0.8 && i.x < q.x1 + body * 1.6 && right(i) > q.x0 - body * 1.6);
+    if (l) { l.items.push(i); l.x0 = Math.min(l.x0, i.x); l.x1 = Math.max(l.x1, right(i)); } else lines.push({ base: baseOf(i), x0: i.x, x1: right(i), items: [i] });
+  }
+  // (a page made to keep this busy is left as it is)
+  const until = Date.now() + 3000;
+  // an index may stand between two parts of a line
+  if (lines.length < 1500) for (let i = 0; i < lines.length && Date.now() < until; i++) for (let j = lines.length - 1; j > i; j--) {
+    const a = lines[i], b = lines[j], x0 = Math.min(a.x1, b.x1), x1 = Math.max(a.x0, b.x0);
+    if (Math.abs(a.base - b.base) >= 0.8 || x1 - x0 > body * 7) continue;
+    let end = x0;
+    for (const q of items.filter((q) => q.x > x0 - body && right(q) < x1 + body && Math.abs(baseOf(q) - a.base) < body * 0.95).sort((p, q) => p.x - q.x)) if (q.x < end + body * 0.6) end = Math.max(end, right(q));
+    if (end < x1 - body * 0.6) continue;
+    a.items.push(...b.items); a.x0 = Math.min(a.x0, b.x0); a.x1 = Math.max(a.x1, b.x1); lines.splice(j, 1); j = lines.length;
+  }
+  // a bracket of an index, as large as the text but set lower or higher
+  const lone = (i: TextItem) => /^[()[\]{}|]+$/.test(i.str.trim());
+  const low = (i: TextItem, base: number) => lone(i) && Math.abs(baseOf(i) - base) < body * 0.5 && !lines.some((q) => Math.abs(q.base - baseOf(i)) < 0.8 && q.items.some((k) => !lone(k)));
+  const used = new Set<TextItem>(), out: InlineFormula[] = [];
+  for (const l of lines) {
+    if (Date.now() > until) return [];
+    if (!l.items.some(wordy) || tables.some((t) => l.base > t.y && l.base < t.y + t.height && l.x0 < right(t) && l.x1 > t.x)) continue;
+    // all that stands about the line, and is nearer to it than to the next one
+    const stands = (i: TextItem) => baseOf(i) + (hang(i) || root(i) ? i.fontSize * 0.7 : 0);
+    const past = (i: TextItem) => (i.x > l.x1 + body || right(i) < l.x0 - body) && lines.some((q) => q !== l && i.x > q.x0 - body && right(i) < q.x1 + body && Math.abs(stands(i) - q.base) < Math.abs(stands(i) - l.base));
+    const near = items.filter((i) => !used.has(i) && !past(i) && right(i) > l.x0 - body * 2 && i.x < l.x1 + body * 6 && (full(i) ? Math.abs(baseOf(i) - l.base) < 0.8 || low(i, l.base) : hang(i) || root(i) ? baseOf(i) > l.base - body * 1.7 && baseOf(i) + reach(i)[1] * i.fontSize > l.base - body * 0.3 && baseOf(i) < l.base + body * 0.2 : Math.abs(baseOf(i) - l.base) < body * 0.95));
+    const own = bars.filter((r) => r.x2 > l.x0 - body * 2 && r.x1 < l.x1 + body * 6 && r.y1 > l.base - body * 1.7 && r.y1 < l.base + body * 0.35);
+    const seeds: { x0: number; x1: number }[] = [];
+    for (const i of near) if (root(i) || hang(i) || (full(i) && low(i, l.base) && Math.abs(baseOf(i) - l.base) >= 0.8)) seeds.push({ x0: i.x, x1: right(i) }); else if (mark(i) && (MATHFONT.test(faceOf(i)) || near.some((q) => q !== i && MATHFONT.test(faceOf(q)) && /^\p{L}$/u.test(q.str.trim()) && mid(i) > q.x - 0.5 && mid(i) < right(q) + body * 0.15))) seeds.push({ x0: i.x - body * 0.2, x1: right(i) + body * 0.2 });
+    const kept: Rule[] = [];
+    for (const r of own) {
+      const inX = near.filter((i) => mid(i) > r.x1 - 1 && mid(i) < r.x2 + 1);
+      const roof = near.some((i) => root(i) && Math.abs(right(i) - r.x1) < i.fontSize * 0.25);
+      const over = inX.some((i) => baseOf(i) < r.y1 && baseOf(i) > r.y1 - body), under = inX.some((i) => baseOf(i) > r.y1 + 1 && baseOf(i) - i.fontSize * 0.9 < r.y1 + body * 0.35);
+      if (roof || (over && under && r.y1 < l.base - body * 0.1 && r.y1 > l.base - body * 0.45) || (under && !over && inX.every((i) => !wordy(i)))) { kept.push(r); seeds.push({ x0: r.x1, x1: r.x2 }); }
+    }
+    if (!seeds.length) continue;
+    seeds.sort((a, b) => a.x0 - b.x0);
+    const row = near.sort((a, b) => a.x - b.x);
+    for (const s of seeds) {
+      let { x0, x1 } = s;
+      if (out.some((z) => z.base === l.base && x0 < right(z.rect) + 0.5 && x1 > z.rect.x - 0.5)) continue;
+      const mine = new Set<TextItem>();
+      for (let more = true; more;) {
+        more = false;
+        for (const i of row) if (!mine.has(i) && !wordy(i) && right(i) > x0 - body * 0.34 && i.x < x1 + body * 0.34) { mine.add(i); x0 = Math.min(x0, i.x); x1 = Math.max(x1, right(i)); more = true; }
+        for (const r of kept) if (r.x2 > x0 && r.x1 < x1 && (r.x1 < x0 || r.x2 > x1)) { x0 = Math.min(x0, r.x1); x1 = Math.max(x1, r.x2); more = true; }
+      }
+      // the stop or comma after it is the sentence's
+      for (let last = [...mine].sort((a, b) => right(b) - right(a))[0]; last && /^\s*[.,;:]\s*$/.test(last.str); last = [...mine].sort((a, b) => right(b) - right(a))[0]) mine.delete(last);
+      const its = row.filter((i) => mine.has(i));
+      if (!its.length || its.length > 120) continue;
+      // words set over or under it: more than this line
+      if (row.some((i) => wordy(i) && i.x < Math.max(...its.map(right)) - 1 && right(i) > Math.min(...its.map((q) => q.x)) + 1)) continue;
+      const rs = kept.filter((r) => (r.x1 + r.x2) / 2 > x0 && (r.x1 + r.x2) / 2 < x1), ends = its.map((i) => { const [u, d] = reach(i); return [baseOf(i) - u * i.fontSize, baseOf(i) + d * i.fontSize]; });
+      const a = Math.min(...its.map((i) => i.x), ...rs.map((r) => r.x1)), b = Math.max(...its.map(right), ...rs.map((r) => r.x2)), top = Math.min(...ends.map((q) => q[0]), ...rs.map((r) => r.y1 - 0.5)), bot = Math.max(...ends.map((q) => q[1]));
+      its.forEach((i) => used.add(i));
+      const like = l.items.filter(wordy).sort((p, q) => Math.abs(mid(p) - (a + b) / 2) - Math.abs(mid(q) - (a + b) / 2))[0];
+      out.push({ rect: { x: a, y: top, width: b - a, height: bot - top }, items: its, rules: rs, x0: a, x1: b, base: l.base, size: like.fontSize, like });
+    }
+  }
+  return out.length > 300 ? [] : out;
+}
+
 /* ------------------------------------------------------------------ what they say */
 
 type Tree =
@@ -278,7 +361,7 @@ const PIECE = (c: string) => { const k = c.charCodeAt(0) - 0xf8eb; return k < 0 
 
 /** The signs of a formula with their exact places; what is drawn must be what was read, sign by sign. */
 function signsOf(z: FormulaZone, pg: PageGlyphs): Node[] {
-  const e = 3, inside = (g: Glyph) => g.x0 > z.rect.x - e && g.x1 < right(z.rect) + e && g.baseline > z.rect.y - e && g.baseline < z.rect.y + z.rect.height + e;
+  const e = 'like' in z ? 0.6 : 3, inside = (g: Glyph) => g.x0 > z.rect.x - e && g.x1 < right(z.rect) + e && g.baseline > z.rect.y - e && g.baseline < z.rect.y + z.rect.height + e;
   const spare = new Set(pg.glyphs.filter((g) => inside(g) && !pg.shows.get(g.op)?.invisible)), order = [...spare], blank = (g: Glyph) => !!pg.shows.get(g.op)?.font.isSpace?.(g.code);
   const out: Node[] = [];
   for (const i of z.items) {
@@ -379,7 +462,7 @@ function accents(l: Node[]): Node[] {
     const at = wide ? under : [under.sort((a, b) => Math.abs(midX(a) - c) - Math.abs(midX(b) - c))[0]];
     const h = hull(at);
     let tree: Tree = { k: 'acc', c: ACCENT[m.c], e: wide && at.length > 1 ? level(at) : [at[0].tree] };
-    if (at.length === 1 && at[0].c === 'h' && ACCENT[m.c] === '\u0305' && midX(m) < midX(at[0])) tree = { k: 'run', t: '\u210f', up: false, bold: false };
+    if (at.length === 1 && at[0].c === 'h' && ACCENT[m.c] === '\u0305' && midX(m) < midX(at[0]) && Math.abs(m.base - at[0].base) < at[0].size * 0.12) tree = { k: 'run', t: '\u210f', up: false, bold: false };
     const n: Node = { ...h, top: h.top - 0.15 * m.size, base: at[0].base, size: at[0].size, c: 'x', tree };
     left = [...left.filter((q) => q !== m && !at.includes(q)), n];
   }
@@ -445,11 +528,17 @@ function level(l: Node[]): Tree[] {
 interface Row { trees: Tree[]; x0: number; x1: number; top: number; bot: number; base: number; size: number }
 
 /** The lines of a formula, top to bottom. */
-function lines(all: Node[]): Row[] {
+/** `line`: baseline and size of the text it stands in, when it is part of a sentence: one row then. */
+function lines(all: Node[], line?: { base: number; size: number }): Row[] {
   let l = fences(all);
   if (!l.length) no('nothing there');
-  const s = em(l.filter((n) => !n.hang).length ? l.filter((n) => !n.hang) : l);
+  const s = line && !l.every((n) => n.tree.k === 'fence') ? line.size : em(l.filter((n) => !n.hang).length ? l.filter((n) => !n.hang) : l);
   l = limits(l, s);
+  // a tall bracket round small signs, or a large sign, is as good as a letter of the line
+  if (line) for (const n of l) if (n.size < s * 0.86 && (n.hang || (tall(n, s) && (n.tree.k === 'fence' || n.tree.k === 'nary'))) && Math.abs(lineOf(n, s) - line.base) < s * 0.5) n.size = s;
+  // (what has nothing on the line itself, such as a sum alone, stands where its large sign does)
+  const stand = line && l.filter((n) => onLine(n, s)).map((n) => lineOf(n, s)).sort((a, b) => Math.abs(a - line.base) - Math.abs(b - line.base))[0];
+  if (line) return [{ trees: across(l, stand !== undefined && Math.abs(stand - line.base) < s * 0.5 ? stand : line.base, s), ...hull(l), base: line.base, size: s }];
   const main = l.filter((n) => n.size >= s * 0.86 && !(n.tree.k === 'frac' && l.some((o) => o !== n && o.size >= s * 0.86 && o.axis === undefined))), bases = [...new Set(main.map((n) => lineOf(n, s)))].sort((a, b) => a - b), rows: number[][] = [];
   for (const b of bases) { const r = rows[rows.length - 1]; if (r && b - r[r.length - 1] < s * 0.16) r.push(b); else rows.push([b]); }
   const at = rows.map(median);
@@ -650,6 +739,9 @@ function xml(l: Tree[], sz: string): string {
   return out;
 }
 
+/** A formula within a line of text, as a part of its paragraph. */
+export const mathInline = (r: FormulaRow): string => `<m:oMath>${r.xml}</m:oMath>`;
+
 /** A formula in one line of plain text: what stands for it where it cannot be shown. */
 export function plain(l: Tree[]): string {
   const g = (e?: Tree[]) => { const t = plain(e ?? []); return [...t].length > 1 ? `(${t})` : t; };
@@ -703,7 +795,10 @@ export function readFormula(z: FormulaZone, pg: PageGlyphs, color = '000000', wh
   try {
     if (z.items.length > 600 || z.rules.length > 60) no('too long');
     const nodes = fractions(joinSigns(signsOf(z, pg)), z.rules);
-    return lines(nodes).map((r) => { const size = Math.round(r.size * 2), look = `${color === '000000' ? '' : `<w:color w:val="${color}"/>`}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/>`, [up, down] = extent(r.trees); return { ...r, look, up: Math.max(0.95, up) * r.size, down: Math.max(0.22, down - 0.2) * r.size, xml: xml(r.trees, look), text: plain(r.trees) }; });
+    const line = 'like' in z ? z as InlineFormula : undefined;
+    // (brackets of an index are drawn as large as the text at times)
+    if (line) for (const n of nodes) if (!n.hang && n.axis === undefined && n.size >= line.size * 0.86 && Math.abs(n.base - line.base) > line.size * 0.2 && /^[()[\]{}|]$/.test(n.c)) n.size = line.size * 0.67;
+    return lines(nodes, line).map((r) => { const size = Math.round(r.size * 2), look = `${color === '000000' ? '' : `<w:color w:val="${color}"/>`}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/>`, [up, down] = extent(r.trees); return { ...r, look, up: Math.max(0.95, up) * r.size, down: Math.max(0.22, down - 0.2) * r.size, xml: xml(r.trees, look), text: plain(r.trees) }; });
   } catch (e) {
     if (e instanceof Unsure) { why?.(e.message); return undefined; }
     if (e instanceof RangeError) { why?.('too deep'); return undefined; }

@@ -1927,7 +1927,7 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'list_3d_models', title: '3D models', category: 'model3d',
-    description: 'List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count and bounding box. acrobat=true means Acrobat/Reader shows the model interactively.',
+    description: 'List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count, bounding box and saved views. acrobat=true means Acrobat/Reader shows the model interactively.',
     input: z.object({ doc, pages: pagesSel() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
@@ -1940,7 +1940,7 @@ export const tools: ToolDef[] = [
         rows.push({ ...m, stats });
       }
       return {
-        text: rows.length ? rows.map((m) => `p${m.page} #${m.index} ${m.name} (${m.format.toUpperCase()}, ${m.kind}${m.acrobat ? ', PDF 3D' : ''}, ${Math.round(m.size / 1024)} KB)${m.stats?.triangles ? ` ${m.stats.triangles} triangles` : ''}${m.stats?.bbox ? ` size ${m.stats.bbox.size.join('×')}` : ''} @[${m.rect.x},${m.rect.y},${m.rect.width}x${m.rect.height}]`).join('\n') : 'No 3D models.',
+        text: rows.length ? rows.map((m) => `p${m.page} #${m.index} ${m.name} (${m.format.toUpperCase()}, ${m.kind}${m.acrobat ? ', PDF 3D' : ''}, ${Math.round(m.size / 1024)} KB)${m.stats?.triangles ? ` ${m.stats.triangles} triangles` : ''}${m.stats?.bbox ? ` size ${m.stats.bbox.size.join('×')}` : ''}${m.views ? ` views: ${m.views.slice(0, 20).join(', ')}${m.views.length > 20 ? ', …' : ''} (opens with ${m.openView})` : ''} @[${m.rect.x},${m.rect.y},${m.rect.width}x${m.rect.height}]`).join('\n') : 'No 3D models.',
         data: { models: rows },
       };
     },

@@ -254,14 +254,14 @@ function gltf(bytes: Uint8Array, binary: boolean): Mesh {
 }
 
 /** Triangle parts of a model file. */
-export function meshFromModel(bytes: Uint8Array, format: MeshFormat): Mesh {
+export function meshFromModel(bytes: Uint8Array, format: MeshFormat, o: { hidden?: boolean } = {}): Mesh {
   switch (format) {
     case 'stl': return stl(bytes);
     case 'obj': return obj(bytes);
     case 'ply': return ply(bytes);
     case 'gltf': return gltf(bytes, false);
     case 'glb': return gltf(bytes, true);
-    case 'u3d': { const s = readU3D(bytes); return { parts: s.parts, notes: s.notes }; }
+    case 'u3d': { const s = readU3D(bytes, o); return { parts: s.parts, notes: s.notes }; }
   }
 }
 
@@ -303,10 +303,10 @@ export function cameraFrame(b: Bounds, c: Camera3D) {
   return { pos, fwd, right, down, dist };
 }
 
-/** PDF 3D view camera-to-world matrix (12 numbers: x axis, y axis, z axis = view direction, position). */
+/** PDF 3D view camera-to-world matrix (12 numbers: left, up, view direction, position). */
 export function c2w(b: Bounds, c: Camera3D): number[] {
   const f = cameraFrame(b, c);
-  return [...f.right, ...f.down, ...f.fwd, ...f.pos].map((v) => Math.round(v * 1e6) / 1e6);
+  return [...f.right.map((v) => -v), ...f.down.map((v) => -v), ...f.fwd, ...f.pos].map((v) => Math.round(v * 1e6) / 1e6 || 0);
 }
 
 /* ------------------------------------------------------------------ software poster */

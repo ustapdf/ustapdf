@@ -44,7 +44,7 @@ export async function loadModel(bytes: Uint8Array, name: string): Promise<THREE.
       return gltf.scene;
     }
     case 'u3d': {
-      const { parts, notes } = meshio.meshFromModel(bytes, 'u3d');
+      const { parts, notes } = meshio.meshFromModel(bytes, 'u3d', { hidden: true });
       if (notes.length) console.info('U3D:', notes.join('; '));
       const group = new THREE.Group();
       for (const p of parts) {
@@ -57,6 +57,8 @@ export async function loadModel(bytes: Uint8Array, name: string): Promise<THREE.
         const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(c[0], c[1], c[2]), metalness: 0.1, roughness: 0.55, side: THREE.DoubleSide, vertexColors: !!p.colors, transparent: (c[3] ?? 1) < 1, opacity: c[3] ?? 1 });
         const mesh = new THREE.Mesh(g, mat);
         mesh.name = p.name;
+        mesh.visible = !p.hidden;
+        mesh.userData = { groups: p.groups ?? [], hidden: !!p.hidden, opacity: c[3] ?? 1 };
         if (p.matrix) mesh.applyMatrix4(new THREE.Matrix4().fromArray(p.matrix));
         group.add(mesh);
       }
@@ -69,10 +71,15 @@ export async function loadModel(bytes: Uint8Array, name: string): Promise<THREE.
   }
 }
 
+type V3 = [number, number, number];
+const Y: V3 = [0, 1, 0], Z: V3 = [0, 0, 1];
+
+/** The model at the origin on a floor grid; `up` is the axis it stands on. */
 function makeScene(obj: THREE.Object3D) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xf4f6fa);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6));
+  const sky = new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.6);
+  scene.add(sky);
   const key = new THREE.DirectionalLight(0xffffff, 1.8);
   key.position.set(1, 1.4, 1.2);
   scene.add(key);
@@ -89,15 +96,24 @@ function makeScene(obj: THREE.Object3D) {
   pivot.add(obj);
   scene.add(pivot);
   const grid = new THREE.GridHelper(radius * 4, 20, 0xb8c2d3, 0xdde3ec);
-  grid.position.y = -size.y / 2;
   scene.add(grid);
-  return { scene, radius, grid };
+  const stand = (up: V3) => {
+    const u = new THREE.Vector3(...up);
+    grid.quaternion.setFromUnitVectors(new THREE.Vector3(...Y), u);
+    grid.position.copy(u).multiplyScalar(-(Math.abs(u.x) * size.x + Math.abs(u.y) * size.y + Math.abs(u.z) * size.z) / 2);
+    // the light comes from above, whichever way that is
+    for (const [l, x, y, z] of [[key, 1, 1.4, 1.2], [fill, -1.2, -0.4, -1], [sky, 0, 1, 0]] as [THREE.Light, number, number, number][]) l.position.set(x, y, z).applyQuaternion(grid.quaternion);
+  };
+  stand(Y);
+  return { scene, radius, grid, stand, center: center.toArray() as V3 };
 }
 
-function placeCamera(cam: THREE.PerspectiveCamera, radius: number, c: Camera) {
+function placeCamera(cam: THREE.PerspectiveCamera, radius: number, c: Camera, up: V3 = Y) {
   const dist = (radius / Math.sin((cam.fov * Math.PI) / 360)) * 1.08 / (c.zoom || 1);
   const yaw = (c.yaw * Math.PI) / 180, pitch = (c.pitch * Math.PI) / 180;
   cam.position.set(dist * Math.cos(pitch) * Math.sin(yaw), dist * Math.sin(pitch), dist * Math.cos(pitch) * Math.cos(yaw));
+  cam.up.set(...up);
+  cam.position.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(...Y), cam.up));
   cam.near = radius / 100;
   cam.far = dist + radius * 20;
   cam.lookAt(0, 0, 0);
@@ -106,7 +122,7 @@ function placeCamera(cam: THREE.PerspectiveCamera, radius: number, c: Camera) {
 
 const DEFAULT_CAM: Camera = { yaw: 35, pitch: 25, zoom: 1 };
 
-export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: string, o: { camera?: Camera; onClose?: () => void; onPoster?: (png: Uint8Array, camera: Camera) => Promise<void> } = {}) {
+export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: string, o: { camera?: Camera; /** views saved in the PDF, the one to open with, and the size of the frame in points */ views?: m3d.ModelView[]; first?: number; frame?: { width: number; height: number }; onClose?: () => void; onPoster?: (png: Uint8Array, camera: Camera) => Promise<void> } = {}) {
   const status = h('div', { style: { position: 'absolute', inset: '0', display: 'grid', placeItems: 'center', color: '#667', fontSize: '13px', padding: '10px', textAlign: 'center' } }, '…');
   container.append(status);
   let disposed = false;
@@ -114,8 +130,21 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.domElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
   const cam = new THREE.PerspectiveCamera(40, 1, 0.01, 1000);
-  const controls = new OrbitControls(cam, renderer.domElement);
-  controls.enableDamping = true;
+  // OrbitControls keeps the "up" it is made with: a new one is made when that changes
+  let controls!: OrbitControls;
+  const orbit = (target: V3) => {
+    controls?.dispose();
+    controls = new OrbitControls(cam, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(...target);
+    controls.update();
+  };
+  orbit([0, 0, 0]);
+  const views = o.views ?? [];
+  let stand: (up: V3) => void = () => {};
+  let center: V3 = [0, 0, 0];
+  let current = o.first ?? 0;
+  let up: V3 = m3d.viewsUp(views) ?? Y;
   let radius = 1;
   let scene: THREE.Scene | undefined;
   let wire = false;
@@ -126,6 +155,34 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
     renderer.setSize(w, hh, false);
     cam.aspect = w / hh;
     cam.updateProjectionMatrix();
+  };
+
+  /** The camera, background and parts of the chosen view; without one, the usual look from the corner. */
+  const show = () => {
+    const v = views[current];
+    model?.traverse((x: any) => {
+      if (!x.isMesh || !x.userData.groups) return;
+      const s = m3d.partState(v, x.name, x.userData.groups);
+      if (s.visible !== undefined) x.visible = s.visible;
+      else if (v?.reset) x.visible = !x.userData.hidden;
+      const opacity = s.opacity !== undefined ? Math.max(0, Math.min(1, s.opacity)) * x.userData.opacity : v?.reset ? x.userData.opacity : undefined;
+      if (opacity !== undefined && opacity !== x.material.opacity) { x.material.opacity = opacity; x.material.transparent = opacity < 1; x.material.needsUpdate = true; }
+    });
+    if (scene) scene.background = v?.background ? new THREE.Color().setRGB(...v.background, THREE.SRGBColorSpace) : new THREE.Color(0xf4f6fa);
+    stand(up);
+    const w = container.clientWidth || 300, hh = container.clientHeight || 200;
+    const p = v && m3d.placeView(v, { center, radius }, o.frame?.width ?? w, o.frame?.height ?? hh, up);
+    if (!p) {
+      cam.fov = 40;
+      placeCamera(cam, radius, o.camera ?? DEFAULT_CAM, up);
+      orbit([0, 0, 0]);
+      return;
+    }
+    const target = p.target.map((x, i) => x - center[i]) as V3;
+    cam.position.set(p.pos[0] - center[0], p.pos[1] - center[1], p.pos[2] - center[2]);
+    cam.up.set(...p.up);
+    cam.fov = p.fov;
+    orbit(target);
   };
   const ro = new ResizeObserver(resize);
   ro.observe(container);
@@ -151,7 +208,11 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
   };
 
   const bar = h('div', { class: 'bar' },
-    h('button', { title: t.reset, onclick: () => { controls.target.set(0, 0, 0); placeCamera(cam, radius, o.camera ?? DEFAULT_CAM); } }, '⟲'),
+    views.length > 1 ? h('select', { title: lang === 'tr' ? 'Belgede kayıtlı görünümler' : 'Views saved in the document', onchange: (e: Event) => { current = Number((e.target as HTMLSelectElement).value); show(); } },
+      ...views.map((v, i) => h('option', { value: String(i), selected: i === current }, v.name))) : null,
+    h('button', { title: t.reset, onclick: show }, '⟲'),
+    // nothing in the file says which way is up, and most CAD models stand on Z
+    !o.onPoster && !views.some((v) => v.camera) ? h('button', { title: lang === 'tr' ? 'Yukarı ekseni değiştir (Y / Z)' : 'Change the up axis (Y / Z)', onclick: () => { up = up === Z ? Y : Z; show(); } }, '⇅') : null,
     h('button', {
       title: t.wireframe, onclick: () => {
         wire = !wire;
@@ -177,14 +238,20 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
     const s = makeScene(obj);
     scene = s.scene;
     radius = s.radius;
+    stand = s.stand;
+    center = s.center;
     status.remove();
     container.prepend(renderer.domElement);
     resize();
-    placeCamera(cam, radius, o.camera ?? DEFAULT_CAM);
-    controls.update();
+    show();
     const loop = () => {
       if (disposed) return;
       controls.update();
+      // the depth range follows the camera: a saved view may stand very far from the model or within it
+      const dist = cam.position.length();
+      cam.near = Math.max(dist - radius * 8, Math.min(dist, radius) / 200, 1e-9);
+      cam.far = dist + radius * 20;
+      cam.updateProjectionMatrix();
       renderer.render(scene!, cam);
       requestAnimationFrame(loop);
     };

@@ -1847,7 +1847,7 @@ Embed a 3D model (STL, OBJ, glTF, GLB, PLY or U3D) in an area of a page as a rea
 
 **3D models** · _read-only_
 
-List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count and bounding box. acrobat=true means Acrobat/Reader shows the model interactively.
+List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count, bounding box and saved views. acrobat=true means Acrobat/Reader shows the model interactively.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

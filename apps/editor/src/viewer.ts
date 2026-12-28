@@ -1387,14 +1387,14 @@ async function openModel(v: PageView, m: m3d.Model3DInfo) {
     return;
   }
   busy(true);
-  let got: { bytes: Uint8Array };
+  let got: Awaited<ReturnType<typeof m3d.get3dModel>>;
   try { got = await m3d.get3dModel(d.bytes, m.page, m.index); } finally { busy(false); }
   v.el.querySelector('.model3d')?.remove();
   const at = toView(v, m.rect);
   const box = h('div', { class: 'model3d', style: { left: `${at.x * app.zoom}px`, top: `${at.y * app.zoom}px`, width: `${at.width * app.zoom}px`, height: `${at.height * app.zoom}px` } }) as HTMLDivElement;
   v.el.append(box);
   open3dViewer(box, got.bytes, m.name, {
-    camera: m.camera,
+    camera: m.camera, views: got.views, first: got.first, frame: m.rect,
     onClose: () => box.remove(),
     onPoster: m.kind === 'ustapdf' ? async (png, camera) => {
       await ws.mutate(d.id, '3D poster', (b) => m3d.setModelPoster(b, m.page, m.index, png, camera), 'ui');

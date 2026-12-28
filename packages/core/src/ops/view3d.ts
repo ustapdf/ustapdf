@@ -42,8 +42,10 @@ export function modelStream(annot: PDFDict): PDFStream | undefined {
   return dd instanceof PDFStream ? dd : undefined;
 }
 
+const viewName = (d: PDFDict, i: number) => (text(get(d, 'XN')) || text(get(d, 'IN')) || String(i + 1)).slice(0, 200);
+
 function readView(d: PDFDict, i: number): ModelView {
-  const view: ModelView = { name: (text(get(d, 'XN')) || text(get(d, 'IN')) || String(i + 1)).slice(0, 200) };
+  const view: ModelView = { name: viewName(d, i) };
   const m = text(get(d, 'MS')) === 'M' ? nums(get(d, 'C2W'), 12) : undefined;
   if (m) {
     // the rows are left, up and the direction of view
@@ -85,8 +87,7 @@ function pick(v: unknown, dicts: PDFDict[]): number | undefined {
   return Number.isInteger(i) && i >= 0 && i < dicts.length ? i : undefined;
 }
 
-/** The views of a 3D annotation and the one it opens with. */
-export function readViews(annot: PDFDict): { views: ModelView[]; first: number } {
+function viewDicts(annot: PDFDict): { dicts: PDFDict[]; first: number } {
   const stream = modelStream(annot);
   const va = stream && get(stream.dict, 'VA');
   const dicts: PDFDict[] = [];
@@ -94,7 +95,21 @@ export function readViews(annot: PDFDict): { views: ModelView[]; first: number }
   const own = get(annot, '3DV');
   // the annotation may bring a view that is not in the model's list
   if (own instanceof PDFDict && !dicts.includes(own)) dicts.unshift(own);
-  return { views: dicts.map(readView), first: pick(own, dicts) ?? pick(stream && get(stream.dict, 'DV'), dicts) ?? 0 };
+  return { dicts, first: pick(own, dicts) ?? pick(stream && get(stream.dict, 'DV'), dicts) ?? 0 };
+}
+
+/** The views of a 3D annotation and the one it opens with. */
+export function readViews(annot: PDFDict): { views: ModelView[]; first: number } {
+  const { dicts, first } = viewDicts(annot);
+  return { views: dicts.map(readView), first };
+}
+
+/** Only the names, for a list of models: a file may show one model with many views in thousands of places. */
+export function readViewNames(annot: PDFDict, left: { names: number }): { names: string[]; first?: string } {
+  if (left.names <= 0) return { names: [] };
+  const { dicts, first } = viewDicts(annot);
+  left.names -= dicts.length;
+  return { names: dicts.map(viewName), first: dicts.length ? viewName(dicts[first], first) : undefined };
 }
 
 /** The axis the model stands on, as its views show it: never tilted sideways, up on the screen, and seen from above rather than from below. */
@@ -142,10 +157,18 @@ export function placeView(v: ModelView, b: { center: V3; radius: number }, width
   return { pos, target, up, fov };
 }
 
+const byName = new WeakMap<object, Map<string, { visible?: boolean; opacity?: number }>>();
+
 /** What a view does to a part with this name inside these groups (nearest first): the part's own entry wins. */
 export function partState(v: ModelView | undefined, name: string, groups: string[] = []): { visible?: boolean; opacity?: number } {
   const out: { visible?: boolean; opacity?: number } = {};
   if (!v?.parts?.length) return out;
-  for (const n of [name, ...groups]) for (const p of v.parts) if (p.name === n) { out.visible ??= p.visible; out.opacity ??= p.opacity; }
+  let map = byName.get(v.parts);
+  if (!map) {
+    map = new Map();
+    for (const p of v.parts) { const e = map.get(p.name) ?? {}; e.visible ??= p.visible; e.opacity ??= p.opacity; map.set(p.name, e); }
+    byName.set(v.parts, map);
+  }
+  for (const n of [name, ...groups]) { const e = map.get(n); out.visible ??= e?.visible; out.opacity ??= e?.opacity; }
   return out;
 }

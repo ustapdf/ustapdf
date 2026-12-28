@@ -3,7 +3,7 @@
  * Each must be opened and read within seconds; before the limits they blocked the program for minutes or ended it.
  */
 import zlib from 'node:zlib';
-import { autotag, docx, document as docOps, engineOps, formedit, forms, pages, pdfa, reduceimages, sign, structure, tags, textenc, type Engine } from '@ustapdf/core';
+import { autotag, docx, document as docOps, engineOps, formedit, forms, model3d, pages, pdfa, reduceimages, sign, structure, tags, textenc, type Engine } from '@ustapdf/core';
 
 type Obj = string | { data: string | Uint8Array };
 function pdf(objs: Obj[]): Uint8Array {
@@ -30,6 +30,21 @@ const box = (rows: number, cols: number) => `${many(rows + 1, (i) => `20 ${20 + 
 const fonts = (n: number, widths: string, more = ''): Obj[] => [
   ...Array.from({ length: n }, (_, i) => `<< /Type /Font /Subtype /Type0 /BaseFont /A${i} /Encoding /Identity-H /DescendantFonts [${6 + n + i} 0 R] >>`),
   ...Array.from({ length: n }, (_, i) => `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A${i} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W ${widths} ${more} >>`)];
+
+/** One 3D model of 30 MB in three thousand places, with two hundred views of five thousand parts each. */
+export async function modelTests(within: (what: string, seconds: number, run: () => unknown) => Promise<void>) {
+  const places = 3000, first = 7 + 200;
+  const z = zlib.deflateSync(Buffer.concat([Buffer.from('U3D\0'), Buffer.alloc(30e6)]));
+  const b = pdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [${Array.from({ length: places }, (_, i) => `${first + i} 0 R`).join(' ')}] >>`,
+    `<< /Type /3D /Subtype /U3D /VA [${Array.from({ length: 200 }, (_, i) => `${7 + i} 0 R`).join(' ')}] /DV 0 /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z.toString('latin1')}\nendstream`,
+    `[${many(5000, (i) => `<< /Type /3DNode /N (part ${i}) /V true >>`)}]`, '<< /Type /3DRef /3DD 6 0 R >>',
+    ...Array.from({ length: 200 }, (_, i) => `<< /Type /3DView /XN (${'v'.repeat(500)}${i}) /MS /M /C2W [1 0 0 0 1 0 0 0 1 0 0 0] /NA 5 0 R >>`),
+    ...Array.from({ length: places }, () => '<< /Type /Annot /Subtype /3D /Rect [50 50 300 300] /3DD 4 0 R >>')]);
+  await within('3D, one model in 3,000 places: the list', 15, () => model3d.list3dModels(b));
+  await within('…what is known of each', 15, () => model3d.describe3dModels(b));
+  await within('…opening one, and its parts in a view', 15, async () => { const g = await model3d.get3dModel(b, 1); for (let i = 0; i < 20000; i++) model3d.partState(g.views[i % 200], `part ${i % 5000}`, ['a', 'b']); });
+}
 
 /** A TrueType file whose cmap table says it maps the characters 0 to 4 billion. */
 function endlessCmap(): Uint8Array {
@@ -76,6 +91,8 @@ export async function hostileTests(check: (cond: boolean, msg: string) => void, 
   for (const [what, b] of drawn) await within(`tables, ${what}`, 40, () => structure.extractTables(engine, b));
 
   await within('a picture of four billion bits a component', 10, () => engine.pageText(page(`q 100 0 0 100 50 50 cm /I Do Q ${x}`, ['<< /Type /XObject /Subtype /Image /Width 200 /Height 200 /ColorSpace /DeviceGray /BitsPerComponent 4294967295 /Length 4 >>\nstream\nabcd\nendstream']), 1, { rules: true }));
+
+  await modelTests(within);
 
   await treeTests(check, engine);
 

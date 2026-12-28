@@ -17,6 +17,8 @@ export interface LaidWord {
   line: number;
   /** measured from the image */
   measured: boolean;
+  /** the word as the engine gave it */
+  from: OcrWord;
 }
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
@@ -68,6 +70,36 @@ function shapes(px: PagePixels, rx0: number, ry0: number, rx1: number, ry1: numb
   return out;
 }
 
+/** Lines: the middle of a word lies near the middle of another of its line. */
+function intoLines<T extends { x0: number; top: number; bottom: number; h: number }>(ws: T[]): T[][] {
+  const lines: T[][] = [];
+  for (const q of [...ws].sort((a, b) => (a.top + a.bottom) - (b.top + b.bottom) || a.x0 - b.x0)) {
+    const mid = (q.top + q.bottom) / 2;
+    const line = lines.find((l) => l.some((o) => Math.abs(mid - (o.top + o.bottom) / 2) < Math.min(o.h, q.h) * 0.4 && Math.max(o.h, q.h) < Math.min(o.h, q.h) * 3));
+    if (line) line.push(q); else lines.push([q]);
+  }
+  return lines;
+}
+
+/**
+ * Was the page read, or only guessed at? The engine answers with letters of the languages it was given whatever
+ * stands on the page: Arabic, Greek or an ornament come back as "w", "BY" or "CBOEM", and a few of them with
+ * confidence. One word says nothing, therefore; its line does. A line is read where most of its letters are sure
+ * (every word counts, the unsure ones too). On a page where most is unsure (another script, a photograph) only
+ * lines with two sure words of three letters or more are believed, so that a stray sign is not taken for a letter.
+ */
+export function wellRead(words: OcrWord[]): { sure: Set<OcrWord>; lost: Set<OcrWord>; read: boolean } {
+  const letters = (q: { w: OcrWord }) => (q.w.text.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  const count = (l: { w: OcrWord }[]) => l.reduce((n, q) => n + letters(q), 0);
+  const lines = intoLines(words.filter((w) => w.text.trim()).map((w) => ({ w, x0: w.bbox.x0, top: w.bbox.y0, bottom: w.bbox.y1, h: w.bbox.y1 - w.bbox.y0 })))
+    .map((l) => { const all = count(l), sure = count(l.filter((q) => q.w.confidence >= 70)); return { l, all, sure, good: sure * 2 > all, solid: l.filter((q) => q.w.confidence >= 80 && letters(q) >= 3).length >= 2 }; });
+  const all = lines.reduce((n, l) => n + l.all, 0), good = lines.reduce((n, l) => n + (l.good ? l.all : 0), 0);
+  const most = good * 2 >= all;
+  const kept = lines.filter((l) => l.good && (most || l.solid)), lost = lines.filter((l) => !kept.includes(l) && (l.sure * 4 < l.all || !l.all));
+  const set = (v: typeof lines) => new Set(v.flatMap((l) => l.l.map((q) => q.w)));
+  return { sure: set(kept), lost: set(lost), read: all > 0 && kept.length > 0 };
+}
+
 /**
  * Put recognised words into lines and measure them. `scale` is pixels per point of the image the words
  * were recognised in; `px` is the page image to measure in (any resolution), or nothing to keep the boxes.
@@ -75,15 +107,9 @@ function shapes(px: PagePixels, rx0: number, ry0: number, rx1: number, ry1: numb
 export function layoutWords(words: OcrWord[], scale: number, px?: PagePixels): LaidWord[] {
   const ws: (LaidWord & { h: number })[] = words.map((w) => ({
     text: w.text.trim(), confidence: w.confidence, x0: w.bbox.x0 / scale, x1: w.bbox.x1 / scale, top: w.bbox.y0 / scale, bottom: w.bbox.y1 / scale,
-    base: w.bbox.y1 / scale, line: 0, measured: false, h: (w.bbox.y1 - w.bbox.y0) / scale,
+    base: w.bbox.y1 / scale, line: 0, measured: false, from: w, h: (w.bbox.y1 - w.bbox.y0) / scale,
   })).filter((w) => w.text && w.x1 > w.x0 && w.bottom > w.top);
-  // lines: the middle of a word lies near the middle of another of its line
-  const lines: (typeof ws)[] = [];
-  for (const q of [...ws].sort((a, b) => (a.top + a.bottom) - (b.top + b.bottom) || a.x0 - b.x0)) {
-    const mid = (q.top + q.bottom) / 2;
-    const line = lines.find((l) => l.some((o) => Math.abs(mid - (o.top + o.bottom) / 2) < Math.min(o.h, q.h) * 0.4 && Math.max(o.h, q.h) < Math.min(o.h, q.h) * 3));
-    if (line) line.push(q); else lines.push([q]);
-  }
+  const lines = intoLines(ws);
   lines.sort((a, b) => median(a.map((q) => q.top)) - median(b.map((q) => q.top)));
   lines.forEach((line, k) => {
     line.sort((a, b) => a.x0 - b.x0);

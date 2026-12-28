@@ -1,4 +1,5 @@
 /* End-to-end test of every tool through the same entry point the MCP server and the AI agent use. */
+import { otherAlphabets } from './alphabets.js';
 import { view3dChecks } from './view3d.ts';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -1936,6 +1937,8 @@ async function main() {
   await cleanSecTests(call, check, ctx, out);
   await sigSecTests(call, check, ctx, out);
   await roadmapTests(call, check, ctx, out);
+
+  await otherAlphabets(ctx, call, check);
 
   const untested = tools.map((t) => t.name).filter((n) => !used.has(n) && n !== 'ocr');
   check(untested.length === 0, `all tools exercised${untested.length ? ` (missing: ${untested.join(', ')})` : ''}`);

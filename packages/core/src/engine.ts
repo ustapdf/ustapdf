@@ -304,6 +304,8 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
           let fontName: string | undefined;
           try { fontName = page.commonObjs.has(it.fontName) ? page.commonObjs.get(it.fontName)?.name : undefined; } catch { /* font not loaded */ }
           it.str = texText(fontName, it.str);
+          // right-to-left text: pdf.js puts the vowel sign that ends a word behind the space that follows the word
+          if (it.dir === 'rtl') it.str = it.str.replace(/(\p{L}\p{Mn}*)( +)(\p{Mn}+)/gu, '$1$3$2');
           items.push({ str: it.str, fontSize: Math.round(fontHeight * 10) / 10, fontFamily: content.styles?.[it.fontName]?.fontFamily, fontName, ...roundRect(rect), ...(Math.abs(angle) < 0.01 ? { baseline: Math.round(tx[5] * 10) / 10 } : { angle: Math.round((angle * 180 / Math.PI) * 100) / 100, origin: { x: Math.round(tx[4] * 10) / 10, y: Math.round(tx[5] * 10) / 10 }, length: Math.round(width * 10) / 10 }) });
         }
         text += it.str + (it.hasEOL ? '\n' : '');

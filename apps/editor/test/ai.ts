@@ -210,6 +210,10 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
   check(had.words === 0 && had.read === 0 && had.hadText === 2, 'scan: pages left because they have text are not "nothing found"');
   const mix = ocrOutcome([{ words: 120 }, { words: 0, skipped: 'page already has text (use force)' }, { words: 0 }]);
   check(mix.words === 120 && mix.read === 2 && mix.hadText === 1 && ocrOutcome(undefined).words === 0, 'scan: pages read and pages left are counted apart');
+  const other = ocrOutcome([{ page: 1, words: 0, skipped: 'the writing could not be read as tur+eng', unread: true }, { page: 2, words: 30 }]);
+  check(other.unread.join() === '1' && other.hadText === 0 && other.read === 1, 'scan: a page in another alphabet is not reported as one that has text');
+  const { scanLanguages } = await import('../src/scan-offer');
+  check(scanLanguages('tr').some((l) => l.code === 'ara' && l.name === 'Arapça') && scanLanguages('en').some((l) => l.code === 'rus' && l.name === 'Russian'), 'scan: the languages to choose from have names');
 }
 
 /* ---- printing: one printed page per PDF page, in the page's own size */

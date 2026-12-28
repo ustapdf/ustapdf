@@ -1524,12 +1524,12 @@ async function main() {
   }
 
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything
-  for (const kind of ['forms', 'page'] as const) {
+  for (const kind of ['forms', 'page', 'lettering', 'signs'] as const) {
     await fs.writeFile(path.join(out, `mesgul-${kind}.pdf`), await busyDoc(kind));
     await call('open_pdf', { path: `mesgul-${kind}.pdf` });
     const t0 = Date.now();
     if (kind === 'forms') await call('replace_text', { find: 'Plain line', replace: 'Changed line', pages: '1', area: { x: 50, y: 120, width: 300, height: 40 } });
-    else await call('export_document', { format: 'docx', path: 'mesgul.docx' });
+    else await call('export_document', { format: 'docx', path: `mesgul-${kind}.docx` });
     check(Date.now() - t0 < 60000, `a file made to keep the program busy (${kind}) ends in time (${Date.now() - t0} ms)`);
     await call('close_document', {});
   }

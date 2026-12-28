@@ -865,6 +865,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       return [{ ...l, str: String.fromCharCode(HELD + k), x: z.rect.x, width: z.rect.width, y: z.base - (baseOf(l) - l.y), baseline: z.base, origin: { x: z.rect.x, y: z.base } }];
     }) };
   };
+  // points looked at for lettering that does not show, in the whole document
+  const looks = new Limit(3e8);
   const barePage = async (page: number) => bares.get(page) ?? await engine.renderPixels?.(bytes, page, { dpi: 110, annotations: false, text: false }).catch(() => undefined);
   const { pages: pts, headingLevel } = await analysePages(engine, bytes, o.pages, async (pt) => {
     const bare = pt.items.length ? await barePage(pt.page) : undefined;
@@ -874,8 +876,13 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       // drawings bring lettering that their frame cuts off (the date a program put under a chart): it is not on the page
       if (ink.some((a) => a.width > 40 && a.height > 40)) {
         const all = await engine.renderPixels?.(bytes, pt.page, { dpi: 110, annotations: false }).catch(() => undefined);
-        const area = new Limit(3e7), said = pt.items.filter((i) => i.str.trim() && !HELD_IN.test(i.str));
-        const gone = all ? new Set(said.filter((i) => area.take(i.width * i.height * all.scale * all.scale + 50) && !leavesInk(all, bare, i, said.length < 5000 ? said.filter((q) => q !== i && q.x < right(i) + 1 && right(q) > i.x - 1 && q.y < bottom(i) + 1 && bottom(q) > i.y - 1).slice(0, 30) : []))) : new Set<TextItem>();
+        const said = pt.items.filter((i) => i.str.trim() && !HELD_IN.test(i.str));
+        const gone = new Set<TextItem>();
+        if (all) for (const i of said) {
+          const others = said.length < 5000 ? said.filter((q) => q !== i && q.x < right(i) + 1 && right(q) > i.x - 1 && q.y < bottom(i) + 1 && bottom(q) > i.y - 1).slice(0, 30) : [];
+          if (!looks.take((i.width * i.height * all.scale * all.scale + 50) * (1 + others.length / 4))) break;
+          if (!leavesInk(all, bare, i, others)) gone.add(i);
+        }
         // (many: a scan with its words laid under it)
         if (gone.size && gone.size < said.length * 0.4) pt = { ...pt, items: pt.items.filter((i) => !gone.has(i)) };
       }

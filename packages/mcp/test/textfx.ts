@@ -331,7 +331,7 @@ export async function looksDoc(): Promise<Uint8Array> {
 }
 
 /** A form that draws itself again and again (200 times at every level), and a page full of rules, letters and small drawings: small files made to keep a program busy. */
-export async function busyDoc(kind: 'forms' | 'page'): Promise<Uint8Array> {
+export async function busyDoc(kind: 'forms' | 'page' | 'lettering' | 'signs'): Promise<Uint8Array> {
   const doc = await PDFDocument.create(), page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica), ctx = doc.context;
   if (kind === 'forms') {
     const res = ctx.obj({ Font: { F1: font.ref } }), xo = ctx.obj({}) as any;
@@ -341,6 +341,26 @@ export async function busyDoc(kind: 'forms' | 'page'): Promise<Uint8Array> {
     page.node.setXObject(PDFName.of('X'), ref);
     page.drawText('Plain line of text', { x: 60, y: 700, size: 12, font });
     page.node.addContentStream(ctx.register(ctx.stream('q /X Do Q')));
+    return doc.save();
+  }
+  if (kind === 'lettering') {
+    // a drawing, and on each of eight pages thousands of large words over each other that its frame cuts off
+    const put = (n: number) => Array.from({ length: n }, (_, i) => `BT /F1 40 Tf ${(i * 7) % 300} ${(i * 13) % 760} Td (Wide words ${i}) Tj ET`).join(' ');
+    const body = ctx.register(ctx.flateStream(`1 w 50 50 400 300 re S 0 0 1 1 re W n ${put(4500)}`));
+    for (let k = 0; k < 8; k++) { const p = k ? doc.addPage([595, 842]) : page; p.node.setFontDictionary(PDFName.of('F1'), font.ref); p.node.addContentStream(body); }
+    return doc.save();
+  }
+  if (kind === 'signs') {
+    // indices, marks and letters of formulas crowded between the lines of a text
+    const tex = (name: string) => ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500), Encoding: { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: [1, PDFName.of('macron')] } }));
+    page.node.setFontDictionary(PDFName.of('F1'), font.ref); page.node.setFontDictionary(PDFName.of('I'), tex('CMMI10')); page.node.setFontDictionary(PDFName.of('R'), tex('CMR10'));
+    const ops: string[] = [];
+    for (let k = 0; k < 130; k++) {
+      const y = 820 - k * 6;
+      ops.push(`BT /F1 10 Tf 20 ${y} Td (the energy) Tj ET`);
+      for (let i = 0; i < 28; i++) ops.push(`BT /I 10 Tf ${80 + i * 17} ${y} Td (x) Tj ET BT /I 6 Tf ${85 + i * 17} ${y + 3} Td (n) Tj ET ${i % 3 ? '' : `BT /R 10 Tf ${80 + i * 17} ${y} Td <01> Tj ET`}`);
+    }
+    page.node.addContentStream(ctx.register(ctx.flateStream(ops.join(' '))));
     return doc.save();
   }
   let c = `BT /${page.node.newFontDictionary('Q', font.ref).asString().slice(1)} 8 Tf `;

@@ -390,6 +390,30 @@ export async function formulasDoc(): Promise<Uint8Array> {
   return doc.save();
 }
 
+/** Text set with wide spacing; a fraction and a letter with a bar stand within a sentence of it. */
+export async function inlineFormulaDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), p = doc.addPage([595, 842]), ctx = doc.context, times = await doc.embedFont(StandardFonts.TimesRoman);
+  const font = (name: string, more: Record<number, string> = {}) => ctx.register(ctx.obj({
+    Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500),
+    Encoding: { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: Object.entries(more).flatMap(([k, v]) => [Number(k), PDFName.of(v)]) },
+  }));
+  const names: Record<string, PDFRef> = { R: font('CMR10', { 1: 'macron' }), I: font('CMMI10'), T: times.ref };
+  for (const [k, ref] of Object.entries(names)) p.node.setFontDictionary(PDFName.of(k), ref);
+  const ops: string[] = [];
+  const put = (f: string, size: number, x: number, y: number, s: string) => ops.push(`BT /${f} ${size} Tf ${x} ${y} Td <${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}> Tj ET`);
+  // lines set far apart, all of one width
+  const said = ['The energy of the particles was measured in every run and is', 'given here for all of them, together with the temperature that', 'was kept in the room while the runs were made and the time of', 'the day at which each of them began and was over in the end so', 'that the reader can see what was done and when it was done by', 'those who took part in the work that is described in this text'];
+  const wide = Math.max(...said.map((s) => times.widthOfTextAtSize(s, 12))) + 4, line = (y: number, s: string) => ops.push(`BT /T 12 Tf ${((wide - times.widthOfTextAtSize(s, 12)) / (s.split(' ').length - 1)).toFixed(4)} Tw 72 ${y} Td (${s}) Tj ET 0 Tw`);
+  said.forEach((s, k) => line(760 - k * 25, s));
+  line(610, 'which was written in the spring of the year after the last run');
+  // … the ratio a/b of the runs …, … the mean x with a bar …
+  ops.push('0 Tw');
+  put('T', 12, 72, 585, 'The ratio'); put('I', 8, 124, 590, 'a'); put('I', 8, 124, 579, 'b'); ops.push('0.4 w 123 588 m 129 588 l S'); put('T', 12, 134, 585, 'was the same in all runs, the mean'); put('I', 12, 312, 585, 'x'); put('R', 12, 312.3, 588, '\u0001'); put('T', 12, 323, 585, 'was not.');
+  said.forEach((s, k) => line(520 - k * 25, s));
+  p.node.addContentStream(ctx.register(ctx.flateStream(ops.join('\n'))));
+  return doc.save();
+}
+
 /** A form as offices print them: a table with a smaller table standing in one of its cells. */
 export async function nestedTableDoc(): Promise<Uint8Array> {
   const doc = await PDFDocument.create(), f = await doc.embedFont(StandardFonts.Helvetica), p = doc.addPage([595, 842]);

@@ -14,7 +14,7 @@ import { loadToRead } from './common.js';
 import { esc } from './binary.js';
 import { fillColor, pageGlyphs, type PageGlyphs } from './glyphs.js';
 import { findFigures, type Figure } from './figure.js';
-import { findFormulas, mathPara, readFormula, type FormulaRow, type FormulaZone } from './formula.js';
+import { findFormulas, findInline, mathInline, mathPara, readFormula, type FormulaRow, type FormulaZone, type InlineFormula } from './formula.js';
 import { FONT_MEASURES, LETTERS } from './fontmeasures.js';
 import { analysePages, buildLines, detectTables, joinLines, pageLayout, segmentsOf, vocabulary, type LayoutBlock, type Line, type PageAnalysis, type Table } from './structure.js';
 
@@ -196,18 +196,25 @@ function rPr(s: Style, base: Style): string {
     + (s.color !== base.color ? `<w:color w:val="${s.color}"/>` : '') + (s.space ? `<w:spacing w:val="${Math.round(s.space * 20)}"/>` : '') + (s.size !== base.size ? `<w:sz w:val="${Math.round(s.size * 2)}"/><w:szCs w:val="${Math.round(s.size * 2)}"/>` : '')
     + (s.under ? '<w:u w:val="single"/>' : '') + (s.rise ? `<w:vertAlign w:val="${s.rise > 0 ? 'superscript' : 'subscript'}"/>` : '');
 }
-const runXml = (r: Run, base: Style) => {
+/** Signs that stand for the formulas within the text of a page, each for one. */
+const HELD = 0xe900, HELD_IN = /([\ue900-\uebff])/;
+const runXml = (r: Run, base: Style, held?: Map<string, string>): string => {
+  if (held?.size && HELD_IN.test(r.text)) return r.text.split(HELD_IN).filter(Boolean).map((t) => held.get(t) ?? runXml({ ...r, text: t }, base)).join('');
   const p = rPr(r.s, base);
   return `<w:r>${p ? `<w:rPr>${p}</w:rPr>` : ''}${clean(r.text).split(/([\t\n\u00ad])/).filter(Boolean).map((t) => (t === '\t' ? '<w:tab/>' : t === '\n' ? '<w:br/>' : t === '\u00ad' ? '<w:softHyphen/>' : `<w:t xml:space="preserve">${esc(t)}</w:t>`)).join('')}</w:r>`;
 };
 
 type Align = 'left' | 'center' | 'right' | 'both';
 interface Tab { at: number; right?: boolean; dots?: boolean }
-interface Para { runs: Run[]; align: Align; /** indents from the edges of the column, points */ left: number; right: number; first: number; before: number; /** distance of its lines as a multiple of the font's own */ line: number; /** distance of its lines in points, whatever font Word finds for them */ exact?: number; tabs?: Tab[]; heading?: number; bullet?: string; breakBefore?: boolean; shade?: string; keep?: string }
+interface Para { runs: Run[]; align: Align; /** indents from the edges of the column, points */ left: number; right: number; first: number; before: number; /** distance of its lines as a multiple of the font's own */ line: number; /** distance of its lines in points, whatever font Word finds for them */ exact?: number; /** …or more, where a picture in it needs it */ least?: boolean; tabs?: Tab[]; heading?: number; bullet?: string; breakBefore?: boolean; shade?: string; keep?: string }
 
 class Writer {
   media: { name: string; data: Uint8Array }[] = [];
   bullets: string[] = [];
+  /** what the signs that stand for formulas are written as */
+  held = new Map<string, string>();
+  /** …and how high they are */
+  highs = new Map<string, number>();
   id = 1;
   constructor(public base: Style, public headings: Map<number, Style>) {}
 
@@ -220,8 +227,8 @@ class Writer {
       + (p.bullet ? `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${this.bullets.indexOf(p.bullet) + 1}"/></w:numPr>` : '')
       + (p.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${p.shade}"/>` : '')
       + (p.tabs?.length ? `<w:tabs>${p.tabs.map((t) => `<w:tab w:val="${t.right ? 'right' : 'left'}"${t.dots ? ' w:leader="dot"' : ''} w:pos="${tw(t.at)}"/>`).join('')}</w:tabs>` : '')
-      + `<w:spacing w:before="${tw(Math.max(0, Math.min(1580, p.before)))}" w:after="0"${p.exact ? ` w:line="${tw(p.exact)}" w:lineRule="exact"` : line !== 240 ? ` w:line="${line}" w:lineRule="auto"` : ''}/>`
-      + (ind ? `<w:ind${ind}/>` : '') + (p.align !== 'left' ? `<w:jc w:val="${p.align}"/>` : '') + sect + `</w:pPr>${p.keep ?? ''}${p.runs.map((r) => runXml(r, base)).join('')}</w:p>`;
+      + `<w:spacing w:before="${tw(Math.max(0, Math.min(1580, p.before)))}" w:after="0"${p.exact ? ` w:line="${tw(p.exact)}" w:lineRule="${p.least ? 'atLeast' : 'exact'}"` : line !== 240 ? ` w:line="${line}" w:lineRule="auto"` : ''}/>`
+      + (ind ? `<w:ind${ind}/>` : '') + (p.align !== 'left' ? `<w:jc w:val="${p.align}"/>` : '') + sect + `</w:pPr>${p.keep ?? ''}${p.runs.map((r) => runXml(r, base, this.held)).join('')}</w:p>`;
   }
   /** An empty paragraph of a given height. */
   gap(pt: number, o: { sect?: string; keep?: string; breakBefore?: boolean } = {}): string {
@@ -326,14 +333,16 @@ function advance(c: string, s: Style): number | undefined {
   return v ? (v / 2000) * s.size * (s.rise ? 0.65 : 1) : undefined;
 }
 
-interface Letter { c: string; s: Style; w: number }
+/** Signs no table of ours has: about how wide the fonts Word turns to draw them, in ems. */
+const SIGN_WIDTH: Record<string, number> = Object.fromEntries(([[1, '\u2190\u2192\u2194\u21a6\u21d0\u21d2\u21d4\u27f6\u22ef\u2026'], [0.71, '\u221e\u2208\u2209\u220b\u2211\u2200\u2207\u2282\u2283\u2286\u2287\u2229\u222a\u2295\u2297'], [0.55, '\u2264\u2265\u2248\u2261\u2245\u223c\u221d\u2203\u2202\u2212\u00b1\u00d7\u00f7\u221a'], [0.6, '\u2191\u2193\u2227\u2228\u2206\u22a5'], [0.25, '\u2032\u22c5\u2223'], [0.4, '\u2033\u2225\u27e8\u27e9']] as [number, string][]).flatMap(([w, l]) => [...l].map((c) => [c, w])));
+interface Letter { c: string; s: Style; w: number; /** how far its width may be off, when no table has it */ off?: number }
 /** The letters of a text with the line each came from; undefined when the text is not that of its lines. */
 function lettersOf(text: string, ls: Line[], style: (i: TextItem) => Style): { lines: Letter[][]; /** a word is cut at the end of this line */ cut: boolean[] } | undefined {
   const src: { c: string; i: TextItem; k: number }[] = [];
   ls.forEach((l, k) => { for (const i of l.items) for (const c of i.str) if (!/\s/.test(c)) src.push({ c, i, k }); });
   const lines: Letter[][] = ls.map(() => []), cut = ls.map(() => false);
   let n = 0, k = 0;
-  const put = (c: string, s: Style, i: TextItem) => lines[k].push({ c, s, w: advance(c, s) ?? (i.width / Math.max(1, i.str.length)) });
+  const put = (c: string, s: Style, i: TextItem) => lines[k].push({ c, s, off: advance(c, s) !== undefined || (FOREIGN.test(c) && !HELD_IN.test(c)) ? 0 : HELD_IN.test(c) ? i.width * 0.03 + i.fontSize * 0.15 : i.fontSize * (SIGN_WIDTH[c] ? 0.05 : 0.12), w: advance(c, s) ?? (SIGN_WIDTH[c] ? SIGN_WIDTH[c] * s.size * (s.rise ? 0.65 : 1) : undefined) ?? (HELD_IN.test(c) ? i.width : i.width / Math.max(1, i.str.length)) * (!HELD_IN.test(c) && SIGNS.test(c) ? 1.12 : 1) + (HELD_IN.test(c) ? i.fontSize * 0.06 : 0) /* (Word sets formulas as wide as the page does, by measure) */ });
   let last: { s: Style; i: TextItem } | undefined;
   for (const c of text) {
     if (/\s/.test(c)) { if (last) put(' ', last.s, last.i); continue; }
@@ -381,10 +390,10 @@ function setLines(ls: Line[], text: string, style: (i: TextItem) => Style, align
     if (k < last) { const w = lines[k + 1], e = w.findIndex((q, n) => q.c === ' ' || (n > 0 && /[-–—]/.test(w[n - 1].c))); next = sum(e < 0 ? w : w.slice(0, e)) + sum(l.slice(ends.length)) - hyphen;
       // (in a justified line Word presses each blank together by up to a quarter to get one more word in)
       if (align === 'both') next -= 0.25 * sum(l.filter((q) => q.c === ' ')); }
-    return { n: ends.length, w: sum(ends) + hyphen + (align === 'left' || align === 'both' ? (k || label ? 0 : ls[0].x0 - left) : 0), next, real: ls[k].x1 - (label && !k ? left : ls[k].x0), own: sum(ends) + hyphen };
+    return { off: Math.min(size * 2.5, l.reduce((n, q) => n + (q.off ?? 0), 0)), n: ends.length, w: sum(ends) + hyphen + (align === 'left' || align === 'both' ? (k || label ? 0 : ls[0].x0 - left) : 0), next, real: ls[k].x1 - (label && !k ? left : ls[k].x0), own: sum(ends) + hyphen };
   });
   const keep = 0.8;
-  const ok = (q: typeof at[0], s: number, width: number) => q.w + q.n * s <= width - keep && (fixed || q.w + q.n * s + q.next > width + keep);
+  const ok = (q: typeof at[0], s: number, width: number) => q.w + q.off / 2 + q.n * s <= width - keep && (fixed || q.w - q.off + q.n * s + q.next > width + keep);
   const good = (s: number, width: number) => at.reduce((n, q) => n + (ok(q, s, width) ? 1 : 0), 0);
   // how it looks on the page
   let s = 0, width = wide;
@@ -396,6 +405,8 @@ function setLines(ls: Line[], text: string, style: (i: TextItem) => Style, align
   } else {
     const n = at.reduce((v, q) => v + q.n, 0);
     s = step(Math.max(-most, Math.min(most, at.reduce((v, q) => v + q.real - q.own, 0) / Math.max(1, n))));
+    // (a line by itself must not run over for a sign that is wider in Word's font)
+    if (!last && at[0].off && at[0].w + at[0].off / 2 + at[0].n * s > wide) s = Math.max(-most * 1.3, Math.floor(((wide - at[0].w - at[0].off / 2) / at[0].n) * 20) / 20);
     if (last) {
       let best = -1, from = wide, to = wide;
       for (let v = wide * 0.94; v <= wide * 1.12; v += Math.max(0.5, wide / 400)) { const g = good(s, v) - Math.floor((Math.abs(v - wide) / wide) * 40); if (g > best) { best = g; from = to = v; } else if (g === best && Math.abs(v - to) < Math.max(0.5, wide / 400) * 1.5) to = v; }
@@ -407,12 +418,13 @@ function setLines(ls: Line[], text: string, style: (i: TextItem) => Style, align
     const q = at[k];
     let own = s, stop = false;
     if (last && !ok(q, s, width)) {
-      const v = q.w + q.n * s > width - keep ? Math.floor(((width - keep - q.w) / q.n) * 20) / 20 : Math.ceil(((width + keep - q.w - q.next) / q.n) * 20) / 20;
+      const fill = Math.floor(((width - keep - q.off / 2 - q.w) / q.n) * 20) / 20, v = q.w + q.off / 2 + q.n * s > width - keep ? fill : Math.ceil(((width + keep - q.w + q.off - q.next) / q.n) * 20) / 20;
       if (Math.abs(v) <= most * 1.3 && ok(q, v, width)) own = v;
       // the next word is so short that Word could press it in: the line is filled as far as it goes, which leaves least reason to
-      else if (align === 'both') { const f = Math.floor(((width - keep - q.w) / q.n) * 20) / 20; if (Math.abs(f) <= most * 1.3) own = f; }
+      else if (align === 'both' || q.off) { if (Math.abs(fill) <= most * 1.3) own = fill; }
       // a line that ends far too early to be Word's own doing: its end is written
-      stop = !fixed && k < last && !FOREIGN.test(text) && q.w + q.n * own + q.next < width - size * 0.6;
+      // (nor is one with signs whose width is not known for sure, when the next word might fit)
+      stop = !fixed && k < last && ((!FOREIGN.test(text) && q.w + q.n * own + q.next < width - size * 0.6) || (q.off > 0 && !cut[k] && q.w - q.off + q.n * own + q.next < width + keep));
     }
     if (stop || (fixed && k < last)) while (l[l.length - 1]?.c === ' ') l.pop();
     runsOf(l, own, runs);
@@ -459,6 +471,9 @@ function alignOf(ls: Line[], x0: number, x1: number, middle = (x0 + x1) / 2): Al
   const lefts = ls.map((q) => q.x0), rights = ls.map((q) => q.x1), mids = ls.map((q) => (q.x0 + q.x1) / 2);
   if (!near(lefts, 2) && near(mids, 3)) return 'center';
   if (!near(lefts, 2) && near(rights, 2) && !near(lefts.slice(1), 2)) return 'right';
+  // (an index or a sign at the end of a line may stand a little short of the edge)
+  const ends = rights.slice(0, -1), edge = median(ends);
+  if (ends.length >= 4 && near(ends, ls[0].fontSize * 0.35) && ends.filter((v) => Math.abs(v - edge) < 0.75).length >= ends.length * 0.75) return 'both';
   if (near(rights.slice(0, -1), 1.5) && (ls.length >= 3 || (ls.length === 2 && r - rights[0] < 1 && x1 - r < 3))) return 'both';
   return 'left';
 }
@@ -571,6 +586,12 @@ function paraOf(cx: Cx, ls: Line[], x0: number, x1: number, middle: number, head
     return { p, top: base[0] - h * 0.8, height: h * ls.length };
   }
   // a line is as high as the highest font in it: with several of them the lines would stand at uneven distances
+  if (cx.w.held.size && r.runs.some((q) => HELD_IN.test(q.text))) {
+    // (pictures are cut off at the edges of a line of fixed height)
+    const s = lead(r.runs).size, high = Math.max(...r.runs.flatMap((q) => [...q.text].map((c) => cx.w.highs.get(c) ?? 0))), h = p.exact = Math.max(s * 0.9, pitch || Math.max(tall(r.runs), high));
+    p.least = r.runs.some((q) => [...q.text].some((c) => cx.w.held.get(c)?.includes('<w:drawing>')));
+    return { p, top: base[0] - (p.least ? h - s * 0.24 : h * 0.8), height: h * ls.length };
+  }
   if (!heading && r.runs.some((q) => q.s.font !== r.runs[0].s.font || SIGNS.test(q.text))) {
     const h = p.exact = Math.max(lead(r.runs).size * 0.9, pitch || tall(r.runs));
     return { p, top: base[0] - h * 0.8, height: h * ls.length };
@@ -776,6 +797,23 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
   // figures with their lettering, and formulas on lines of their own, are no text: they are taken out before lines and columns are looked for
   const formulas = new Map<number, FormulaZone[]>(), figures = new Map<number, Figure[]>(), bares = new Map<number, PagePixels>();
+  const inText = new Map<number, InlineFormula[]>();
+  /** Formulas within the sentences of a page give their place to one sign each. */
+  const held = (pt: PageText): PageText => {
+    // angle brackets of formulas come as those of Chinese writing, a full sign wide
+    if (pt.items.some((i) => /[\u2329\u232a\u3008\u3009]/.test(i.str)) && !pt.items.some((i) => /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(i.str))) pt = { ...pt, items: pt.items.map((i) => (/[\u2329\u232a\u3008\u3009]/.test(i.str) ? { ...i, str: i.str.replace(/[\u2329\u3008]/g, '\u27e8').replace(/[\u232a\u3009]/g, '\u27e9') } : i)) };
+    if (pt.items.some((i) => HELD_IN.test(i.str))) return pt;
+    const own = findInline(pt, detectTables(pt, buildLines(pt)).filter((t) => t.bands).map((t) => t.rect));
+    if (!own.length) return pt;
+    inText.set(pt.page, own);
+    const first = new Map(own.map((z, k) => [z.items[0], k])), taken = new Set(own.flatMap((z) => z.items)), drawn = new Set(own.flatMap((z) => z.rules));
+    return { ...pt, rules: pt.rules?.filter((r) => !drawn.has(r)), items: pt.items.flatMap((i) => {
+      const k = first.get(i);
+      if (k === undefined) return taken.has(i) ? [] : [i];
+      const z = own[k], l = z.like;
+      return [{ ...l, str: String.fromCharCode(HELD + k), x: z.rect.x, width: z.rect.width, y: z.base - (baseOf(l) - l.y), baseline: z.base, origin: { x: z.rect.x, y: z.base } }];
+    }) };
+  };
   const barePage = async (page: number) => bares.get(page) ?? await engine.renderPixels?.(bytes, page, { dpi: 110, annotations: false, text: false }).catch(() => undefined);
   const { pages: pts, headingLevel } = await analysePages(engine, bytes, o.pages, async (pt) => {
     const bare = pt.items.length ? await barePage(pt.page) : undefined;
@@ -788,14 +826,14 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
         pt = { ...pt, items: pt.items.filter((i) => !taken.has(i)), rules: pt.rules?.filter((r) => !own.some((f) => holds(f.rect, { x: r.x1, y: r.y1, width: r.x2 - r.x1, height: r.y2 - r.y1 }))) };
       }
     }
-    if (!findFormulas(pt).length) return pt;
+    if (!findFormulas(pt).length) return held(pt);
     const zones = findFormulas(pt, detectTables(pt, buildLines(pt)).map((t) => ({ ...t.rect, ruled: !!t.bands })));
-    if (!zones.length) return pt;
+    if (!zones.length) return held(pt);
     formulas.set(pt.page, zones);
     // (a number at the left stays text beside its formula)
     for (const z of zones) if (z.number && z.number.rect.x < z.rect.x) z.number = undefined;
     const taken = new Set(zones.flatMap((z) => [...z.items, ...(z.number?.items ?? [])])), drawn = new Set(zones.flatMap((z) => z.rules));
-    return { ...pt, items: pt.items.filter((i) => !taken.has(i)), rules: pt.rules?.filter((r) => !drawn.has(r)) };
+    return held({ ...pt, items: pt.items.filter((i) => !taken.has(i)), rules: pt.rules?.filter((r) => !drawn.has(r)) });
   });
   const words = vocabulary(pts.flatMap((p) => p.lines.map((l) => l.text)));
   const found = { headings: 0, paragraphs: 0, listItems: 0, tables: 0, pictures: 0, equations: 0, drawnFormulas: 0 }, notes: string[] = [];
@@ -824,7 +862,9 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     const own = pa.lines.filter((l) => upright(l) && l.x1 > l.x0), W = pa.pt.width, H = pa.pt.height;
     const xs = [...own.map((l) => [l.x0, l.x1]), ...pa.tables.map((t) => [t.rect.x, right(t.rect)])], ys = [...own.map((l) => [l.y, l.y + l.height]), ...pa.tables.map((t) => [t.rect.y, bottom(t.rect)])];
     const l = xs.length ? Math.max(8, Math.min(...xs.map((x) => x[0]))) : 56, r = xs.length ? Math.max(8, W - Math.max(...xs.map((x) => x[1]))) : 56;
-    return { w: W, h: H, l: Math.min(l, W * 0.4), r: Math.min(r, W * 0.4), t: ys.length ? Math.max(8, Math.min(H * 0.6, Math.min(...ys.map((y) => y[0])) - 4)) : 56, b: 14 };
+    // (widely spaced lines begin well over their letters)
+    const head = own.length ? own.reduce((a, q) => (q.y < a.y ? q : a)) : undefined, under = head && own.filter((q) => q.region === head.region && q.y > head.y + 1).sort((a, q) => a.y - q.y)[0], loose = !!head && !!under && under.y - head.y > head.fontSize * 1.6 && under.y - head.y < head.fontSize * 3;
+    return { w: W, h: H, l: Math.min(l, W * 0.4), r: Math.min(r, W * 0.4), t: ys.length ? Math.max(8, Math.min(H * 0.6, Math.min(...ys.map((y) => y[0])) - (loose ? 10 : 4))) : 56, b: 14 };
   });
   // pages of one size share their margins
   const setUp = geo.map((g) => { const like = geo.filter((q) => Math.abs(q.w - g.w) < 1 && Math.abs(q.h - g.h) < 1); return { w: g.w, h: g.h, l: Math.min(...like.map((q) => q.l)), r: Math.min(...like.map((q) => q.r)), t: Math.min(...like.map((q) => q.t)), b: 14 }; });
@@ -872,7 +912,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     // pictures and fields of colour
     const zones = formulas.get(pt.page) ?? [];
     const drawings = figures.get(pt.page) ?? [];
-    const skip: Rect[] = [...bulletAreas, ...drawings.map((f) => ({ x: f.rect.x - 2, y: f.rect.y - 2, width: f.rect.width + 4, height: f.rect.height + 4 })), ...zones.map((z) => ({ x: z.rect.x - 3, y: z.rect.y - 2, width: z.rect.width + 6, height: z.rect.height + 4 })), ...tables.flatMap((t) => { const e = t.bands ? 2.5 : 5;
+    const inline = inText.get(pt.page) ?? [];
+    const skip: Rect[] = [...bulletAreas, ...inline.map((z) => ({ x: z.rect.x - 1, y: z.rect.y - 2, width: z.rect.width + 2, height: z.rect.height + 3 })), ...drawings.map((f) => ({ x: f.rect.x - 2, y: f.rect.y - 2, width: f.rect.width + 4, height: f.rect.height + 4 })), ...zones.map((z) => ({ x: z.rect.x - 3, y: z.rect.y - 2, width: z.rect.width + 6, height: z.rect.height + 4 })), ...tables.flatMap((t) => { const e = t.bands ? 2.5 : 5;
       if (!t.bands) return rules.filter((q) => q.x1 < right(t.rect) + 8 && q.x2 > t.rect.x - 8 && q.y1 < bottom(t.rect) + 6 && q.y2 > t.rect.y - 6).slice(0, 1000).map((q) => ({ x: q.x1 - 1.5, y: q.y1 - 1.5, width: q.x2 - q.x1 + 3, height: q.y2 - q.y1 + 3 }));
       return { x: (t.cols ? Math.min(t.rect.x, t.cols[0][0]) : t.rect.x) - e - (t.bands ? 0 : 4), y: t.rect.y - e, width: t.rect.width + 2 * e + (t.bands ? 0 : 10), height: t.rect.height + 2 * e }; }), ...under.map((r) => ({ x: r.x1 - 1, y: r.y1 - 1.5, width: r.x2 - r.x1 + 2, height: 3 }))];
     let areas = bare && !(scan && sample.length > 5) ? inkAreas(bare, skip) : [];
@@ -977,6 +1018,16 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     const saying = (its: TextItem[]) => its.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim().slice(0, 400);
     // (without its picture what is written in it is kept as text)
     const inWords = (its: TextItem[]): Run[] => [{ text: its.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim(), s: cx.styles.of(its[0]) }];
+    w.held.clear(); w.highs.clear();
+    for (const [k, z] of inline.entries()) {
+      const began = Date.now(), rows = o.fixed || !signs || reading > 20000 ? undefined : readFormula(z, signs, color(z.items[0])), c = String.fromCharCode(HELD + k);
+      reading += Date.now() - began;
+      if (rows?.length === 1) { found.equations++; w.held.set(c, mathInline(rows[0])); w.highs.set(c, rows[0].up + rows[0].down); continue; }
+      // (how far large signs reach is a guess: nothing of the lines over and under it belongs in the picture)
+      const by = pt.items.filter((i) => i.str.trim() && !i.angle && i.x < z.rect.x + z.rect.width && i.x + i.width > z.rect.x && i.fontSize > z.size * 0.8), under = Math.min(...by.filter((i) => baseOf(i) > z.base + z.size * 0.9).map((i) => baseOf(i) - i.fontSize * 0.74)), over = Math.max(...by.filter((i) => baseOf(i) < z.base - z.size * 0.9).map((i) => baseOf(i) + i.fontSize * 0.24));
+      const low = Math.max(z.size * 0.24, Math.min(Math.max(0, bottom(z.rect) - z.base) + 0.5, under - z.base)), y = Math.min(z.base - z.size * 0.75, Math.max(z.rect.y - 0.5, over)), a: Rect = { x: z.rect.x - 0.3, y, width: z.rect.width + 0.6, height: z.base + low - y }, rel = await view(a);
+      if (rel) { found.drawnFormulas++; w.held.set(c, w.inline(rel, a, saying(z.items)).replace('<w:r>', `<w:r><w:rPr><w:position w:val="-${Math.round(low * 2)}"/></w:rPr>`)); w.highs.set(c, a.height); } else w.held.set(c, inWords(z.items).map((q) => runXml(q, base)).join(''));
+    }
     for (const f of aside) { const rel = await view(f.rect); if (rel) { found.pictures++; anchors += w.floating(rel, f.rect, saying(f.items)); } else anchors += w.textBox(f.rect, w.para({ runs: inWords(f.items), align: 'left', left: 0, right: 0, first: 0, before: 0, line: 1 })); }
     const boxOf = (ls: Line[], turn: number) => {
       const x0 = Math.min(...ls.map((l) => l.x0)), x1 = Math.max(...ls.map((l) => l.x1)), y0 = Math.min(...ls.map((l) => l.y)), y1 = Math.max(...ls.map((l) => l.y + l.height));

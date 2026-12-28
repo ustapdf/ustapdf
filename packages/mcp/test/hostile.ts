@@ -137,6 +137,9 @@ export async function treeTests(check: (cond: boolean, msg: string) => void, eng
   const signs = many(3500, (i) => text(20 + (i % 70) * 8, 800 - Math.floor(i / 70) * 15 - (i % 3) * 3, i % 5 ? 'x' : '=', i % 2 ? 9 : 6)), bars = many(3500, (i) => `${20 + (i % 70) * 8} ${797 - Math.floor(i / 70) * 15} m ${27 + (i % 70) * 8} ${797 - Math.floor(i / 70) * 15} l S`), curves = many(1500, (i) => `${20 + (i % 30) * 18} ${20 + Math.floor(i / 30) * 15} m ${60 + (i % 30) * 18} 400 100 ${i % 800} 500 ${(i * 7) % 800} c S`);
   for (const [what, page1] of [['signs and bars', `${signs}\n${bars}`], ['signs and curves', `${signs}\n${curves}`]] as const) await within(`Word, a page of ${what}`, 60, () => docx.pdfToDocx(engine, page(page1), {}));
 
+  // …lines of words with lone brackets and roots between them, each at a height of its own
+  await within('Word, a page of words among lone brackets', 60, () => docx.pdfToDocx(engine, page(`${many(2500, (i) => text(20 + (i % 10) * 55, 800 - Math.floor(i / 10) * 3 - (i % 7) * 0.4, 'word on', 9))}\n${many(5000, (i) => text(50 + (i % 20) * 26, 799 - Math.floor(i / 20) * 3 - (i % 11) * 0.25, ['\\(', '[', '{', '|'][i % 4], 9))}`), {}));
+
   // a kept password goes nowhere but into the file that is saved
   const secret = await docOps.savedBytes({ bytes: page(x), protection: { password: 'gizli-parola' } } as never);
   check(secret.password === 'kept' && !Buffer.from(secret.bytes).includes('gizli-parola') && /\/Encrypt/.test(Buffer.from(secret.bytes).toString('latin1')), 'a kept password is not written in the file it protects');

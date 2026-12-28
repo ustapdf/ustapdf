@@ -3,6 +3,7 @@
  * injected so the same code runs in the browser (DOM canvas) and in Node (@napi-rs/canvas).
  * All coordinates returned are visual points, top-left origin (see util.pageFrame).
  */
+import { texText } from './util.js';
 export interface Rect { x: number; y: number; width: number; height: number }
 
 export interface RenderOptions {
@@ -302,6 +303,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
         if (it.str) {
           let fontName: string | undefined;
           try { fontName = page.commonObjs.has(it.fontName) ? page.commonObjs.get(it.fontName)?.name : undefined; } catch { /* font not loaded */ }
+          it.str = texText(fontName, it.str);
           items.push({ str: it.str, fontSize: Math.round(fontHeight * 10) / 10, fontFamily: content.styles?.[it.fontName]?.fontFamily, fontName, ...roundRect(rect), ...(Math.abs(angle) < 0.01 ? { baseline: Math.round(tx[5] * 10) / 10 } : { angle: Math.round((angle * 180 / Math.PI) * 100) / 100, origin: { x: Math.round(tx[4] * 10) / 10, y: Math.round(tx[5] * 10) / 10 }, length: Math.round(width * 10) / 10 }) });
         }
         text += it.str + (it.hasEOL ? '\n' : '');

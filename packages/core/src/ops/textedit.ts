@@ -9,7 +9,7 @@
 import { degrees, rgb } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, TextItem } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
-import { pageFrame, parsePages, PdfToolError, userRegex } from '../util.js';
+import { faceStyle, pageFrame, parsePages, PdfToolError, userRegex } from '../util.js';
 import { encodePng } from './binary.js';
 import { load, loadToRead, save } from './common.js';
 import { redact, searchText } from './engineOps.js';
@@ -129,11 +129,11 @@ const hex = (c: RGB3) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v
 /** Map a PDF font name to the closest family we can draw with. */
 export function matchFamily(item: Pick<TextItem, 'fontName' | 'fontFamily'>): { family: string; bold: boolean; italic: boolean } {
   const n = (item.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
-  const fam = /times|serif(?!.*sans)|georgia|garamond|cambria|minion|book ?antiqua|palatino|roman/i.test(n) || (!n && item.fontFamily === 'serif') ? 'Times'
-    : /courier|mono|consol|menlo|lucida ?console/i.test(n) || (!n && item.fontFamily === 'monospace') ? 'Courier'
+  const fam = /times|serif(?!.*sans)|georgia|garamond|cambria|minion|book ?antiqua|palatino|roman|nimbusrom|^(?:cm(?!ss|tt|itt|sltt|sy|ex)|sf(?!ss|tt|si|so|sx|it|st))[a-z]+\d+$/i.test(n) || (!n && item.fontFamily === 'serif') ? 'Times'
+    : /courier|mono|consol|menlo|lucida ?console|nimbusmon|^(?:cm|sf)(?:tt|itt|sltt|it|st)\d+$/i.test(n) || (!n && item.fontFamily === 'monospace') ? 'Courier'
     // Noto / Open Sans / Segoe / Calibri-like humanist sans: the bundled Noto Sans is the closest match
     : /noto|open ?sans|segoe|calibri|verdana|tahoma|roboto|source ?sans|dejavu|liberation ?sans ?narrow/i.test(n) ? 'Noto Sans' : 'Helvetica';
-  return { family: fam, bold: /bold|black|heavy|semibold|demi|,b\b/i.test(n), italic: /italic|oblique|,i\b/i.test(n) };
+  return { family: fam, ...faceStyle(n) };
 }
 
 function itemsUnder(pt: PageText, r: Rect): TextItem[] {

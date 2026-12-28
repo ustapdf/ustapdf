@@ -32,6 +32,11 @@ export async function secureTests(call: Call, check: Check, ctx: ToolContext, ou
   ];
   check(refused.every((m) => /does not write this kind of file/.test(m)), 'programs, scripts, shortcuts, dot files and autostart folders are not written');
   check(/Network and device paths/.test(await fails(files.read('\\\\sunucu\\paylasim\\a.pdf'))) && /Network and device paths/.test(await fails(files.write('//sunucu/paylasim/a.pdf', data))), 'network paths are not opened');
+  // ---- UstaPDF's own folder holds keys, trusted certificates and the server the Claude extension runs
+  const wide = nodeFiles({ root: os.homedir() }), ours = ['~/.ustapdf/server/current.json', '~/.ustapdf/trust/kok.cer', '~/.USTAPDF/api-keys.json', '~/belgeler/../.ustapdf./server/x.json', '~/.ustapdf/yok/a.txt', 'proje/node_modules/paket/package.json'];
+  const planted = [...await Promise.all(ours.map((q) => fails(wide.write(q, data)))), await fails(wide.read('~/.ustapdf/bridge-7801.key'))];
+  check(planted.every((m) => /own files and program folders/.test(m)), `nothing is written into the folder the server is run from, nor read from it (${planted.filter((m) => !/own files/.test(m)).join(' | ')})`);
+  if (process.platform === 'win32') check(/does not write this kind/.test(await fails(files.write('betik.js.', data))) && /does not write this kind/.test(await fails(files.write('betik.cmd ', data))) && /Not a file name/.test(await fails(files.write('not.txt:gizli.js:$DATA', data))), 'a name that Windows would shorten to that of a program is seen through');
   const tilde = await files.write('~yedek.txt', data);
   check(path.dirname(tilde) === path.resolve(out), 'a name that begins with ~ is a name, not the home folder');
 

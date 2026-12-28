@@ -3,7 +3,7 @@ import { view3dChecks } from './view3d.ts';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { binary, callTool, measure, office, pades, scan, seal, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
+import { binary, callTool, faceStyle, measure, office, pades, scan, seal, structure, toolMap, tools, ToolContext } from '@ustapdf/core';
 import forge from 'node-forge';
 import * as officefx from './officefx.js';
 import { roadmapTests } from './roadmap.js';
@@ -12,7 +12,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, texFacesDoc, wideFormulaDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1500,13 +1500,36 @@ async function main() {
     check(ps.filter((p) => /<w:t[ >]/.test(p)).length === 2 && ps.some((p) => p.includes('The energy') && p.includes('last run')), 'Word: widely spaced lines are paragraphs, not one paragraph each');
   }
 
+  // Word: a page as TeX sets it
+  {
+    const says = (n: string) => { const f = faceStyle(n); return (f.bold ? 'b' : '') + (f.italic ? 'i' : ''); };
+    check(['ABCDEF+CMTI10', 'CMBXTI10', 'CMSY10', 'NimbusRomNo9L-ReguItal', 'NimbusRomNo9L-Medi', 'SFTI1000', 'Arial,BoldItalic', 'Digital', 'Medium', 'Ubuntu-UltraLight'].map(says).join('|') === 'i|bi||i|b|i|bi|||', 'the style of a face is read from its name, also from TeX names');
+    await fs.writeFile(path.join(out, 'tex.pdf'), await texFacesDoc());
+    await call('open_pdf', { path: 'tex.pdf' });
+    const d = (await call('export_document', { format: 'docx', path: 'tex.docx' })).data as any;
+    await call('close_document', {});
+    const x = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'tex.docx')))).get('word/document.xml')!);
+    const run = [...x.matchAll(/<w:r>(?:(?!<\/w:r>)[\s\S])*<\/w:r>/g)].map((m) => m[0]);
+    check(run.some((r) => r.includes('slanted') && /<w:i\/>/.test(r)) && !run.some((r) => r.includes('from here') && /<w:i\/>/.test(r)), 'Word: a word in a TeX italic face stays slanted, the words after it upright');
+    check(d.equations === 2 && d.formulaPictures === 0 && x.includes('\u21a6'), `Word: "maps to" and barred letters in neighbouring lines are equations (${JSON.stringify([d.equations, d.formulaPictures])})`);
+    check(!x.includes('Wednesday') && x.includes('The figure above'), 'Word: what the frame of a drawing cuts off is not written');
+    check(/\u03f5/.test(x) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(x), 'Word: a sign that came as a bare code of a TeX font is written as that sign');
+    await fs.writeFile(path.join(out, 'genis-formul.pdf'), await wideFormulaDoc());
+    await call('open_pdf', { path: 'genis-formul.pdf' });
+    await call('export_document', { format: 'docx', path: 'genis-formul.docx' });
+    await call('close_document', {});
+    const y = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'genis-formul.docx')))).get('word/document.xml')!);
+    const at = ['upper left 11', 'upper right 0', '<m:oMathPara', 'lower left 0', 'lower right 0'].map((t) => y.indexOf(t));
+    check(at.every((v, k) => v > (at[k - 1] ?? -1)) && (y.match(/w:num="2"/g) ?? []).length === 2, `Word: a formula across both columns stands between two parts in columns (${at.join()})`);
+  }
+
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything
-  for (const kind of ['forms', 'page'] as const) {
+  for (const kind of ['forms', 'page', 'lettering', 'signs'] as const) {
     await fs.writeFile(path.join(out, `mesgul-${kind}.pdf`), await busyDoc(kind));
     await call('open_pdf', { path: `mesgul-${kind}.pdf` });
     const t0 = Date.now();
     if (kind === 'forms') await call('replace_text', { find: 'Plain line', replace: 'Changed line', pages: '1', area: { x: 50, y: 120, width: 300, height: 40 } });
-    else await call('export_document', { format: 'docx', path: 'mesgul.docx' });
+    else await call('export_document', { format: 'docx', path: `mesgul-${kind}.docx` });
     check(Date.now() - t0 < 60000, `a file made to keep the program busy (${kind}) ends in time (${Date.now() - t0} ms)`);
     await call('close_document', {});
   }

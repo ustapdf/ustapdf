@@ -126,6 +126,27 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
       cur = up;
     }
   };
+  /**
+   * UstaPDF's own folder (keys, trusted certificates, the server the Claude extension runs) and installed program
+   * packages are not for documents: a file planted there would be trusted or run, whatever its name ends in.
+   */
+  const notOwn = async (r: string, p: string) => {
+    let cur = r, real = r;
+    for (;;) {
+      const at = await fsp.realpath(cur).catch(() => undefined);
+      if (at) { real = path.join(at, path.relative(cur, r)); break; }
+      const up = path.dirname(cur);
+      if (up === cur) break;
+      cur = up;
+    }
+    const own = [process.env.USTAPDF_CACHE, path.join(os.homedir(), '.ustapdf')].filter((d): d is string => !!d).map((d) => path.resolve(d));
+    const folders = [...own, ...await Promise.all(own.map((d) => fsp.realpath(d).catch(() => d)))];
+    // (Windows: names in either case, and without the dots and blanks at their end)
+    const plain = (q: string) => path.resolve(q).split(/[\\/]/).map((x) => (/^\.+$/.test(x) ? x : x.replace(/[. ]+$/, ''))).join('/').toLowerCase();
+    for (const q of [plain(r), plain(real)]) {
+      if (folders.some((d) => q === plain(d) || q.startsWith(`${plain(d)}/`)) || q.split('/').includes('node_modules')) throw new PdfToolError(`UstaPDF's own files and program folders are not opened for documents: ${p}`, { next: 'choose a folder for documents' });
+    }
+  };
   return {
     root,
     resolve,
@@ -133,6 +154,7 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
     async read(p) {
       const r = resolve(p);
       await confined(r, p);
+      await notOwn(r, p);
       try {
         return new Uint8Array(await fsp.readFile(r));
       } catch (e: any) {
@@ -143,8 +165,11 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
     async write(p, bytes) {
       const r = resolve(p);
       await confined(r, p);
+      await notOwn(r, p);
       // UstaPDF writes documents, pictures and data: never a program, a script or a settings file that the system runs
-      const name = path.basename(r);
+      // (Windows leaves out dots and blanks at the end of a name, and what follows a colon is a hidden part of the file)
+      const name = path.basename(r).replace(/[. ]+$/, '');
+      if (process.platform === 'win32' && name.includes(':')) throw new PdfToolError(`Not a file name: ${path.basename(r)}`);
       if (RUNNABLE.test(name) || name.startsWith('.') || AUTOSTART.test(r)) {
         throw new PdfToolError(`UstaPDF does not write this kind of file: ${name}`, { why: 'programs, scripts, shortcuts and hidden settings files can run on their own; a document must not be able to plant one', next: 'give a document, picture or data file name' });
       }

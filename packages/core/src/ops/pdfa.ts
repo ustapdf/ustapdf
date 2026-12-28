@@ -13,7 +13,7 @@ import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStre
 import { Encodings, Font as AfmFont } from '@cantoo/pdf-lib/standard-fonts';
 import type { Engine } from '../engine.js';
 import type { FontProvider } from '../fonts.js';
-import { PdfToolError } from '../util.js';
+import { faceStyle, PdfToolError } from '../util.js';
 import { load, save, loadToRead } from './common.js';
 import { rasterize } from './engineOps.js';
 
@@ -78,8 +78,7 @@ type Kind = 'sans' | 'serif' | 'mono' | 'symbol' | 'dingbats';
 
 function classify(base: string): { kind: Kind; bold: boolean; italic: boolean } {
   const n = base.replace(/^[A-Z]{6}\+/, '');
-  const bold = /bold|black|heavy|semibold|demi|,b(old)?\b/i.test(n);
-  const italic = /italic|oblique|,i(talic)?\b/i.test(n);
+  const { bold, italic } = faceStyle(n);
   if (/^symbol/i.test(n)) return { kind: 'symbol', bold: false, italic: false };
   if (/dingbat|wingding/i.test(n)) return { kind: 'dingbats', bold: false, italic: false };
   if (/courier|mono|consol|menlo|lucida ?console|fixed/i.test(n)) return { kind: 'mono', bold, italic };

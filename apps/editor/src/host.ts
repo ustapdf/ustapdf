@@ -118,6 +118,8 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
       tesseractLang = lang;
       // the worker and the core are the app's own files (public/ocr); 1 = the LSTM engine, the only core shipped
       tesseractWorker = T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false });
+      // no connection the first time: try again at the next page, not only after a restart
+      tesseractWorker!.catch(() => { tesseractWorker = undefined; });
     }
     const w = await tesseractWorker;
     const { data } = await w.recognize(new Blob([image as BlobPart]), {}, { blocks: true });

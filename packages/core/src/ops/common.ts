@@ -1,7 +1,30 @@
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
+import { createPDFAcroField, PDFAcroForm, PDFAcroNonTerminal, PDFArray, PDFDict, PDFDocument, PDFInvalidObject, PDFName, PDFPage, PDFPageLeaf, PDFRef, PDFStream } from '@cantoo/pdf-lib';
 import { PdfToolError, notePageCount } from '../util.js';
 import { findRestrictions } from '../restrict.js';
+import { joinFields, readLabels, refreshPages, writeLabels } from './carry.js';
 import { isSealed, mendDecrypted, openSealed, permitted, saveSealed } from './seal.js';
+
+/*
+ * The library lists the fields of a form by going down into every group. In a file made for it the groups hold
+ * each other, and the list never ended: every group is entered once.
+ */
+type Listed = ReturnType<PDFAcroForm['getAllFields']>;
+PDFAcroForm.prototype.getAllFields = function (this: PDFAcroForm): Listed {
+  const out: Listed = [], seen = new Set<PDFDict>(), todo = [...this.getFields()].reverse();
+  while (todo.length) {
+    const field = todo.pop()!, [model] = field;
+    if (seen.has(model.dict)) continue;
+    seen.add(model.dict);
+    out.push(field);
+    if (model instanceof PDFAcroNonTerminal) todo.push(...kidsOf(model).reverse());
+  }
+  return out;
+};
+const kidsOf = (g: PDFAcroNonTerminal): Listed => {
+  const kids = g.Kids(), out: Listed = [];
+  if (kids) for (let i = 0; i < kids.size(); i++) { const ref = kids.get(i), d = kids.lookup(i); if (ref instanceof PDFRef && d instanceof PDFDict) out.push([createPDFAcroField(d, ref), ref]); }
+  return out;
+};
 
 export const restrictedError = (what = 'This PDF is restricted: its author does not allow this, and it needs the owner password') => new PdfToolError(what, {
   code: 'restricted', next: 'ask the user for the owner password and call decrypt_pdf with it; viewing, search_text, render_page and save_pdf (protection kept) work without it',
@@ -36,6 +59,9 @@ export async function load(bytes: Uint8Array, password?: string): Promise<PDFDoc
 
 export async function save(doc: PDFDocument): Promise<Uint8Array> {
   doc.setModificationDate(new Date());
+  // what was taken out of the document is not written: a deleted page or the text before a change could be read in the file
+  await doc.flush();
+  collectGarbage(doc);
   const out = isSealed(doc) ? await saveSealed(doc) : await doc.save({ useObjectStreams: true , objectsPerTick: 5000});
   notePageCount(out, doc.getPageCount());
   return out;
@@ -48,6 +74,11 @@ export async function save(doc: PDFDocument): Promise<Uint8Array> {
  */
 export function collectGarbage(doc: PDFDocument): number {
   const ctx = doc.context;
+  // a page that is no longer in the document goes too, though a link or a bookmark still names it
+  const pages = doc.getPages(), inTree = new Set(pages.map((p) => p.ref.toString()));
+  const count = doc.catalog.Pages().lookup(PDFName.of('Count')) as { asNumber?: () => number } | undefined;
+  const whole = count?.asNumber?.() === pages.length;
+  let unread = false;
   const seen = new Set<string>();
   const stack: unknown[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
   while (stack.length) {
@@ -55,8 +86,12 @@ export function collectGarbage(doc: PDFDocument): number {
     if (o instanceof PDFRef) {
       const k = o.toString();
       if (seen.has(k)) continue;
+      const t = ctx.lookup(o);
+      if (whole && t instanceof PDFDict && t.get(PDFName.of('Type')) === PDFName.of('Page') && !inTree.has(k)) continue;
       seen.add(k);
-      stack.push(ctx.lookup(o));
+      stack.push(t);
+    } else if (o instanceof PDFInvalidObject) {
+      unread = true;
     } else if (o instanceof PDFDict) {
       for (const [, v] of o.entries()) stack.push(v);
     } else if (o instanceof PDFArray) {
@@ -65,6 +100,8 @@ export function collectGarbage(doc: PDFDocument): number {
       for (const [, v] of o.dict.entries()) stack.push(v);
     }
   }
+  // an object the library could not read may name others: nothing is thrown away then
+  if (unread) return 0;
   let n = 0;
   for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) { ctx.delete(ref); n++; }
   return n;
@@ -95,8 +132,10 @@ export function pruneOrphanFields(doc: PDFDocument) {
   const fields = acro?.lookupMaybe(PDFName.of('Fields'), PDFArray);
   if (!fields) return;
   const live = widgetRefsOnPages(doc);
+  const seen = new Set<PDFArray>();
   const walk = (arr: PDFArray, depth = 0) => {
-    if (depth > 32) return;
+    if (depth > 32 || seen.has(arr)) return;
+    seen.add(arr);
     for (let i = arr.size() - 1; i >= 0; i--) {
       const ref = arr.get(i);
       const d = arr.lookup(i);
@@ -141,6 +180,8 @@ export function adoptCopiedFields(doc: PDFDocument) {
   if (!fields) { fields = doc.context.obj([]) as PDFArray; acro.set(PDFName.of('Fields'), fields); }
   const have = new Set(fields.asArray().map((x) => x.toString()));
   for (const [k, ref] of roots) if (!have.has(k)) fields.push(ref);
+  pruneOrphanFields(doc); // boxes on pages that were not taken along
+  joinFields(doc);
 }
 
 /**
@@ -150,6 +191,12 @@ export function adoptCopiedFields(doc: PDFDocument) {
  */
 export function setPageOrder(doc: PDFDocument, order: number[]) {
   const pages = doc.getPages();
+  setPages(doc, order.map((i) => pages[i]), order);
+}
+
+/** The same with the pages themselves, copies among them; `order` tells which old page each one is. */
+export function setPages(doc: PDFDocument, next: PDFPage[], order: number[]) {
+  const labels = readLabels(doc), pages = [...doc.getPages()];
   const root = doc.catalog.Pages();
   const rootRef = doc.catalog.get(PDFName.of('Pages')) as PDFRef;
   for (const p of pages) {
@@ -162,11 +209,11 @@ export function setPageOrder(doc: PDFDocument, order: number[]) {
       }
     }
   }
-  const kids = doc.context.obj(order.map((i) => pages[i].ref)) as PDFArray;
-  for (const i of order) pages[i].node.set(PDFName.of('Parent'), rootRef);
+  const kids = doc.context.obj(next.map((p) => p.ref)) as PDFArray;
+  for (const p of next) p.node.set(PDFName.of('Parent'), rootRef);
   root.set(PDFName.of('Kids'), kids);
-  root.set(PDFName.of('Count'), doc.context.obj(order.length));
-  // let pdf-lib rebuild its page cache
-  (doc as any).pageCache?.invalidate?.();
+  root.set(PDFName.of('Count'), doc.context.obj(next.length));
+  refreshPages(doc);
+  writeLabels(doc, labels, order);
   pruneOrphanFields(doc);
 }

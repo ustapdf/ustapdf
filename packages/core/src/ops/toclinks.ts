@@ -104,14 +104,17 @@ export async function pageLabels(bytes: Uint8Array): Promise<string[] | undefine
   const root = doc.catalog.lookupMaybe(PDFName.of('PageLabels'), PDFDict);
   if (!root) return undefined;
   const ranges: { start: number; dict: PDFDict }[] = [];
-  const walk = (node: PDFDict) => {
+  const seen = new Set<PDFDict>();
+  const walk = (node: PDFDict, depth = 0) => {
+    if (depth > 32 || seen.has(node)) return;
+    seen.add(node);
     const nums = node.lookupMaybe(PDFName.of('Nums'), PDFArray);
     if (nums) for (let i = 0; i + 1 < nums.size(); i += 2) {
       const k = nums.lookup(i), d = nums.lookup(i + 1);
       if (k instanceof PDFNumber && d instanceof PDFDict) ranges.push({ start: k.asNumber(), dict: d });
     }
     const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
-    if (kids) for (let i = 0; i < kids.size(); i++) { const k = kids.lookup(i); if (k instanceof PDFDict) walk(k); }
+    if (kids) for (let i = 0; i < kids.size(); i++) { const k = kids.lookup(i); if (k instanceof PDFDict) walk(k, depth + 1); }
   };
   walk(root);
   if (!ranges.length) return undefined;

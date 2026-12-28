@@ -7,7 +7,7 @@
 import { desktop } from './app';
 import { ws } from './host';
 import { lang } from './i18n';
-import { h, modal } from './ui';
+import { h, modal, saidError } from './ui';
 
 const KEY = 'ustapdf.updates'; // 'on' | 'off'
 const LAST = 'ustapdf.updates.last';
@@ -83,7 +83,7 @@ export async function checkForUpdates(manual: boolean) {
         : { label: L.download, primary: true, onClick: () => { window.open(latest.url, '_blank'); } },
     ]);
   } catch (e: any) {
-    if (manual) await modal(L.askTitle, h('p', {}, e?.message ?? String(e)), [{ label: 'OK' }]);
+    if (manual) await modal(L.askTitle, h('p', {}, saidError(L.askTitle, e)), [{ label: 'OK' }]);
   }
 }
 
@@ -98,7 +98,7 @@ async function installUpdate(u: Install) {
   d.onUpdateProgress?.((p) => { bar.value = p.total ? p.received / p.total : 0; note.textContent = `${mb(p.received)} / ${mb(p.total || u.size)}`; });
   let cancelled = false, failed: string | undefined, done = false;
   const box = modal(L.downloading(u.name), h('div', { style: { width: '420px', maxWidth: '90vw' } }, bar, note), [{ label: L.cancel, onClick: () => { cancelled = true; void d.updateCancel?.(); } }]);
-  try { await d.updateDownload!(); done = true; } catch (e: any) { failed = e?.message ?? String(e); }
+  try { await d.updateDownload!(); done = true; } catch (e: any) { failed = saidError(L.askTitle, e); }
   // the download window closes by itself when the download ends
   (bar.closest('.modal-bg') as HTMLElement | null)?.click();
   await box;
@@ -113,7 +113,7 @@ async function installUpdate(u: Install) {
     { label: L.later },
     { label: u.restarts ? L.installNow : L.update, primary: true, onClick: async () => {
       if (u.restarts && unsaved()) { tell(); return false; } // stays open until the documents are saved
-      try { result = await d.updateInstall!(); } catch (e: any) { warn.textContent = e?.message ?? String(e); return false; }
+      try { result = await d.updateInstall!(); } catch (e: any) { warn.textContent = saidError(L.askTitle, e); return false; }
     } },
   ]);
   if (result && !result.restart && result.file) await modal(L.askTitle, h('p', { style: { maxWidth: '460px' } }, L.opened(result.file)), [{ label: 'OK', primary: true }]);

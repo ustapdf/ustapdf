@@ -3,6 +3,7 @@
  * storage on this computer every few seconds, and offered again at the next start if the program
  * did not close properly. Also: reopening the files of the last session (a preference, desktop).
  */
+import { document as docOps } from '@ustapdf/core';
 import { desktop } from './app';
 import { ws } from './host';
 import { t } from './i18n';
@@ -41,8 +42,8 @@ export function initRecovery(hooks: RecoveryHooks) {
       if (!d.dirty) { drop(d.id); continue; }
       if (kept.get(d.id) === d.version) continue;
       kept.set(d.id, d.version);
-      const e: Unsaved = { id: key(d.id), session, name: d.name, path: d.path, at: Date.now(), bytes: d.bytes };
-      void tx('readwrite', (s) => s.put(e)).catch(() => { kept.delete(d.id); });
+      // a document opened with a password is kept under that password
+      void docOps.savedBytes(d).then((x) => tx('readwrite', (s) => s.put({ id: key(d.id), session, name: d.name, path: d.path, at: Date.now(), bytes: x.bytes } satisfies Unsaved))).catch(() => { kept.delete(d.id); });
     }
   };
   ws.on((e) => { if (e.type === 'closed') drop(e.id); else if (e.type === 'saved') drop(e.doc.id); });

@@ -288,8 +288,17 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
     const c = show && !show.invisible ? fillColor(readDoc, page, show.fill) : undefined;
     return c ? [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)] : undefined;
   };
-  for (const h of hits) {
-    if (!h.rects.length) continue;
+  for (const found of hits) {
+    if (!found.rects.length) continue;
+    // a match in pieces on one line (several spaces in a row, a change of font) is one place, not several
+    const h = { ...found, rects: [] as Rect[], baselines: [] as (number | undefined)[] };
+    for (const [k, r] of found.rects.entries()) {
+      const u = h.rects[h.rects.length - 1], b = found.baselines[k];
+      if (u && b !== undefined && h.baselines[h.baselines.length - 1] !== undefined && Math.abs(h.baselines[h.baselines.length - 1]! - b) < 1 && r.x >= u.x) {
+        const x2 = Math.max(u.x + u.width, r.x + r.width), y = Math.min(u.y, r.y);
+        h.rects[h.rects.length - 1] = { x: u.x, y, width: x2 - u.x, height: Math.max(u.y + u.height, r.y + r.height) - y };
+      } else { h.rects.push(r); h.baselines.push(b); }
+    }
     let pt = ptCache.get(h.page);
     if (!pt) { pt = await e.pageText(bytes, h.page, { fonts: true }); ptCache.set(h.page, pt); }
     // one match may span several runs / lines: draw it on the first line, cover all
@@ -302,7 +311,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       if (o.secure) remove.push({ page: h.page, rects: h.runs });
       continue;
     }
-    if (o.secure) remove.push({ page: h.page, rects: h.exact ? h.rects : h.runs });
+    if (o.secure) remove.push({ page: h.page, rects: h.exact ? found.rects : h.runs });
     const size = o.size ?? item?.fontSize ?? rect.height;
     const det = matchFamily(item ?? {});
     // "Times Bold Italic" names a family and a style; a font file is taken as it is
@@ -368,7 +377,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       const pg = pageGlyphs(doc, page);
       const edit: GlyphEdit = { remove: new Map(), shift: new Map() };
       // glyphs of each job (text-carrying and continuation rects alike)
-      const found = new Map<Job, Glyph[]>();
+      const found = new Map<Job, Glyph[]>(), taken = new Set<Glyph>();
       for (const j of pageJobs) {
         let gs = pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - j.baseline) < Math.max(1.5, j.size * 0.4) && (g.x0 + g.x1) / 2 > j.rect.x - j.size * 0.3 && (g.x0 + g.x1) / 2 < j.rect.x + j.rect.width + j.size * 0.3).sort((a, b) => a.x0 - b.x0);
         // positions from text extraction are estimates: find the matched characters themselves on the line
@@ -380,7 +389,8 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           let best: Glyph[] | undefined, bestErr = Infinity;
           for (let i = 0; i < line.length; i++) {
             let t = '', k = i;
-            while (k < line.length && t.length < target.length) t += chars[k++];
+            // spaces in a row count as one, as in the text that is looked for
+            while (k < line.length && (t.length < target.length || (chars[k] === ' ' && t.endsWith(' ')))) { if (!(chars[k] === ' ' && t.endsWith(' '))) t += chars[k]; k++; }
             if (t === target) {
               const err = Math.abs(line[i].x0 - j.rect.x);
               if (err < bestErr) { bestErr = err; best = line.slice(i, k); }
@@ -397,6 +407,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
             gs = gs.slice(b0, b0 + j.oldLen);
           }
         }
+        gs = gs.filter((g) => !taken.has(g)); // a letter belongs to one match
         const expected = Math.max(1, Math.round(j.width / Math.max(1, j.size * 0.5)) * 0.4);
         if (gs.length < expected) continue;
         if (gs.every((g) => pg.shows.get(g.op)?.invisible)) {
@@ -411,6 +422,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
           if (j.text) scanned++;
           continue;
         }
+        for (const g of gs) taken.add(g);
         found.set(j, gs);
       }
       // lines: group the jobs that carry new text by baseline

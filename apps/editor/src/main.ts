@@ -2,11 +2,11 @@ import { isAndroid } from './android'; // first: sets window.ustapdfDesktop befo
 import './raf'; // before anything draws: frames keep coming while the window is covered
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
-import { BUILD, callTool, clientDisplayName, describeBuild, fromBase64, toBase64, isPdf, removedContent, restrictionsOf } from '@ustapdf/core';
+import { BUILD, callTool, clientDisplayName, describeBuild, document as docOps, fromBase64, toBase64, isPdf, removedContent, restrictionsOf } from '@ustapdf/core';
 import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
-import { ask, fileBytes, h, icon, logoSvg, modal, onErrorOffer, pickFiles, run, toast, unlock } from './ui';
+import { ask, fileBytes, h, icon, logoSvg, modal, onErrorOffer, pickFiles, run, said, saidError, toast, unlock } from './ui';
 import { reportProblem } from './report';
 import { mountSplit } from './split';
 import { applyFit, clearMarks, fitWidth, goView, mountViewer, setZoom, stepPage, turnView, updateOverlays } from './viewer';
@@ -112,7 +112,7 @@ const topbar = h('div', { class: 'topbar' },
   ...(canPrint ? [h('button', { class: 'tbicon print-action', title: `${t.print} (Ctrl+P)`, 'aria-label': t.print, onclick: () => { void printDocument(); } }, icon('print'), h('span', { class: 'tblabel' }, t.print))] : []),
   ...(isAndroid ? [h('button', {
     title: lang === 'tr' ? 'Paylaş' : 'Share',
-    onclick: () => { const d = activeDoc(); if (d) void (window as any).ustapdfDesktop.share(d.name, d.bytes).catch((e: Error) => toast(e.message, true)); },
+    onclick: () => { const d = activeDoc(); if (d) void docOps.savedBytes(d).then((x) => (window as any).ustapdfDesktop.share(d.name, x.bytes)).catch((e: Error) => toast(e.message, true)); },
   }, lang === 'tr' ? '📤 Paylaş' : '📤 Share')] : []),
   h('span', { class: 'sep' }),
   undoBtn, redoBtn,
@@ -228,7 +228,9 @@ function closeDoc(id: string) {
 async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { offers?: boolean; unsaved?: boolean } = {}): Promise<Record<string, any> | undefined> {
   if (!isPdf(bytes)) {
     files.add(name, bytes);
-    toast(`📎 ${name}`);
+    // a Word file, a picture…: it can be made into a PDF right away
+    if (/\.(docx?|xlsx?|pptx?|odt|ods|odp|rtf|html?|md|txt|csv|eml|msg|epub|jpe?g|png|tiff?|bmp|webp|gif)$/i.test(name)) toast(t.notPdf.replace('{name}', name), false, 12000, { label: t.makePdf, run: () => void convertFile(name, bytes) });
+    else toast(t.notPdfOther.replace('{name}', name), true, 5000);
     return undefined;
   }
   files.add(name, bytes);
@@ -238,7 +240,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
     if (pw === null) return undefined;
     r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
   }
-  if (r.isError) { toast(r.text, true); return undefined; }
+  if (r.isError) { toast(said('open_pdf', r), true, 5000); return undefined; }
+  if ((r.data as { damaged?: unknown } | undefined)?.damaged) void modal(t.damagedTitle, h('p', { style: { maxWidth: '460px' } }, t.damagedText), [{ label: 'OK', primary: true }]);
   const sigs = (r.data as { signatures?: number } | undefined)?.signatures;
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   // opening a file is not a change: only edits make a document "unsaved"
@@ -289,10 +292,12 @@ app.save = async (saveAs = false) => {
   const d = activeDoc();
   if (!d) return;
   if (desktop) {
-    const r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: d.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0' && !removedContent(d), withBackup: true });
+    let r: Awaited<ReturnType<typeof desktop.saveFile>>, out: Awaited<ReturnType<typeof docOps.savedBytes>>;
+    try { out = await docOps.savedBytes(d); r = await desktop.saveFile({ name: d.name, path: saveAs ? undefined : d.path, data: out.bytes, saveAs: saveAs || !d.path, backup: localStorage.getItem('ustapdf.backup') !== '0' && !removedContent(d), withBackup: true }); }
+    catch (e) { return toast(saidError(t.save, e), true, 6000, { label: t.saveAs, run: () => void app.save(true) }); }
     const p = typeof r === 'string' ? r : r?.path;
     const backup = typeof r === 'string' ? undefined : r?.backup;
-    if (p) { ws.markSaved(d, p, 'ui'); noteRecent(d.name, p); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, false, backup ? 6000 : 3200); }
+    if (p) { ws.markSaved(d, p, 'ui'); noteRecent(d.name, p); toast(`${t.saved}: ${p.startsWith('content:') ? d.name : p}${out.password ? `\n${out.password === 'kept' ? t.savedLocked : t.savedUnlocked}` : ''}${backup ? `\n${t.backupMade}: ${backup}` : ''}`, out.password === 'lost', backup || out.password ? 6000 : 3200); }
     return;
   }
   if (!saveAs && d.path && bridge.connected && bridge.save(d.id)) return; // written by the MCP server to the original file
@@ -302,7 +307,7 @@ app.save = async (saveAs = false) => {
     if (!n) return;
     name = /\.pdf$/i.test(n) ? n : `${n}.pdf`;
   }
-  download(name, d.bytes);
+  download(name, (await docOps.savedBytes(d)).bytes);
   ws.markSaved(d, undefined, 'ui');
 };
 

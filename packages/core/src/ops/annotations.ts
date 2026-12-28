@@ -5,7 +5,7 @@ import {
 import type { FontProvider } from '../fonts.js';
 import { drawTextBlock } from './content.js';
 import { colorToArray, pageFrame, parseColor, parsePages, PdfToolError, round, uniqueSorted } from '../util.js';
-import { load, save, loadToRead } from './common.js';
+import { load, pruneOrphanFields, save, loadToRead } from './common.js';
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
@@ -96,6 +96,9 @@ export async function addTextMarkup(bytes: Uint8Array, o: {
   return save(doc);
 }
 
+/** Every comment has a name, so that importing the same comments again knows them. */
+const newId = () => `ustapdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
 /** Sticky-note comment at a visual point. */
 export async function addNote(bytes: Uint8Array, o: { page: number; x: number; y: number; text: string; author?: string; color?: string; icon?: string; open?: boolean }): Promise<Uint8Array> {
   const doc = await load(bytes);
@@ -104,7 +107,7 @@ export async function addNote(bytes: Uint8Array, o: { page: number; x: number; y
   const [x1, y1, x2, y2] = f.rectToUser(o.x, o.y, 20, 20);
   addAnnot(page, doc, {
     Type: 'Annot', Subtype: 'Text', Rect: [x1, y1, x2, y2], Contents: text(o.text), T: text(o.author ?? 'UstaPDF'),
-    Name: o.icon ?? 'Comment', C: colorToArray(parseColor(o.color ?? '#ffd54f')), Open: o.open ?? false, F: 4, M: PDFString.of(pdfDate()),
+    Name: o.icon ?? 'Comment', NM: text(newId()), C: colorToArray(parseColor(o.color ?? '#ffd54f')), Open: o.open ?? false, F: 4, M: PDFString.of(pdfDate()),
   });
   return save(doc);
 }
@@ -117,7 +120,7 @@ export async function addFreeTextAnnotation(bytes: Uint8Array, o: Rect & { page:
   const rect = f.rectToUser(o.x, o.y, o.width, o.height);
   const [r, g, b] = colorToArray(parseColor(o.color ?? '#000000'));
   const dict: Record<string, any> = {
-    Type: 'Annot', Subtype: 'FreeText', Rect: rect, Contents: text(o.text), T: text(o.author ?? 'UstaPDF'), F: 4, M: PDFString.of(pdfDate()),
+    Type: 'Annot', Subtype: 'FreeText', NM: text(newId()), Rect: rect, Contents: text(o.text), T: text(o.author ?? 'UstaPDF'), F: 4, M: PDFString.of(pdfDate()),
     DA: PDFString.of(`/Helv ${o.size ?? 12} Tf ${r} ${g} ${b} rg`), Rotate: f.rotation,
   };
   if (o.border) dict.C = colorToArray(parseColor(o.border));
@@ -258,6 +261,7 @@ export async function removeAnnotations(bytes: Uint8Array, o: { pages?: string; 
     removed += [...gone].filter((k) => { const d = arr.lookup(k); return !(d instanceof PDFDict && (d.has(PDFName.of('IRT')) || decode(d.get(PDFName.of('Subtype'))) === 'Popup')) || (o.indices?.includes(k) ?? false); }).length;
     for (const k of [...gone].sort((a, b) => b - a)) arr.remove(k);
   }
+  if (o.includeWidgets && removed) pruneOrphanFields(doc); // a field without a box is no field
   return { bytes: await save(doc), removed };
 }
 
@@ -320,10 +324,12 @@ export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string;
   const doc = await load(bytes);
   let flattened = 0;
   const left: Record<string, number> = {};
+  const chosen = uniqueSorted(parsePages(o.pages, doc.getPageCount())), some = chosen.length < doc.getPageCount();
   if (o.includeWidgets && doc.catalog.lookup(PDFName.of('AcroForm'))) {
-    try { doc.getForm().flatten(); } catch (e) { throw new PdfToolError(`The form could not be flattened: ${(e as Error).message}`, { next: 'flatten without includeForms to burn in the annotations only' }); }
+    // only some pages: their boxes are drawn below like any other item; the fields of the other pages stay
+    try { if (some) doc.getForm().updateFieldAppearances(); else doc.getForm().flatten(); } catch (e) { throw new PdfToolError(`The form could not be flattened: ${(e as Error).message}`, { next: 'flatten without includeForms to burn in the annotations only' }); }
   }
-  for (const i of uniqueSorted(parsePages(o.pages, doc.getPageCount()))) {
+  for (const i of chosen) {
     const page = doc.getPage(i);
     const arr = annotsOf(page);
     if (!arr) continue;
@@ -331,7 +337,7 @@ export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string;
       const d = arr.lookup(k);
       if (!(d instanceof PDFDict)) continue;
       const t = decode(d.get(PDFName.of('Subtype'))) ?? '';
-      if (t === 'Widget') continue;
+      if (t === 'Widget' && !(o.includeWidgets && some)) continue;
       // links, pop-up windows, and replies and status notes (never part of the page) are dropped
       if (t === 'Link' || t === 'Popup' || d.has(PDFName.of('IRT'))) { arr.remove(k); continue; }
       const flags = d.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
@@ -358,12 +364,13 @@ export async function flattenAnnotations(bytes: Uint8Array, o: { pages?: string;
           popGraphicsState(),
         );
         flattened++;
-      } else if (!hidden) {
+      } else if (!hidden && t !== 'Widget') {
         if (await drawPlain(doc, o.fonts, page, d, t)) flattened++;
         else { left[t || 'unknown'] = (left[t || 'unknown'] ?? 0) + 1; continue; }
       }
       arr.remove(k);
     }
   }
+  if (o.includeWidgets && some) pruneOrphanFields(doc);
   return { bytes: await save(doc), flattened, left };
 }

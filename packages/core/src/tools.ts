@@ -204,7 +204,9 @@ function describeDoc(ctx: ToolContext, d: DocEntry): string {
 }
 
 async function change(ctx: ToolContext, ref: string | undefined, label: string, fn: (b: Uint8Array) => Promise<Uint8Array>, extra?: string): Promise<ToolResult> {
+  const was = ctx.ws.get(ref).bytes;
   const d = await ctx.ws.mutate(ref, label, fn, ctx.origin);
+  if (d.bytes === was) return { text: `✓ ${label} — nothing to do, the document is unchanged\n${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
   return { text: `✓ ${label}${extra ? ` — ${extra}` : ''}\n${describeDoc(ctx, d)} (undo available)`, data: ctx.ws.summary(d) };
 }
 
@@ -368,7 +370,7 @@ export const tools: ToolDef[] = [
       if (!isPdf(bytes)) throw new PdfToolError('That file is not a PDF');
       // one pdf-lib parse gives the encryption flag, the page count and the info
       let probe = await document.inspect(bytes);
-      let restricted: Restrictions | undefined;
+      let restricted: Restrictions | undefined, protection: { password: string } | undefined;
       if (probe.encrypted) {
         const limits = await findRestrictions(bytes);
         if (!a.password && !limits) throw new PdfToolError('This PDF is password protected: call open_pdf again with password');
@@ -376,6 +378,8 @@ export const tools: ToolDef[] = [
           bytes = await document.decrypt(bytes, a.password ?? '');
           probe = await document.inspect(bytes);
           if (probe.encrypted) throw new PdfToolError('Could not decrypt this PDF');
+          // nobody opens it without the password: it is saved with it again (an owner password given for a restricted file unlocks it)
+          if (a.password && !limits) protection = { password: a.password };
         } else restricted = limits!;
       }
       const info = probe.encrypted ? await document.getInfo(bytes) : probe.info;
@@ -388,9 +392,10 @@ export const tools: ToolDef[] = [
       // every page is read (a sample would miss a scan between two pages read); a host that finishes later reads the first ones here
       const scanned = brokenText ? undefined : await scan.scannedPages(ctx.engine, bytes, info.pageCount, { to: ctx.scanAtOpen });
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
-      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false }); // opening is not a change
+      const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false, protection }); // opening is not a change
       const sigs = countSignatures(d.bytes);
       const r: ToolResult = { text: `Opened ${describeDoc(ctx, d)}${info.metadata.title ? `\nTitle: ${info.metadata.title}` : ''}${info.hasForm ? `\nHas a form with ${info.fieldCount} fields` : ''}${sigs ? `\nDigitally signed (${sigs} signature${sigs === 1 ? '' : 's'}): any edit except timestamp_pdf / add_ltv invalidates the signatures. verify_signatures checks them.` : ''}`, data: { ...ctx.ws.summary(d), info, signatures: sigs } };
+      if (protection) r.text += '\n🔑 Opened with its password; saving writes it with the same password again (decrypt_pdf removes the password).';
       if (restricted) {
         const may = allowedInWords(restricted).filter((w) => !/printed/.test(w));
         r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${may.length ? `; ${may.join(', ')}, and it stays protected` : ''}${restricted.copying ? '' : '; its text may not be copied'}. Anything else needs the owner password (decrypt_pdf).`;
@@ -475,7 +480,8 @@ export const tools: ToolDef[] = [
       const d = ctx.ws.get(a.doc);
       const target = a.path ?? d.path;
       if (!target) throw new PdfToolError('This document has no file yet: give a path');
-      let out = d.bytes;
+      const kept = a.userPassword || a.ownerPassword ? undefined : await document.savedBytes(d);
+      let out = kept?.bytes ?? d.bytes;
       if (a.userPassword || a.ownerPassword) out = await document.encrypt(out, { userPassword: a.userPassword, ownerPassword: a.ownerPassword });
       const resolved = f.resolve ? f.resolve(target) : target;
       if (a.path && resolved !== d.path && !a.overwrite) {
@@ -502,7 +508,7 @@ export const tools: ToolDef[] = [
       }
       const written = await f.write(target, out);
       ctx.ws.markSaved(d, a.userPassword || a.ownerPassword ? d.path : written, ctx.origin);
-      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : ''}${backup ? `\nPrevious version kept as ${backup}${cleaned ? ' — ⚠ it still holds the content that was removed from this document' : ''}` : ''}${noBackup ? '\nNo backup copy of the replaced file was kept: content was removed from this document for good, and the old file would still hold it (backup=true keeps one anyway).' : ''}`, data: { path: written, bytes: out.byteLength, backup } };
+      return { text: `Saved ${d.name} → ${written} (${Math.round(out.byteLength / 1024)} KB)${a.userPassword || a.ownerPassword ? ' [encrypted]' : kept?.password === 'kept' ? ' [encrypted with the password it was opened with; decrypt_pdf first to save it without]' : kept?.password === 'lost' ? ' ⚠ WITHOUT the password the file had: it is signed, or was opened by another program. Give userPassword to protect it.' : ''}${backup ? `\nPrevious version kept as ${backup}${cleaned ? ' — ⚠ it still holds the content that was removed from this document' : ''}` : ''}${noBackup ? '\nNo backup copy of the replaced file was kept: content was removed from this document for good, and the old file would still hold it (backup=true keeps one anyway).' : ''}`, data: { path: written, bytes: out.byteLength, backup } };
     },
   }),
   tool({
@@ -1307,8 +1313,9 @@ export const tools: ToolDef[] = [
     annotations: { destructive: true },
     async run(a, ctx) {
       let removed = 0;
-      const r = await change(ctx, a.doc, 'remove annotations', async (b) => { const x = await annots.removeAnnotations(b, a); removed = x.removed; return x.bytes; });
+      const r = await change(ctx, a.doc, 'remove annotations', async (b) => { const x = await annots.removeAnnotations(b, a); removed = x.removed; return removed ? x.bytes : b; });
       r.text = r.text.replace('remove annotations', `removed ${removed} annotation(s)`);
+      r.data = { ...(r.data as object), removed };
       return r;
     },
   }),
@@ -1319,7 +1326,7 @@ export const tools: ToolDef[] = [
     annotations: { destructive: true },
     async run(a, ctx) {
       let res: { flattened: number; left: Record<string, number> } = { flattened: 0, left: {} };
-      const r = await change(ctx, a.doc, 'flatten', async (b) => { const x = await annots.flattenAnnotations(b, { pages: a.pages, includeWidgets: a.includeForms, fonts: ctx.fonts }); res = x; return x.bytes; });
+      const r = await change(ctx, a.doc, 'flatten', async (b) => { const x = await annots.flattenAnnotations(b, { pages: a.pages, includeWidgets: a.includeForms, fonts: ctx.fonts }); res = x; return x.flattened || a.includeForms ? x.bytes : b; });
       const left = Object.entries(res.left);
       r.text += `\n${res.flattened} annotation(s) burned into the page.`;
       if (left.length) r.text += `\n⚠ ${left.reduce((n, [, c]) => n + c, 0)} annotation(s) carry no drawing of their own and could not be drawn here (${left.map(([t, c]) => `${c} ${t}`).join(', ')}): they are left as they are, still editable.`;
@@ -1615,6 +1622,12 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       if (!a.path && !a.base64) {
         const d = ctx.ws.get(a.doc);
+        if (d.protection && !await document.isEncrypted(d.bytes)) {
+          if (d.protection.password !== undefined && a.password !== d.protection.password) throw new PdfToolError('Wrong password for this encrypted PDF');
+          d.protection = undefined;
+          d.dirty = true;
+          return { text: `Unlocked ${describeDoc(ctx, d)}. Saving it writes a file without a password.`, data: ctx.ws.summary(d) };
+        }
         if (!await document.isEncrypted(d.bytes)) throw new PdfToolError(`"${d.name}" is not protected: nothing to unlock`);
         await ctx.ws.commit(d, await document.decrypt(d.bytes, a.password), 'unlock', ctx.origin, { unlock: true });
         return { text: `Unlocked ${describeDoc(ctx, d)}. Saving it writes a file without protection; save_pdf with ownerPassword protects it again.`, data: ctx.ws.summary(d) };
@@ -1659,6 +1672,7 @@ export const tools: ToolDef[] = [
       let removed: string[] = [];
       const r = await change(ctx, a.doc, 'sanitize', async (b) => { const x = await document.sanitize(b, a); removed = x.removed; return x.bytes; });
       r.text += `\nRemoved: ${removed.join(', ') || 'nothing found'}`;
+      r.data = { ...(r.data as object), removed };
       return r;
     },
   }),
@@ -1818,7 +1832,7 @@ export const tools: ToolDef[] = [
     annotations: { openWorld: true },
     async run(a, ctx) {
       let report: { page: number; words: number; skipped?: string; asImage?: number; face?: { family: string; bold: number; italic: number; lines: number } }[] = [];
-      const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return x.bytes; });
+      const r = await change(ctx, a.doc, `OCR${a.mode === 'editable' ? ' → editable text' : ''} (${a.lang ?? 'tur+eng'})`, async (b) => { const x = await eng.ocr(ctx.engine, ctx.fonts, b, a); report = x.pages; return report.every((p) => p.skipped) ? b : x.bytes; });
       r.text += '\n' + report.map((p) => `p${p.page}: ${p.skipped ?? `${p.words} words${p.asImage ? ` (${p.asImage} more left as they are in the image: read with too little confidence, or not text; they can still be searched)` : ''}${p.face ? `, drawn in ${p.face.family === 'mono' ? 'a monospaced' : p.face.family === 'serif' ? 'a serif' : 'a sans-serif'} face${p.face.bold || p.face.italic ? ` (${[p.face.bold && `${p.face.bold} bold`, p.face.italic && `${p.face.italic} italic`].filter(Boolean).join(', ')} of ${p.face.lines} lines)` : ''}` : ''}`}`).join('\n');
       r.data = { ...(r.data as object), pages: report };
       return r;
@@ -1968,9 +1982,9 @@ export const tools: ToolDef[] = [
     },
   }),
   tool({
-    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
-    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
-    input: z.object({ overwrite: replaceArg, doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
+    name: 'export_document', title: 'Convert PDF to Word / Excel / PowerPoint / Markdown / HTML', category: 'convert', needsEngine: true, when: { lines: { format: ['docx'] }, slides: { format: ['pptx'] }, dpi: { format: ['pptx'] }, maxChars: { format: ['md', 'html'] } }, output: { param: 'path', extFrom: 'format' },
+    description: 'Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages; lines=flow (default) sets the text so that Word ends its lines where the page does and stays easy to edit, lines=exact writes every line end, which looks most like the page but is awkward to add text to), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.',
+    input: z.object({ overwrite: replaceArg, doc, format: z.enum(['docx', 'xlsx', 'pptx', 'md', 'html']), path: z.string().optional(), pages: pagesSel(), maxChars: z.number().int().optional().describe('Text returned when no path (default 60000)'), lines: z.enum(['flow', 'exact']).optional().describe('docx: flow (default, easy to edit) or exact (every line ends as on the page)'), slides: z.enum(['editable', 'image']).optional().describe('pptx: editable (default) or image'), dpi: z.number().int().min(72).max(300).optional().describe('pptx: picture resolution (default 150)') }),
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const base = baseName(d.name);
@@ -1998,8 +2012,8 @@ export const tools: ToolDef[] = [
       }
       if (a.format === 'docx') {
         const info = await document.getInfo(d.bytes);
-        const r = await docx.pdfToDocx(ctx.engine, d.bytes, { pages: a.pages, title: info.metadata.title ?? base });
-        const quality: ConversionQuality = { engine: 'built-in converter', looks: 'partly', text: 'kept', editing: 'kept', lost: ['fonts', 'lineBreaks'], found: { headings: r.found.headings, paragraphs: r.found.paragraphs, listItems: r.found.listItems, tables: r.found.tables } };
+        const r = await docx.pdfToDocx(ctx.engine, d.bytes, { pages: a.pages, title: info.metadata.title ?? base, fixed: a.lines === 'exact' });
+        const quality: ConversionQuality = { engine: 'built-in converter', looks: 'partly', text: 'kept', editing: a.lines === 'exact' ? 'partly' : 'kept', lost: a.lines === 'exact' ? ['fonts', 'lineEnds'] : ['fonts', 'lineBreaks'], found: { headings: r.found.headings, paragraphs: r.found.paragraphs, listItems: r.found.listItems, tables: r.found.tables } };
         withMeasure(quality, await pdfPages(ctx, d.bytes, a.pages), measure.textOfFile('docx', r.docx), { found: r.found.tables, written: measure.tablesIn('docx', r.docx) });
         const p = await needFiles(ctx).write(a.path ?? `${base}.docx`, r.docx);
         return { text: `Wrote Word document (${r.found.headings} headings, ${r.found.paragraphs + r.found.listItems} paragraphs, ${r.found.tables} tables, ${r.found.pictures} pictures) → ${p}\n${qualityText(quality)}${r.notes.length ? `\nNotes: ${r.notes.join('; ')}` : ''}`, data: { path: p, pictures: r.found.pictures, quality, warnings: r.notes } };

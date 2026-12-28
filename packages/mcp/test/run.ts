@@ -1444,6 +1444,16 @@ async function main() {
   await call('close_document', {});
   }
 
+  // Word: lines end where they do on the page, either by the letters' spacing or by a written line end
+  {
+    await call('text_to_pdf', { name: 'satirlar.pdf', text: Array.from({ length: 6 }, (_, i) => `Paragraf ${i + 1}: ${'Bu belgedeki satırlar Word içinde de sayfadaki yerinde bitmeli, yoksa sayfalar kayar ve içindekiler tutmaz. '.repeat(4)}`).join('\n\n') });
+    const xmlOf = async (name: string) => new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, name)))).get('word/document.xml')!);
+    const fl = await call('export_document', { format: 'docx', path: 'akis.docx' }), ex = await call('export_document', { format: 'docx', lines: 'exact', path: 'birebir.docx' });
+    const fx = await xmlOf('akis.docx'), bx = await xmlOf('birebir.docx'), breaks = (x: string) => (x.match(/<w:br\/>/g) ?? []).length;
+    check(breaks(bx) >= 12 && breaks(fx) < breaks(bx) / 3 && (fl.data as any).quality.editing === 'kept' && (ex.data as any).quality.editing === 'partly', `Word: every line end written when the exact look is asked for (${breaks(bx)}), easy to edit otherwise (${breaks(fx)})`);
+    await call('close_document', {});
+  }
+
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything
   for (const kind of ['forms', 'page'] as const) {
     await fs.writeFile(path.join(out, `mesgul-${kind}.pdf`), await busyDoc(kind));

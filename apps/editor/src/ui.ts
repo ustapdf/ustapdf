@@ -1,9 +1,10 @@
-import { callTool, restrictionsOf, ToolResult } from '@ustapdf/core';
+import { callTool, restrictionsOf, ToolResult, toolMap } from '@ustapdf/core';
 import { activeDoc } from './app';
 import { logged } from './activity';
 import { recorded } from './recorder';
 import { ctx } from './host';
-import { t } from './i18n';
+import { lang, t, toolTitle } from './i18n';
+import { gaveUp, sayDone, sayError } from './say';
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, any> = {}, ...children: (Node | string | null | undefined | false)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -42,6 +43,14 @@ export function busy(on: boolean) {
 let action: ((tool: string, message: string) => { label: string; run: () => void }) | undefined;
 export const onErrorOffer = (f: typeof action) => { action = f; };
 
+/** What a tool's answer means to the person at the screen: one plain sentence in their language. */
+export function said(name: string, r: ToolResult): string {
+  const title = toolTitle(name, toolMap.get(name)?.title ?? name);
+  return r.isError ? sayError(title, r, lang === 'tr') : sayDone(name, r, lang === 'tr') ?? `${title}: ${t.toolDone}`;
+}
+/** The same for an error that came from elsewhere (the desktop shell, a script). */
+export const saidError = (what: string, e: unknown): string => sayError(what, { text: String((e as Error)?.message ?? e) }, lang === 'tr', false);
+
 export async function run(name: string, args: Record<string, unknown>, o: { quiet?: boolean } = {}): Promise<ToolResult> {
   busy(true);
   try {
@@ -49,8 +58,9 @@ export async function run(name: string, args: Record<string, unknown>, o: { quie
     let r = await call();
     // a restricted document: ask for the owner password, then do what was asked
     if (r.isError && (r.data as any)?.error?.code === 'restricted' && await unlock()) r = await call();
-    if (r.isError) toast(r.text, true, action ? 6000 : undefined, action?.(name, r.text));
-    else if (!o.quiet) toast(r.text.split('\n')[0].replace(/^✓\s*/, '✓ '));
+    if (r.isError && gaveUp(r)) toast(said(name, r));
+    else if (r.isError) toast(said(name, r), true, action ? 6000 : undefined, action?.(name, r.text));
+    else if (!o.quiet) { const s = said(name, r); toast(s, false, s.length > 70 ? 8000 : undefined); }
     if (r.signaturesInvalidated) await signatureBroken();
     return r;
   } finally {

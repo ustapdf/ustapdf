@@ -32,12 +32,14 @@ export interface ReduceResult { bytes: Uint8Array; before: number; after: number
 /** How large each picture is shown at most: the lowest resolution (pixels per inch) among its uses, and the pages it is on. */
 function usage(doc: PDFDocument): Map<string, { ref: PDFRef; ppi: number; pages: Set<number> }> {
   const out = new Map<string, { ref: PDFRef; ppi: number; pages: Set<number> }>();
-  const walk = (content: string, res: PDFDict | undefined, base: Matrix, page: number, depth: number) => {
+  let left = 3e7; // forms drawn in forms: a file made for it could go on for ever
+  const read = new Map<PDFStream, ReturnType<typeof parseContent>>(), inside = new Set<PDFStream>();
+  const walk = (content: ReturnType<typeof parseContent>, res: PDFDict | undefined, base: Matrix, page: number, depth: number) => {
     const xo = res?.lookup(N('XObject'));
-    if (!(xo instanceof PDFDict) || depth > 6) return;
+    if (!(xo instanceof PDFDict) || depth > 6 || left <= 0) return;
     let ctm = base;
     const stack: Matrix[] = [];
-    for (const op of parseContent(content)) {
+    for (const op of content) {
       const a = op.operands;
       if (op.op === 'q') stack.push(ctm);
       else if (op.op === 'Q') ctm = stack.pop() ?? ctm;
@@ -59,18 +61,23 @@ function usage(doc: PDFDocument): Map<string, { ref: PDFRef; ppi: number; pages:
         } else if (sub === 'Form') {
           const m = s.dict.lookup(N('Matrix'));
           const fm: Matrix = m instanceof PDFArray && m.size() === 6 ? (m.asArray().map((x) => (x instanceof PDFNumber ? x.asNumber() : 0)) as Matrix) : ([...IDENTITY] as Matrix);
-          let body = '';
-          try { body = latin1(s instanceof PDFRawStream ? decodePDFRawStream(s).decode() : s.getContents()); } catch { continue; }
+          if (inside.has(s)) continue; // it draws itself
+          let body = read.get(s);
+          if (!body) { try { body = parseContent(latin1(s instanceof PDFRawStream ? decodePDFRawStream(s).decode() : s.getContents())); } catch { continue; } read.set(s, body); }
           const r = s.dict.lookup(N('Resources'));
+          if ((left -= 20 + body.length) <= 0) return;
+          inside.add(s);
           walk(body, r instanceof PDFDict ? r : res, mul(fm, ctm), page, depth + 1);
+          inside.delete(s);
         }
       }
     }
   };
   doc.getPages().forEach((p, i) => {
-    try { walk(pageContent(doc, p), p.node.Resources(), [...IDENTITY] as Matrix, i + 1, 0); } catch { /* unreadable page: its pictures stay as they are */ }
+    try { walk(parseContent(pageContent(doc, p)), p.node.Resources(), [...IDENTITY] as Matrix, i + 1, 0); } catch { /* unreadable page: its pictures stay as they are */ }
   });
-  return out;
+  // not every use was seen, so nobody knows how large a picture is shown: none is made smaller
+  return left > 0 ? out : new Map();
 }
 
 /** Average blocks of pixels down to a smaller picture (RGBA in, RGBA out). */

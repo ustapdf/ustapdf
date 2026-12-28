@@ -1,9 +1,12 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
+import { choiceName } from './choices';
 import { availableTools, document as docOps, forms, annotations, model3d as m3d, restrictionsOf, toolJsonSchema, type DocEntry, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files, ws } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
-import { ask, fileBytes, h, menu, pickFiles, run, toast, type MenuItem } from './ui';
+import { toolHelp } from './toolhelp';
+import { ask, fileBytes, h, menu, pickFiles, run, said, toast, type MenuItem } from './ui';
+import { sayDone, saySignatures } from './say';
 import { formDataBar } from './field-edit';
 import { commentFacets, commentThreads, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
 import { commentActions, commentsOf, dateText, pickComment, removeComment, replyTo, stateName } from './annot-select';
@@ -125,15 +128,6 @@ function toolForm(tl: ToolDef): HTMLElement {
   return det;
 }
 
-const ENUM_TR: Record<string, string> = {
-  searchable: 'Aranabilir görüntü (sayfa aynen kalır)',
-  editable: 'Düzenlenebilir metin (yazılar gerçek metne çevrilir)',
-};
-const ENUM_EN: Record<string, string> = {
-  searchable: 'Searchable image (page unchanged)',
-  editable: 'Editable text (words become real text)',
-};
-const enumLabel = (v: string) => (lang === 'tr' ? ENUM_TR : ENUM_EN)[v] ?? v;
 
 /** onChanged: called instead of showing the result when the tool changed the active document. */
 export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => void } = {}): HTMLElement {
@@ -141,7 +135,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
   const props: Record<string, any> = schema.properties ?? {};
   const required = new Set<string>(schema.required ?? []);
   const form = h('form', { class: 'tform' }) as HTMLFormElement;
-  form.append(h('div', { class: 'desc' }, toolDescription(tl.name, tl.description)));
+  form.append(h('div', { class: 'desc' }, toolHelp(tl.name, toolDescription(tl.name, tl.description), lang)));
   // people place fields with the mouse; coordinates are for the AI and workflows
   if (tl.name === 'create_form_field') form.append(h('div', { class: 'hint' }, lang === 'tr'
     ? 'İpucu: Alanı fareyle sayfaya çizmek için Form › Alan çiz; formun tüm boş kutularını bir kerede doldurulabilir yapmak için Form › Alanları bul.'
@@ -175,7 +169,7 @@ export function buildForm(tl: ToolDef, opts: { onChanged?: (r: ToolResult) => vo
       continue;
     }
     if (p.enum) {
-      const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, enumLabel(v)))) as HTMLSelectElement;
+      const sel = h('select', {}, h('option', { value: '' }, '—'), ...p.enum.map((v: string) => h('option', { value: v }, choiceName(tl.name, v, lang === 'tr')))) as HTMLSelectElement;
       getters[key] = () => sel.value || undefined;
       form.append(h('label', { title: tip, 'data-key': key }, label, sel));
     } else if (type === 'boolean') {
@@ -351,7 +345,9 @@ export function showResult(out: HTMLElement, r: ToolResult, tool?: string) {
   }
   // a preview is shown in the user's language; the tool's own words are for the AI and the log
   const fx = effectsBox(r);
-  const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : r.text);
+  const plain = fx ? undefined : r.isError ? said(tool ?? '', r) : tool ? saySignatures(r.data, lang === 'tr') ?? sayDone(tool, r, lang === 'tr') : undefined;
+  const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : plain ?? r.text);
+  if (plain && tool) box.append(h('details', {}, h('summary', {}, lang === 'tr' ? 'Ayrıntılar' : 'Details'), r.text));
   for (const img of r.images ?? []) {
     const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
     box.append(h('img', { src: url }));

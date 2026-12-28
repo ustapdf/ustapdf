@@ -5,7 +5,8 @@
 import { tags } from '@ustapdf/core';
 import { activeDoc, app } from './app';
 import { lang, t } from './i18n';
-import { ask, h, modal, run } from './ui';
+import { choiceName } from './choices';
+import { ask, h, modal, run, said } from './ui';
 
 const L = (tr: string, en: string) => (lang === 'tr' ? tr : en);
 /** the types offered first: what a tag is most often changed to */
@@ -17,7 +18,7 @@ export async function tagsDialog() {
   const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
   const act = async (id: string, args: Record<string, unknown>, keep?: string) => {
     const r = await run('edit_tag', { id, ...args }, { quiet: true });
-    note.textContent = r.isError ? r.text : '';
+    note.textContent = r.isError ? said('edit_tag', r) : '';
     await fill(keep ?? id);
   };
   async function fill(focus?: string) {
@@ -26,13 +27,13 @@ export async function tagsDialog() {
     let all: tags.TagInfo[];
     try { all = await tags.listTags(d.bytes); } catch {
       list.replaceChildren(h('div', { class: 'muted' }, L('Bu belge etiketli değil. Ekran okuyucular okuma sırasını etiketlerden öğrenir.', 'This document is not tagged. Screen readers take the reading order from the tags.')),
-        h('button', { class: 'primary', onclick: async () => { note.textContent = L('Etiketleniyor…', 'Tagging…'); const r = await run('auto_tag', {}, { quiet: true }); note.textContent = r.isError ? r.text : ''; await fill(); } }, L('Otomatik etiketle', 'Auto-tag')));
+        h('button', { class: 'primary', onclick: async () => { note.textContent = L('Etiketleniyor…', 'Tagging…'); const r = await run('auto_tag', {}, { quiet: true }); note.textContent = r.isError ? said('auto_tag', r) : ''; await fill(); } }, L('Otomatik etiketle', 'Auto-tag')));
       return;
     }
     const shown = all.slice(0, 1500);
     list.replaceChildren(...shown.map((tg) => {
       const types = [...new Set([tg.type, ...COMMON])];
-      const type = h('select', { 'aria-label': L('Etiket türü', 'Tag type'), onchange: () => { void act(tg.id, { type: type.value }); } }, ...types.map((x) => h('option', { value: x, selected: x === tg.type }, x))) as HTMLSelectElement;
+      const type = h('select', { 'aria-label': L('Etiket türü', 'Tag type'), onchange: () => { void act(tg.id, { type: type.value }); } }, ...types.map((x) => h('option', { value: x, selected: x === tg.type }, choiceName('edit_tag', x, lang === 'tr')))) as HTMLSelectElement;
       const btn = (label: string, title: string, fn: () => unknown) => h('button', { title, 'aria-label': title, onclick: (e: Event) => { e.stopPropagation(); void fn(); } }, label);
       // after a move the tag has the id of the place it went to
       const moved = (by: number) => { const p = tg.id.split('.'); p[p.length - 1] = String(Number(p[p.length - 1]) + by); return p.join('.'); };

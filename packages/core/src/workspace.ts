@@ -20,6 +20,8 @@ export interface DocEntry {
   updatedAt: number;
   /** undo steps the last change dropped to stay under Workspace.maxHistoryBytes */
   trimmedForSize?: number;
+  /** it was opened with a password and is saved with it again (no password here: another program opened it) */
+  protection?: { password?: string };
 }
 
 export type WorkspaceEvent =
@@ -101,13 +103,13 @@ export class Workspace {
   }
 
   /** `pageCount`: when the caller already parsed the file, so it is not parsed again. */
-  async add(bytes: Uint8Array, name: string, o: { path?: string; activate?: boolean; dirty?: boolean; id?: string; origin?: string; pageCount?: number } = {}): Promise<DocEntry> {
+  async add(bytes: Uint8Array, name: string, o: { path?: string; activate?: boolean; dirty?: boolean; id?: string; origin?: string; pageCount?: number; protection?: { password?: string } } = {}): Promise<DocEntry> {
     const id = o.id ?? `d${++this.seq}`;
     const now = Date.now();
     await findRestrictions(bytes); // restrictionsOf() answers from now on
     const entry: DocEntry = {
       id, name: this.uniqueName(name.endsWith('.pdf') || name.endsWith('.PDF') ? name : `${name}.pdf`), path: o.path, bytes,
-      pageCount: o.pageCount ?? await countPages(bytes), version: 1, dirty: o.dirty ?? !o.path, history: [], future: [], createdAt: now, updatedAt: now,
+      pageCount: o.pageCount ?? await countPages(bytes), version: 1, dirty: o.dirty ?? !o.path, history: [], future: [], createdAt: now, updatedAt: now, ...(o.protection ? { protection: o.protection } : {}),
     };
     this.docs.set(id, entry);
     if (o.activate !== false || !this.activeId) this.activeId = id;
@@ -145,6 +147,7 @@ export class Workspace {
   async mutate(ref: string | undefined, label: string, fn: (bytes: Uint8Array) => Promise<Uint8Array>, origin?: string): Promise<DocEntry> {
     const d = this.get(ref);
     const next = await fn(d.bytes);
+    if (next === d.bytes) return d; // nothing was there to change: no undo step, no unsaved mark
     return this.commit(d, next, label, origin);
   }
 

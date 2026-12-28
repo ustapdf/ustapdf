@@ -107,7 +107,7 @@ export function startBridge(statusCb: (on: boolean, v?: BridgeVersions) => void)
       case 'opened': {
         const requestId = `r${++seq}`;
         pending.set(requestId, e.doc.id);
-        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, dirty: e.doc.dirty, data: toBase64(e.doc.bytes) });
+        send({ type: 'open', requestId, name: e.doc.name, path: e.doc.path, dirty: e.doc.dirty, ...(e.doc.protection ? { locked: true } : {}), data: toBase64(e.doc.bytes) });
         break;
       }
       case 'changed': {
@@ -227,7 +227,7 @@ async function handle(m: any) {
         if (toRemote.has(d.id)) continue;
         const requestId = `r${++seq}`;
         pending.set(requestId, d.id);
-        send({ type: 'open', requestId, name: d.name, path: d.path, dirty: d.dirty, data: toBase64(d.bytes) });
+        send({ type: 'open', requestId, name: d.name, path: d.path, dirty: d.dirty, ...(d.protection ? { locked: true } : {}), data: toBase64(d.bytes) });
       }
       sendView();
       break;
@@ -253,7 +253,7 @@ async function handle(m: any) {
         }
       }
       // a document the AI opened or created
-      const d = await ws.add(bytes, m.name ?? 'document.pdf', { path: m.path, dirty: !!m.dirty, origin: ORIGIN, activate: m.label === 'opened' });
+      const d = await ws.add(bytes, m.name ?? 'document.pdf', { path: m.path, dirty: !!m.dirty, protection: m.locked === true ? {} : undefined, origin: ORIGIN, activate: m.label === 'opened' });
       toRemote.set(d.id, m.id);
       toLocal.set(m.id, d.id);
       if (m.label === 'opened' || m.id === serverActive) ws.activate(d.id, ORIGIN);

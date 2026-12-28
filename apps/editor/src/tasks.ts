@@ -7,7 +7,7 @@ import { pagesToCheck, scan, type ConversionQuality, type ToolResult } from '@us
 import { app, activeDoc, desktop } from './app';
 import { ctx, engine, files, ws } from './host';
 import { lang, t } from './i18n';
-import { fileBytes, h, icon, modal, pickFiles, run, toast } from './ui';
+import { fileBytes, h, icon, modal, pickFiles, run, said, toast } from './ui';
 import { showPanel, showResult } from './panels';
 import { reportProblem } from './report';
 import { compareDocs, compareOpen } from './compare';
@@ -41,6 +41,17 @@ async function pick(multiple: boolean): Promise<Picked[]> {
 async function openOne(): Promise<Record<string, any> | undefined> {
   const [f] = await pick(false);
   return f && host.open(f.data, f.name, f.path, { offers: false });
+}
+
+/** The open document as a Word file: asks only how the lines should end. */
+export async function exportWord() {
+  const way = (value: string, name: string, sub: string, on = false) => { const i = h('input', { type: 'radio', name: 'wordway', value, checked: on }) as HTMLInputElement; return [i, h('label', { class: 'check wordway' }, i, h('span', {}, h('strong', {}, name), h('small', {}, sub)))] as const; };
+  const [, flow] = way('flow', t.wordFlow, t.wordFlowSub, true), [exact, exactRow] = way('exact', t.wordExact, t.wordExactSub);
+  let go = false;
+  await modal(t.wordTitle, h('div', { class: 'field-form' }, flow, exactRow), [{ label: t.close }, { label: t.wordGo, primary: true, onClick: () => { go = true; } }]);
+  if (!go) return;
+  const r = await run('export_document', { format: 'docx', ...(exact.checked ? { lines: 'exact' } : {}) }, { quiet: true });
+  if (!r.isError) conversionReport(r);
 }
 
 /* ------------------------------------------------------------------ scanned documents */
@@ -244,14 +255,10 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
     if (data.info?.hasForm) { showForm(); return toast(t.taskFormHint, false, 8000); }
     void modal(t.taskFormNoneTitle, h('p', { style: { maxWidth: '460px' } }, t.taskFormNone), [
       { label: t.notNow },
-      { label: t.taskFormFind, primary: true, onClick: () => { void run('detect_form_fields', {}).then((r) => { if (!r.isError) showForm(); }); } },
+      { label: t.taskFormFind, primary: true, onClick: () => { void run('detect_form_fields', {}).then((r) => { if (!r.isError && !/^No empty/.test(r.text)) showForm(); }); } },
     ]);
   },
-  async word() {
-    if (!await openOne()) return;
-    const r = await run('export_document', { format: 'docx' }, { quiet: true });
-    if (!r.isError) conversionReport(r);
-  },
+  async word() { if (await openOne()) await exportWord(); },
   async compare() {
     // the documents that are open are the ones meant
     if (await compareOpen()) return;
@@ -321,7 +328,7 @@ export async function convertFile(name: string, bytes: Uint8Array) {
   toast(lang === 'tr' ? `${name} PDF yapılıyor…` : `Making a PDF of ${name}…`, false, 20000);
   const r = await run(c.tool, c.args, { quiet: true });
   document.querySelector('.toast')?.remove();
-  if (r.isError) toast(r.text, true, 8000);
+  if (r.isError) toast(said(c.tool, r), true, 8000);
 }
 
 /* ------------------------------------------------------------------ scanning from a scanner (desktop, Windows) */

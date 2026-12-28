@@ -9,7 +9,7 @@ import { app, activeDoc } from './app';
 import { download, files, ws } from './host';
 import { lang, t } from './i18n';
 import { cropPages, groupAreas, imageAt, type Box, type Mark } from './page-hit';
-import { fileBytes, h, modal, pickFiles, run, toast, type MenuItem } from './ui';
+import { fileBytes, h, modal, pickFiles, run, said, saidError, toast, type MenuItem } from './ui';
 import { eachView, toView, type PageView } from './viewer';
 
 const L = (tr: string, en: string) => (lang === 'tr' ? tr : en);
@@ -109,7 +109,7 @@ export async function cropDialog(v: PageView, r: Box) {
           if (!pages) { note.textContent = L('Sayfaları 1-3,5 biçiminde yazın.', 'Write the pages like 1-3,5.'); range.focus(); return false; }
           const n = (x: number) => Math.round(x * 100) / 100;
           const res = await run('crop_pages', { pages, rect: { x: n(r.x), y: n(r.y), width: n(r.width), height: n(r.height) } }, { quiet: true });
-          if (res.isError) { note.textContent = res.text; return false; }
+          if (res.isError) { note.textContent = said('crop_pages', res); return false; }
           app.setTool('select');
         },
       },
@@ -146,7 +146,7 @@ export async function pictureActions(page: number, x: number, y: number): Promis
     { label: `${L('Resmi kaydet', 'Save picture')}…`, hint: `${pic.pixelWidth}×${pic.pixelHeight}`, onClick: async () => {
       const d = activeDoc();
       if (!d) return;
-      try { const file = await pageimages.pageImageFile(d.bytes, page, pic.index); download(file.name, file.bytes); } catch (e) { toast(String((e as Error).message ?? e), true); }
+      try { const file = await pageimages.pageImageFile(d.bytes, page, pic.index); download(file.name, file.bytes); } catch (e) { toast(saidError(L('Resmi kaydet', 'Save picture'), e), true); }
     } },
     { label: L('Resmi sil', 'Delete picture'), onClick: () => run('edit_page_image', { ...at, action: 'delete' }, quiet) },
     { sep: true },
@@ -176,7 +176,7 @@ export async function layersDialog() {
         const hide = boxes.filter((b) => !b.i.checked && layers.some((l) => l.name === b.name && l.visible)).map((b) => b.name);
         if (!show.length && !hide.length) return;
         const r = await run('set_layers', { ...(show.length ? { show } : {}), ...(hide.length ? { hide } : {}) }, { quiet: true });
-        if (r.isError) { note.textContent = r.text; return false; }
+        if (r.isError) { note.textContent = said('set_layers', r); return false; }
       },
     },
   ]);

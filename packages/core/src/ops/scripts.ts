@@ -142,7 +142,7 @@ export function scriptSites(doc: PDFDocument): ScriptSite[] {
     if (!owner.has(key)) return;
     const found: FoundScript[] = [];
     const aa = dict(owner.get(key));
-    if (aa) for (const [k, v] of aa.entries()) scan(v, location, TRIGGERS[k.decodeText()] ?? `on ${k.decodeText()}`, found);
+    if (aa) for (const [k, v] of aa.entries()) scan(v, location, (k.decodeText() === 'C' && location.startsWith('field') ? 'on calculate' : TRIGGERS[k.decodeText()]) ?? `on ${k.decodeText()}`, found);
     sites.push({ labels: [label], found, remove: () => { owner.delete(key); } });
   };
   const holders = new Set<PDFDict>();
@@ -212,9 +212,11 @@ export function scriptSites(doc: PDFDocument): ScriptSite[] {
   });
   // every form field, also those with no widget on a page: parents, and fields whose /AA /C runs on any change
   const fields = look(dict(cat.get(N('AcroForm')))?.get(N('Fields')));
+  const seenFields = new Set<PDFDict>();
   const visit = (f: unknown, d: number) => {
     const fd = dict(f);
-    if (!fd || d > 32) return;
+    if (!fd || d > 32 || seenFields.has(fd)) return;
+    seenFields.add(fd);
     holder(fd, `field '${fieldName(fd)}'`, 'fieldActions');
     const kids = look(fd.get(N('Kids')));
     if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) visit(kids.get(i), d + 1);

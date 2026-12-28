@@ -2,7 +2,7 @@ import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNull, PDFNumber, PDFRawStream, PDFRef, PDFStream, PDFString,
   decodePDFRawStream,
 } from '@cantoo/pdf-lib';
-import { pageFrame, parsePages, PdfToolError, round } from '../util.js';
+import { countSignatures, pageFrame, parsePages, PdfToolError, round } from '../util.js';
 import { collectGarbage, load, save, loadToRead, restrictedError } from './common.js';
 import { allowsEverything, findRestrictions } from '../restrict.js';
 import { saveEncrypted } from './seal.js';
@@ -144,8 +144,10 @@ function lookupNamedDest(doc: PDFDocument, name: string): unknown {
     if (v) return v;
   }
   const tree = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)?.lookupMaybe(PDFName.of('Dests'), PDFDict);
+  const seen = new Set<PDFDict>(); // (a damaged or made-up tree may lead back to itself)
   const search = (node: PDFDict | undefined, depth = 0): unknown => {
-    if (!node || depth > 32) return undefined;
+    if (!node || depth > 32 || seen.has(node)) return undefined;
+    seen.add(node);
     const names = node.lookupMaybe(PDFName.of('Names'), PDFArray);
     if (names) for (let i = 0; i + 1 < names.size(); i += 2) if (dec(names.lookup(i)) === name) return names.lookup(i + 1);
     const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
@@ -161,10 +163,11 @@ function lookupNamedDest(doc: PDFDocument, name: string): unknown {
 export async function getOutline(bytes: Uint8Array): Promise<OutlineItem[]> {
   const doc = await loadToRead(bytes);
   const refs = doc.getPages().map((p) => p.ref);
+  const seen = new Set<PDFDict>();
   const walk = (d: PDFDict | undefined, depth = 0): OutlineItem[] => {
     const items: OutlineItem[] = [];
-    let guard = 0;
-    while (d && guard++ < 10000 && depth < 64) {
+    while (d && !seen.has(d) && seen.size < 200000 && depth < 64) {
+      seen.add(d);
       const action = d.lookupMaybe(PDFName.of('A'), PDFDict);
       const dest = d.get(PDFName.of('Dest')) ?? action?.get(PDFName.of('D'));
       const kids = walk(d.lookupMaybe(PDFName.of('First'), PDFDict), depth + 1);
@@ -218,8 +221,10 @@ interface Embedded { name: string; spec: PDFDict }
 function listEmbedded(doc: PDFDocument): Embedded[] {
   const out: Embedded[] = [];
   const root = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict)?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict);
+  const seen = new Set<PDFDict>();
   const walk = (node: PDFDict | undefined, depth = 0) => {
-    if (!node || depth > 32) return;
+    if (!node || depth > 32 || seen.has(node)) return;
+    seen.add(node);
     const names = node.lookupMaybe(PDFName.of('Names'), PDFArray);
     if (names) for (let i = 0; i + 1 < names.size(); i += 2) {
       const spec = names.lookup(i + 1);
@@ -257,6 +262,9 @@ export async function getAttachment(bytes: Uint8Array, name: string): Promise<Ui
 
 export async function addAttachment(bytes: Uint8Array, file: Uint8Array, name: string, o: { mimeType?: string; description?: string } = {}): Promise<Uint8Array> {
   const doc = await load(bytes);
+  // two files of one name could not be told apart: the new one is numbered, as a folder does it
+  const have = new Set(listEmbedded(doc).map((e) => e.name)), wanted = name;
+  for (let n = 2; have.has(name); n++) name = wanted.replace(/(\.[^.]*)?$/, (ext) => ` (${n})${ext}`);
   await doc.attach(file, name, { mimeType: o.mimeType ?? 'application/octet-stream', description: o.description, creationDate: new Date(), modificationDate: new Date() });
   return save(doc);
 }
@@ -302,6 +310,14 @@ export async function encrypt(bytes: Uint8Array, o: { userPassword?: string; own
     permissions: { printing: 'highResolution', modifying: false, copying: true, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: false, ...o.permissions },
   });
   return saveEncrypted(doc);
+}
+
+/** What is written when a document is saved: one that was opened with a password keeps it. */
+export async function savedBytes(d: { bytes: Uint8Array; protection?: { password?: string } }): Promise<{ bytes: Uint8Array; password?: 'kept' | 'lost' }> {
+  if (!d.protection || await isEncrypted(d.bytes)) return { bytes: d.bytes };
+  // encrypting rewrites the file, which would break a signature; and another program may have opened it for us
+  if (!d.protection.password || countSignatures(d.bytes)) return { bytes: d.bytes, password: 'lost' };
+  return { bytes: await encrypt(d.bytes, { userPassword: d.protection.password, permissions: { modifying: true, documentAssembly: true } }), password: 'kept' };
 }
 
 /** Remove encryption using the password. */

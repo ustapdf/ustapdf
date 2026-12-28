@@ -334,6 +334,11 @@ function drawnRules(pdfjs: any, list: { fnArray: ArrayLike<number>; argsArray: a
     else if (f === O.transform) m = mul(m, a);
     else if (f === O.paintFormXObjectBegin) { stack.push(m); if (a?.[0]) m = mul(m, a[0]); }
     else if (f === O.paintFormXObjectEnd) m = stack.pop() ?? m;
+    // older programs draw their lines as a picture of one point, stretched
+    else if (f === O.paintSolidColorImageMask && Math.abs(m[1]) + Math.abs(m[2]) < 0.01) {
+      const w = Math.abs(m[0]), h = Math.abs(m[3]), x = Math.min(m[4], m[4] + m[0]), y = Math.min(m[5], m[5] + m[3]);
+      if (Math.min(w, h) <= 2.5 && Math.max(w, h) > Math.min(w, h) * 3) { if (w > h) add(x, y + h / 2, x + w, y + h / 2); else add(x + w / 2, y, x + w / 2, y + h); }
+    }
     else if (f === O.constructPath) {
       const op = a?.[0], d = a?.[1]?.[0] as ArrayLike<number> | null | undefined;
       const stroke = strokes.has(op), fill = fills.has(op);

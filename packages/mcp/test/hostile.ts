@@ -133,6 +133,10 @@ export async function treeTests(check: (cond: boolean, msg: string) => void, eng
   // Word: a page crowded beyond reason, both ways of ending the lines
   for (const lines of ['flow', 'exact'] as const) await within(`Word (${lines}), one paragraph of 60,000 letters and 400 fonts`, 40, () => docx.pdfToDocx(engine, page(many(700, (i) => text(20, 790 - i * 1.1, 'word '.repeat(17), 1)), fonts(400, one)), { fixed: lines === 'exact' }));
 
+  // …and one full of signs, fraction bars and curves, as no formula and no chart is
+  const signs = many(3500, (i) => text(20 + (i % 70) * 8, 800 - Math.floor(i / 70) * 15 - (i % 3) * 3, i % 5 ? 'x' : '=', i % 2 ? 9 : 6)), bars = many(3500, (i) => `${20 + (i % 70) * 8} ${797 - Math.floor(i / 70) * 15} m ${27 + (i % 70) * 8} ${797 - Math.floor(i / 70) * 15} l S`), curves = many(1500, (i) => `${20 + (i % 30) * 18} ${20 + Math.floor(i / 30) * 15} m ${60 + (i % 30) * 18} 400 100 ${i % 800} 500 ${(i * 7) % 800} c S`);
+  for (const [what, page1] of [['signs and bars', `${signs}\n${bars}`], ['signs and curves', `${signs}\n${curves}`]] as const) await within(`Word, a page of ${what}`, 60, () => docx.pdfToDocx(engine, page(page1), {}));
+
   // a kept password goes nowhere but into the file that is saved
   const secret = await docOps.savedBytes({ bytes: page(x), protection: { password: 'gizli-parola' } } as never);
   check(secret.password === 'kept' && !Buffer.from(secret.bytes).includes('gizli-parola') && /\/Encrypt/.test(Buffer.from(secret.bytes).toString('latin1')), 'a kept password is not written in the file it protects');

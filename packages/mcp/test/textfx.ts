@@ -351,3 +351,73 @@ export async function busyDoc(kind: 'forms' | 'page'): Promise<Uint8Array> {
   page.node.addContentStream(ctx.register(ctx.stream(c)));
   return doc.save();
 }
+
+/**
+ * A page as scientific articles have it: running text with powers and indices, formulas on lines of their own
+ * (one of them with a sign nobody knows), and a chart with numbers at its axes.
+ */
+export async function formulasDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), p = doc.addPage([595, 842]), ctx = doc.context;
+  // fonts by the names TeX gives them; the letters are where the standard encoding has them
+  const font = (name: string, more: Record<number, string> = {}) => ctx.register(ctx.obj({
+    Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500),
+    Encoding: { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: Object.entries(more).flatMap(([k, v]) => [Number(k), PDFName.of(v)]) },
+  }));
+  const names: Record<string, PDFRef> = { R: font('CMR10'), I: font('CMMI10'), S: font('CMSY10', { 1: 'minus' }), X: font('CMEX10'), T: await doc.embedFont(StandardFonts.TimesRoman).then((f) => f.ref) };
+  for (const [k, ref] of Object.entries(names)) p.node.setFontDictionary(PDFName.of(k), ref);
+  const ops: string[] = [];
+  const put = (f: string, size: number, x: number, y: number, s: string) => ops.push(`BT /${f} ${size} Tf ${x} ${y} Td <${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}> Tj ET`);
+  const said = 'The energy of the particles was measured in every run and is given here for all of them';
+  for (let k = 0; k < 4; k++) put('T', 11, 72, 780 - k * 16, said);
+  // 10 with a power, in the middle of a line
+  put('T', 11, 72, 716, 'The number of counts was close to 10'); put('T', 7, 239, 720.5, '16'); put('T', 11, 249, 716, 'in all of the runs that were made in the spring');
+  // E = mc^2 (1)
+  put('I', 10, 250, 680, 'E'); put('R', 10, 258, 680, '='); put('I', 10, 266, 680, 'mc'); put('R', 7, 276, 684.5, '2'); put('R', 10, 439, 680, '(1)');
+  for (let k = 0; k < 3; k++) put('T', 11, 72, 650 - k * 16, said);
+  // x = (a + b) / 2
+  put('I', 10, 250, 580, 'x'); put('R', 10, 258, 580, '='); put('I', 10, 270, 587, 'a'); put('R', 10, 277, 587, '+'); put('I', 10, 284, 587, 'b'); put('R', 10, 277, 573, '2'); ops.push('0.4 w 269 582.5 m 290 582.5 l S');
+  for (let k = 0; k < 3; k++) put('T', 11, 72, 548 - k * 16, said);
+  // two signs over each other: no formula anyone could be sure of
+  put('I', 10, 250, 484, 'y'); put('R', 10, 258, 484, '='); put('I', 10, 268, 484, 'a'); put('I', 10, 269, 486, 'q'); put('R', 10, 276, 484, '+'); put('R', 10, 284, 484, '1');
+  for (let k = 0; k < 3; k++) put('T', 11, 72, 452 - k * 16, said);
+  // the chart: a frame, a curve, numbers
+  ops.push('0.8 w 200 200 200 160 re S 1 0 0 RG 1.2 w 200 210 m 260 350 330 220 400 350 c S 0 0 1 RG 200 350 m 250 230 340 330 400 210 c S 0 G');
+  for (let k = 0; k <= 4; k++) { put('T', 9, 197 + k * 50, 188, String(k)); put('T', 9, 180, 197 + k * 38, `1.${k}`); }
+  put('T', 9, 280, 172, 'time');
+  put('T', 10, 150, 150, 'Figure 1. The energy of the particles against the time of the run.');
+  for (let k = 0; k < 3; k++) put('T', 11, 72, 120 - k * 16, said);
+  p.node.addContentStream(ctx.register(ctx.flateStream(ops.join('\n'))));
+  return doc.save();
+}
+
+/** A form as offices print them: a table with a smaller table standing in one of its cells. */
+export async function nestedTableDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), f = await doc.embedFont(StandardFonts.Helvetica), p = doc.addPage([595, 842]);
+  const grid = (xs: number[], ys: number[], w = 0.8) => {
+    for (const x of xs) p.drawLine({ start: { x, y: ys[0] }, end: { x, y: ys[ys.length - 1] }, thickness: w });
+    for (const y of ys) p.drawLine({ start: { x: xs[0], y }, end: { x: xs[xs.length - 1], y }, thickness: w });
+  };
+  const w = (s: string, x: number, y: number) => p.drawText(s, { x, y, size: 10, font: f });
+  w('Application for the summer course', 60, 790);
+  grid([60, 200, 535], [770, 740, 600, 570]);
+  w('Name', 66, 750); w('Ada Lovelace', 206, 750); w('Courses taken', 66, 720); w('Fill in one row for each course.', 206, 725); w('Signature', 66, 580);
+  grid([220, 320, 420, 515], [710, 690, 670, 650, 630]);
+  [['Course', 'Year', 'Grade'], ['Algebra', '1831', '95'], ['Logic', '1833', '88'], ['Physics', '1834', '91']].forEach((r, i) => r.forEach((t, k) => w(t, 226 + k * 100, 696 - i * 20)));
+  w('Only signed forms are accepted.', 60, 540);
+  return doc.save();
+}
+
+/** Two columns that stand only 10 points apart, the second paragraph of each beginning set in. */
+export async function closeColumnsDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), f = await doc.embedFont(StandardFonts.TimesRoman), p = doc.addPage([595, 842]);
+  ['left', 'right'].forEach((side, c) => {
+    const x = 72 + c * 239, width = 229;
+    for (let k = 0; k < 16; k++) {
+      const words = `${side} ${k} the energy of all particles was seen${k === 7 ? ' twice.' : ' in every run'}`.split(' '), begin = k === 8 ? 12 : 0;
+      const free = width - begin - words.reduce((n, t) => n + f.widthOfTextAtSize(t, 10), 0);
+      let at = x + begin;
+      for (const t of words) { p.drawText(t, { x: at, y: 780 - k * 12, size: 10, font: f }); at += f.widthOfTextAtSize(t, 10) + free / (words.length - 1); }
+    }
+  });
+  return doc.save();
+}

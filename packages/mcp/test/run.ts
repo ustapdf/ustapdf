@@ -11,7 +11,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { busyDoc, ebcdicDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, looksDoc, manyTablesDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1452,6 +1452,38 @@ async function main() {
     const fx = await xmlOf('akis.docx'), bx = await xmlOf('birebir.docx'), breaks = (x: string) => (x.match(/<w:br\/>/g) ?? []).length;
     check(breaks(bx) >= 12 && breaks(fx) < breaks(bx) / 3 && (fl.data as any).quality.editing === 'kept' && (ex.data as any).quality.editing === 'partly', `Word: every line end written when the exact look is asked for (${breaks(bx)}), easy to edit otherwise (${breaks(fx)})`);
     await call('close_document', {});
+  }
+
+  // Word: formulas are equations, one that is not sure a picture; a chart keeps its numbers; a power is no line of its own
+  {
+    await fs.writeFile(path.join(out, 'formuller.pdf'), await formulasDoc());
+    await call('open_pdf', { path: 'formuller.pdf' });
+    const fw = (await call('export_document', { format: 'docx', path: 'formuller.docx' })).data as any, fe = (await call('export_document', { format: 'docx', lines: 'exact', path: 'formuller-birebir.docx' })).data as any;
+    const fz = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'formuller.docx')))).get('word/document.xml')!);
+    check(fw.equations === 2 && fw.formulaPictures === 1 && fw.pictures === 1 && fw.quality.found.tables === 0 && fw.warnings.length === 2, `Word: two equations, one formula and one chart as pictures, no table (${JSON.stringify([fw.equations, fw.formulaPictures, fw.pictures, fw.quality.found, fw.warnings])})`);
+    check(/<m:sSup>.*<m:t[^>]*>2<\/m:t>/.test(fz) && /#\(1\)<\/m:t>/.test(fz) && /<m:f>.*<m:num>.*<m:t[^>]*>a<\/m:t>.*<m:den>.*<m:t[^>]*>2<\/m:t>/.test(fz), 'Word: the power, the fraction and the number of the formula');
+    check(/descr="[^"]*time[^"]*"/.test(fz) && !/<w:t[^>]*>[^<]*1\.3/.test(fz) && /vertAlign w:val="superscript"\/><\/w:rPr><w:t[^>]*>16/.test(fz), 'Word: the lettering of a chart stays in its picture, a power in its line');
+    check(fe.equations === 0 && fe.formulaPictures === 3, 'Word: every formula a picture when the exact look is asked for');
+    await call('close_document', {});
+    await call('convert_to_pdf', { path: 'formuller.docx', engine: 'builtin' });
+    const fb = (await call('get_text', {})).text;
+    check(/E\s*=\s*mc\^2/.test(fb) && /\(a\s*\+\s*b\)\/2/.test(fb), 'docx \u2192 PDF: equations are written on one line, not lost');
+    await call('close_document', {});
+  }
+
+  // Word: a table in a cell stays in its cell and is written once; columns that stand close are read one after the other
+  {
+    const parts = async (name: string, make: () => Promise<Uint8Array>) => {
+      await fs.writeFile(path.join(out, `${name}.pdf`), await make());
+      await call('open_pdf', { path: `${name}.pdf` });
+      const q = ((await call('export_document', { format: 'docx', path: `${name}.docx` })).data as any).quality;
+      await call('close_document', {});
+      return { q, x: new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, `${name}.docx`)))).get('word/document.xml')!) };
+    };
+    const n = await parts('ic-ice', nestedTableDoc);
+    check((n.x.match(/<w:tbl>/g) ?? []).length === 2 && /<w:tc>(?:(?!<\/w:tc>)[\s\S])*<w:tbl>/.test(n.x) && (n.x.match(/Algebra/g) ?? []).length === 1 && !/<\/w:tbl><\/w:tc>/.test(n.x), 'Word: a table within a table, once, with a paragraph after it');
+    const c = await parts('yakin-sutun', closeColumnsDoc);
+    check(c.x.indexOf('left 15') < c.x.indexOf('right 0') && (c.x.match(/<w:jc w:val="both"\/>/g) ?? []).length === 4 && !/w:val="right"/.test(c.x) && c.q.measured.order > 0.95, 'Word: close columns one after the other, two justified paragraphs in each');
   }
 
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything

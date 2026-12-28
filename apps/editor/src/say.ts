@@ -141,6 +141,16 @@ export function sayDone(tool: string, r: Said, tr: boolean): string | undefined 
   return s;
 }
 
+const NOTES: Line[] = [
+  [/^(\d+) formula\(s\) are pictures, to look as on the page/, '$1 formül, sayfadaki gibi görünsün diye resim olarak kondu. Denklem olarak düzenlemek için “kolay düzenleme” seçeneğiyle dönüştürün.', '$1 formula(s) are pictures, so that they look as on the page. Convert for easy editing to get equations.'],
+  [/^(\d+) formula\(s\) could not be read with certainty/, '$1 formül kesin okunamadığı için yanlış yazmaktansa resim olarak bırakıldı.', '$1 formula(s) could not be read with certainty; they were kept as pictures rather than written wrongly.'],
+  [/^(\d+) figure\(s\) are pictures with their own lettering/, '$1 şekil, içindeki yazılarla birlikte tek resim olarak kondu.', '$1 figure(s) were kept as one picture each, with the lettering in them.'],
+  [/^(\d+) scanned page\(s\)/, '$1 taranmış sayfanın resmi değil, tanınan yazısı kondu.', 'Of $1 scanned page(s) the recognised text was written, not the picture.'],
+  [/^(\d+) picture\(s\) were left out/, '$1 resim, sayısı ya da boyutu çok büyük olduğu için konmadı.', '$1 picture(s) were left out: there are too many, or they are too large.'],
+];
+/** A remark on a conversion, in the user's words; one that is not known here stays as it is. */
+export const sayNote = (text: string, tr: boolean): string => pick(NOTES, text, tr) ?? text;
+
 /** The signatures of a document in plain words. */
 export function saySignatures(data: unknown, tr: boolean): string | undefined {
   const list = (data as { signatures?: any[] } | undefined)?.signatures, L = (a: string, b: string) => (tr ? a : b);

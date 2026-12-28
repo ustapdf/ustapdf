@@ -5,6 +5,7 @@
 import type { Engine, PageText, Rect, Rule, TextItem } from '../engine.js';
 import { parsePages, PdfToolError } from '../util.js';
 import { esc, zip } from './binary.js';
+import { levelHanging } from './formula.js';
 import { levelFractions, ruledTables, type RuledTable } from './ruled.js';
 
 export interface Line { y: number; height: number; fontSize: number; items: TextItem[]; x0: number; x1: number; text: string; bold: boolean; italic: boolean; /** part of the page it belongs to, in reading order: a column, or a stretch of full-width text */ region: number }
@@ -53,7 +54,65 @@ function groupLines(items: TextItem[]): Line[] {
     const l = lines.find((ln) => Math.abs(baseOf(ln[0]) - baseOf(it)) < Math.min(ln[0].height, it.height) * 0.45);
     if (l) l.push(it); else lines.push([it]);
   }
-  return lines.map(lineOf).sort((a, b) => a.y - b.y);
+  return raised(lines).sort((a, b) => a.y - b.y);
+}
+
+/**
+ * Powers, indices and the marks of notes stand over or under the line they belong to, on a baseline of their
+ * own. Read as lines they would look like rows of a table; here they go back into their line. The line keeps
+ * its height and size: they are those of its words.
+ */
+function raised(groups: TextItem[][]): Line[] {
+  const n = groups.reduce((k, g) => k + g.length, 0);
+  if (n > 30000 || groups.length < 2) return groups.map(lineOf);
+  const sorted = groups.map((g) => [...g].sort((a, b) => a.x - b.x)), base = groups.map((g) => baseOf(g[0]));
+  const extra = new Map<number, TextItem[]>(), gone = new Set<TextItem>();
+  /** the last run of a line that begins before x */
+  const before = (l: TextItem[], x: number) => { let a = 0, b = l.length; while (a < b) { const m = (a + b) >> 1; if (l[m].x < x) a = m + 1; else b = m; } return a - 1; };
+  for (let k = 0; k < sorted.length; k++) {
+    const l = sorted[k];
+    for (let i = 0; i < l.length;) {
+      let e = i + 1, chars = l[i].str.trim().length;
+      while (e < l.length && l[e].x - (l[e - 1].x + l[e - 1].width) < l[e].fontSize * 0.45 && Math.abs(l[e].fontSize - l[i].fontSize) < l[i].fontSize * 0.25) { chars += l[e].str.trim().length; e++; }
+      const part = l.slice(i, e), size = part[0].fontSize, x0 = part[0].x, x1 = part[part.length - 1].x + part[part.length - 1].width;
+      i = e;
+      if (chars > 24 || part.some((q) => q.angle)) continue;
+      let best: { at: number; off: number } | undefined;
+      for (const step of [-1, 1]) for (let o = k + step; o >= 0 && o < sorted.length && Math.abs(o - k) < 40 && Math.abs(base[o] - base[k]) < size * 2.2; o += step) {
+        const at = before(sorted[o], x0 + size * 0.2), rise = base[o] - base[k];
+        const next = sorted[o][at + 1];
+        const fits = (q?: TextItem) => !!q && !q.angle && !gone.has(q) && size < q.fontSize * 0.84 && size > q.fontSize * 0.42 && q.str.trim() !== '';
+        let ok = false, b = at;
+        // (a power stands over the index of the same sign)
+        while (b > 0 && at - b < 4 && !fits(sorted[o][b]) && x0 - (sorted[o][b].x + sorted[o][b].width) < size * 0.5) b--;
+        const left = sorted[o][b];
+        if (fits(left)) {
+          const s = left.fontSize, gap = x0 - (left.x + left.width), within = gap > -Math.max(s * 0.3, left.width * 0.02 + 1) && gap < s * 0.3;
+          ok = within && rise > -s * 0.5 && rise < s * 0.75;
+          // what is written under "max", "lim" or a sign of sum
+          if (!ok && rise < -s * 0.45 && rise > -s * 1.15 && /(lim|sup|inf|max|min|[\u2211\u220f\u222b])\s*$/i.test(left.str) && gap < s * 0.3) ok = true;
+        }
+        if (!ok && fits(next)) { const s = next.fontSize, gap = next.x - x1; ok = gap > -s * 0.1 && gap < s * 0.3 && rise > s * 0.18 && rise < s * 0.75 && chars <= 4; }
+        if (!ok && fits(next) && /^\s*(lim|sup|inf|max|min|[\u2211\u220f\u222b])\s*$/i.test(next.str)) { const s = next.fontSize; ok = rise < -s * 0.45 && rise > -s * 1.15 && x0 > next.x - s && x1 < next.x + next.width + s; }
+        if (ok && (!best || Math.abs(rise) < best.off)) best = { at: o, off: Math.abs(rise) };
+      }
+      if (!best) continue;
+      for (const q of part) gone.add(q);
+      const x = extra.get(best.at); if (x) x.push(...part); else extra.set(best.at, [...part]);
+    }
+  }
+  if (!gone.size) return groups.map(lineOf);
+  const out: Line[] = [];
+  groups.forEach((g, k) => {
+    const own = g.filter((q) => !gone.has(q)), more = extra.get(k);
+    // (a line that lost all its runs takes what was given to it along)
+    if (!own.length) { if (more) out.push(lineOf(more)); return; }
+    const line = lineOf(own);
+    if (!more) { out.push(line); return; }
+    const all = lineOf([...own, ...more]);
+    out.push({ ...all, y: line.y, height: line.height, fontSize: line.fontSize, bold: line.bold, italic: line.italic });
+  });
+  return out;
 }
 
 /**
@@ -62,11 +121,12 @@ function groupLines(items: TextItem[]): Line[] {
  * and below that run across the gutter (a title, a closing paragraph) are parts of their own, and each
  * column is looked at again for columns inside it.
  */
-function regionsOf(lines: Line[], depth = 0): Line[][] {
+function regionsOf(lines: Line[], depth = 0, /** a gutter hardly wider than the space between words: only where there is much text on both sides of it */ close = false): Line[][] {
   if (lines.length < 4 || depth > 3) return lines.length ? [lines] : [];
-  const segs = lines.map(segmentsOf);
+  // (what looks like the mark of a list may be the number of a formula at the end of a column: both readings may keep to the gutter)
+  const segs = lines.map((l) => segmentsOf(l)), bare = lines.map((l, k) => { const s = segmentsOf(l, false); return s.length === segs[k].length ? undefined : s; });
   const size = median(lines.map((l) => l.fontSize)) || 10;
-  const minW = size * 1.2;
+  const minW = size * (close ? 0.86 : 1.2), least = close ? 10 : 4;
   let best: { from: number; to: number; g: [number, number]; both: number } | undefined;
   const seen = new Set<string>(); // the same run and gutter is reached from every line of it
   for (let k = 0; k < lines.length; k++) {
@@ -75,7 +135,8 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
       if (g[1] - g[0] < minW) continue;
       // the white space a line leaves inside the gutter: between two of its pieces, or beside all of them
       // (a line of one column only, whose paragraph ends or begins at another height than the neighbour's)
-      const fits = (sj: Segment[]): boolean => {
+      const fits = (at: number): boolean => keeps(segs[at]) || (!!bare[at] && keeps(bare[at]!));
+      const keeps = (sj: Segment[]): boolean => {
         let hit: [number, number] | undefined;
         for (let m = -1; m < sj.length; m++) {
           const a = Math.max(g[0], m < 0 ? -Infinity : sj[m].x1), b = Math.min(g[1], m + 1 < sj.length ? sj[m + 1].x0 : Infinity);
@@ -87,8 +148,8 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
       };
       // downwards, then upwards: a column may begin above the first line that has text on both sides
       let j = k + 1, i = k;
-      while (j < lines.length && fits(segs[j])) j++;
-      while (i > 0 && fits(segs[i - 1])) i--;
+      while (j < lines.length && fits(j)) j++;
+      while (i > 0 && fits(i - 1)) i--;
       if (seen.has(`${i} ${j} ${Math.round(g[0])} ${Math.round(g[1])}`)) continue;
       seen.add(`${i} ${j} ${Math.round(g[0])} ${Math.round(g[1])}`);
       // What stands next to the gutter: in set text a line of its column, in a table one cell. The column on
@@ -131,10 +192,10 @@ function regionsOf(lines: Line[], depth = 0): Line[][] {
       const pl = pitch(tops[0]), pr = pitch(tops[1]);
       const apart = shared < Math.min(sides[0].length, sides[1].length) / 2 || (pl > 0 && pr > 0 && Math.abs(pl - pr) > Math.max(pl, pr) * 0.12);
       const count = sides[0].length + sides[1].length;
-      if (sides[0].length >= 4 && sides[1].length >= 4 && (apart || (filled && median(sides[0]) >= 20 && median(sides[1]) >= 20)) && (!best || count > best.both)) best = { from: i, to: j, g, both: count };
+      if (sides[0].length >= least && sides[1].length >= least && ((apart && !close) || (filled && median(sides[0]) >= (close ? 30 : 20) && median(sides[1]) >= (close ? 30 : 20))) && (!best || count > best.both)) best = { from: i, to: j, g, both: count };
     }
   }
-  if (!best) return [lines];
+  if (!best) return close || lines.length < 10 ? [lines] : regionsOf(lines, depth, true);
   // The columns end before notes at the foot of the page: lines in smaller type under both columns. A short
   // note does not reach across the gutter and looks like more of the left column, but the column's text is
   // set in the columns' type, and the right column has ended above it.
@@ -181,7 +242,7 @@ export function buildLines(pt: PageText): Line[] {
   // then left between them (a space glyph a hair wide, the next word kerned back against it). The blank
   // run itself is no text and is dropped; the run that follows it on the same line begins with the space.
   const spaced = new Set<TextItem>();
-  const all = levelFractions(once(pt.items));
+  const all = levelHanging(levelFractions(once(pt.items)));
   all.forEach((i, n) => {
     const next = all[n + 1];
     if (!i.str.trim() && i.str && next?.str.trim() && Math.abs(baseOf(next) - baseOf(i)) < Math.max(1, i.height * 0.3) && next.x >= i.x - 0.5 && next.x - (i.x + i.width) < i.fontSize * 0.85) spaced.add(next);
@@ -195,9 +256,25 @@ export function buildLines(pt: PageText): Line[] {
     if (i.height <= fromWidth * 3) return i;
     return { ...i, y: baseOf(i) - fromWidth * 0.8, height: fromWidth, fontSize: Math.min(i.fontSize, fromWidth) };
   });
-  const regions = regionsOf(groupLines(items));
+  const fold = foldOf(pt, items);
+  const regions = fold ? [items.filter((i) => i.x + i.width / 2 < fold), items.filter((i) => i.x + i.width / 2 >= fold)].flatMap((side) => regionsOf(groupLines(side))) : regionsOf(groupLines(items));
   regions.forEach((r, k) => { for (const l of r) l.region = k; });
   return regions.flat();
+}
+
+/** Where two pages printed side by side on one sheet meet: white from top to bottom in the middle of a wide page, with running text on both sides. */
+function foldOf(pt: PageText, items: TextItem[]): number | undefined {
+  if (pt.width < pt.height * 1.2 || items.length < 40) return undefined;
+  const mid = pt.width / 2, near = pt.width * 0.03;
+  // (a word at the outer edge of the sheet, or one turned on its side, says nothing)
+  const own = items.filter((i) => !i.angle);
+  let a = 0, b = pt.width;
+  for (const i of own) { if (i.x < mid + near && i.x + i.width > mid - near) return undefined; if (i.x + i.width <= mid) a = Math.max(a, i.x + i.width); else b = Math.min(b, i.x); }
+  if (b - a < pt.width * 0.07 || Math.abs((a + b) / 2 - mid) > pt.width * 0.06) return undefined;
+  // sentences on both sides: the columns of a wide table have none
+  const said = (l: Line) => l.text.split(/\s+/).filter((w) => /\p{L}{2}/u.test(w)).length >= 7;
+  const count = (side: TextItem[]) => groupLines(side).filter(said).length;
+  return count(own.filter((i) => i.x < mid)) >= 3 && count(own.filter((i) => i.x >= mid)) >= 3 ? (a + b) / 2 : undefined;
 }
 
 function median(a: number[]): number {
@@ -207,7 +284,7 @@ function median(a: number[]): number {
 }
 
 /** Split a line where the horizontal gap is wider than normal word spacing. */
-export function segmentsOf(line: Line): Segment[] {
+export function segmentsOf(line: Line, marks = true): Segment[] {
   const segs: Segment[] = [];
   for (const it of line.items) {
     const last = segs[segs.length - 1];
@@ -222,7 +299,7 @@ export function segmentsOf(line: Line): Segment[] {
   }
   for (const s of segs) s.text = s.text.replace(/\s+/g, ' ').trim();
   // a list marker drawn apart from its text is not a column
-  for (let i = segs.length - 2; i >= 0; i--) {
+  for (let i = marks ? segs.length - 2 : -1; i >= 0; i--) {
     if (/^([•▪◦●○■□\-–*]|\d{1,3}[.)]|[a-z][.)]|\[\d{1,5}\]|\(\d{1,3}\)|\([a-z]{1,3}\))$/.test(segs[i].text)) {
       segs[i] = { x0: segs[i].x0, x1: segs[i + 1].x1, text: `${segs[i].text} ${segs[i + 1].text}`, items: [...(segs[i].items ?? []), ...(segs[i + 1].items ?? [])] };
       segs.splice(i + 1, 1);
@@ -639,13 +716,13 @@ export type LayoutBlock =
   | { type: 'furniture'; lines: number[] };
 
 /** Text, lines and tables of pages, plus the heading classifier shared by the whole document. */
-export async function analysePages(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<{ pages: PageAnalysis[]; headingLevel: (l: Line) => number }> {
+export async function analysePages(engine: Engine | undefined, bytes: Uint8Array, pages?: string, /** takes out of a page what is not read as text */ sift: (pt: PageText) => PageText | Promise<PageText> = (pt) => pt): Promise<{ pages: PageAnalysis[]; headingLevel: (l: Line) => number }> {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
   const n = await engine.pageCount(bytes);
   const pageIdx = parsePages(pages, n);
   const pts: PageAnalysis[] = [];
   for (const i of pageIdx) {
-    const pt = await engine.pageText(bytes, i + 1, { fonts: true, rules: true });
+    const pt = await sift(await engine.pageText(bytes, i + 1, { fonts: true, rules: true }));
     const lines = buildLines(pt);
     pts.push({ pt, lines, tables: detectTables(pt, lines, undefined, columnEdges(pts[pts.length - 1]?.tables, i)) });
   }

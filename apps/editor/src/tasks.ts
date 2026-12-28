@@ -10,6 +10,7 @@ import { lang, t } from './i18n';
 import { fileBytes, h, icon, modal, pickFiles, run, said, toast } from './ui';
 import { showPanel, showResult } from './panels';
 import { reportProblem } from './report';
+import { sayNote } from './say';
 import { compareDocs, compareOpen } from './compare';
 import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
 export type { Scanned } from './scan-offer';
@@ -137,7 +138,7 @@ export function qualityBox(r: ToolResult): HTMLElement | null {
     row(t.convLooks, q.looks), row(t.convEditing, q.editing),
     m ? h('div', { class: 'qengine' }, t.convNotMeasured) : null,
     lost.length ? h('div', { class: 'qlost' }, h('strong', {}, t.convLost), h('ul', {}, ...lost.map((x) => h('li', {}, x)))) : null,
-    d?.warnings?.length ? h('details', {}, h('summary', {}, fill(t.convNotes, { n: d.warnings.length })), h('ul', {}, ...d.warnings.map((x) => h('li', {}, x)))) : null,
+    d?.warnings?.length ? h('details', {}, h('summary', {}, fill(t.convNotes, { n: d.warnings.length })), h('ul', {}, ...d.warnings.map((x) => h('li', {}, sayNote(x, lang === 'tr'))))) : null,
     h('div', { class: 'qengine' }, fill(t.convEngine, { engine: q.engine === 'LibreOffice' ? 'LibreOffice' : t.convBuiltIn })));
 }
 

@@ -164,6 +164,33 @@ function styleChain(ctx: DocxCtx, id: string | undefined) {
   return out;
 }
 
+/** What an equation of Word says, on one line: a/b, x^2, \u221a(x), \u2211_(i=1)^n. */
+function mathText(n: XNode, depth = 0): string {
+  if (depth > 60) return '';
+  const all = (x?: XNode) => (x ? kids(x).map((c) => mathText(c, depth + 1)).join('') : '');
+  const part = (name: string) => all(kid(n, name)), val = (x: XNode | undefined, d: string) => (x ? attr(x, 'val') ?? '' : d);
+  const held = (t: string) => (/^[\p{L}\p{N}.,']*$/u.test(t) ? t : `(${t})`), low = (t: string) => (t ? `_${held(t)}` : ''), high = (t: string) => (t ? `^${held(t)}` : '');
+  const t = local(n.tag), pr = kid(n, `${t}Pr`);
+  switch (t) {
+    case 'r': return kids(n).filter((c) => local(c.tag) === 't').map(textOf).join('');
+    case 'f': return `${held(part('num'))}/${held(part('den'))}`;
+    case 'sSup': return part('e') + high(part('sup'));
+    case 'sSub': return part('e') + low(part('sub'));
+    case 'sSubSup': return part('e') + low(part('sub')) + high(part('sup'));
+    case 'sPre': return low(part('sub')) + high(part('sup')) + part('e');
+    case 'rad': return `${part('deg')}\u221a(${part('e')})`;
+    case 'nary': return `${val(kid(pr, 'chr'), '\u222b')}${low(part('sub'))}${high(part('sup'))} ${part('e')}`;
+    case 'limLow': return part('e') + low(part('lim'));
+    case 'limUpp': return part('e') + high(part('lim'));
+    case 'func': return `${part('fName')} ${part('e')}`;
+    case 'd': return val(kid(pr, 'begChr'), '(') + kids(n, 'e').map(all).join(val(kid(pr, 'sepChr'), '|')) + val(kid(pr, 'endChr'), ')');
+    case 'eqArr': return kids(n, 'e').map((e) => all(e).replace(/&/g, '').replace(/#(?=\([^()]*\)$)/, '   ')).join('; ');
+    case 'm': return kids(n, 'mr').map((r) => kids(r, 'e').map(all).join(' ')).join('; ');
+    case 'acc': return part('e') + (kid(pr, 'chr') ? val(kid(pr, 'chr'), '') : '\u0302');
+    default: return /Pr$/.test(t) ? '' : all(n);
+  }
+}
+
 function docxBlocks(nodes: XNode[], ctx: DocxCtx): Block[] {
   const out: Block[] = [];
   for (const n of nodes) {
@@ -203,6 +230,8 @@ function docxParagraph(p: XNode, ctx: DocxCtx): Block[] {
         if (f) { runs.push({ text: textOf(r) || '1', field: f }); continue; }
       }
       if (['ins', 'smartTag', 'fldSimple', 'customXml', 'sdt', 'sdtContent'].includes(t)) { pushRuns(kids(r), link); continue; }
+      // an equation: written on one line, as it would be typed
+      if (t === 'oMath' || t === 'oMathPara') { const said = mathText(r).replace(/\s+/g, ' ').trim(); if (said) runs.push({ text: runs.length && !/\s$/.test(runs[runs.length - 1].text) ? ` ${said}` : said, size: styleSize, link }); continue; }
       if (t !== 'r') continue;
       const rpr = kid(r, 'rPr');
       const rs = attr(kid(rpr, 'rStyle'), 'val');

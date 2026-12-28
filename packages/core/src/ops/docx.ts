@@ -12,9 +12,11 @@ import { PdfToolError } from '../util.js';
 import { zipSync, strToU8 } from 'fflate';
 import { loadToRead } from './common.js';
 import { esc } from './binary.js';
-import { fillColor, pageGlyphs } from './glyphs.js';
+import { fillColor, pageGlyphs, type PageGlyphs } from './glyphs.js';
+import { findFigures, type Figure } from './figure.js';
+import { findFormulas, mathPara, readFormula, type FormulaRow, type FormulaZone } from './formula.js';
 import { FONT_MEASURES, LETTERS } from './fontmeasures.js';
-import { analysePages, joinLines, pageLayout, segmentsOf, vocabulary, type LayoutBlock, type Line, type PageAnalysis, type Table } from './structure.js';
+import { analysePages, buildLines, detectTables, joinLines, pageLayout, segmentsOf, vocabulary, type LayoutBlock, type Line, type PageAnalysis, type Table } from './structure.js';
 
 /* ------------------------------------------------------------------ type */
 
@@ -46,6 +48,8 @@ function fontOf(it: TextItem): { font: string; bold: boolean; italic: boolean; /
   return own ? { font: own, bold, italic } : { font: plain, bold, italic, other: family };
 }
 
+/** Signs that many fonts do not have: Word takes them from another one, whose lines are higher. */
+const SIGNS = /[\u0250-\u036f\u0370-\u03ff\u1d00-\u1dbf\u2070-\u209f\u2100-\u2bff\u{1d400}-\u{1d7ff}]/u;
 const FOREIGN = /[\u0590-\u1cff\u2e80-\ud7ff\uf900-\uffef]/;
 const LIKE = { serif: ['Times New Roman', 'Georgia', 'Palatino Linotype', 'Cambria', 'Garamond', 'Bookman Old Style'], sans: ['Arial', 'Calibri', 'Verdana', 'Tahoma', 'Segoe UI', 'Trebuchet MS', 'Arial Narrow'], mono: ['Courier New', 'Consolas'] };
 
@@ -144,7 +148,7 @@ function fieldsOnly(p: PagePixels, r: Rect): boolean {
 }
 
 /** Areas of the page, without its text, that are not empty: pictures, drawings, coloured fields, lines. */
-function inkAreas(p: PagePixels, skip: Rect[]): Rect[] {
+export function inkAreas(p: PagePixels, skip: Rect[]): Rect[] {
   const cell = Math.max(2, Math.round(2.5 * p.scale)), W = Math.ceil(p.width / cell), H = Math.ceil(p.height / cell), on = new Uint8Array(W * H);
   const out: Rect[] = [];
   const no = new Uint8Array(p.width * p.height);
@@ -232,17 +236,17 @@ class Writer {
     const id = this.id++;
     return [id, `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="Picture ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(r.width)}" cy="${emu(r.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`];
   }
-  inline(rel: string, r: Rect): string {
+  inline(rel: string, r: Rect, says = ''): string {
     const [id, g] = this.blip(rel, r);
-    return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${emu(r.width)}" cy="${emu(r.height)}"/><wp:docPr id="${id}" name="Picture ${id}"/>${g}</wp:inline></w:drawing></w:r>`;
+    return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${emu(r.width)}" cy="${emu(r.height)}"/><wp:docPr id="${id}" name="Picture ${id}"${says ? ` descr="${esc(says)}"` : ''}/>${g}</wp:inline></w:drawing></w:r>`;
   }
   private anchor(r: Rect, behind: boolean, id: number, name: string, graphic: string): string {
     return `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${1000 + id}" behindDoc="${behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${emu(r.x)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${emu(r.y)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(r.width)}" cy="${emu(r.height)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="${id}" name="${name} ${id}"/><wp:cNvGraphicFramePr/>${graphic}</wp:anchor>`;
   }
   /** A picture at its place on the page, behind the text. */
-  floating(rel: string, r: Rect): string {
-    const [id, g] = this.blip(rel, r);
-    return `<w:r><w:drawing>${this.anchor(r, true, id, 'Picture', g)}</w:drawing></w:r>`;
+  floating(rel: string, r: Rect, says = ''): string {
+    const [id, g] = this.blip(rel, r), a = this.anchor(r, true, id, 'Picture', g);
+    return `<w:r><w:drawing>${says ? a.replace(/(<wp:docPr [^>]*?)(\/?>)/, (_, x, y) => `${x} descr="${esc(says)}"${y}`) : a}</w:drawing></w:r>`;
   }
   private shape(r: Rect, behind: boolean, name: string, fill: string, inner: string, body: string): string {
     const id = this.id++;
@@ -418,14 +422,14 @@ function setLines(ls: Line[], text: string, style: (i: TextItem) => Style, align
 }
 
 const lead = (runs: Run[]) => runs.reduce((m, r) => (r.s.size > m.size ? r.s : m), runs[0].s);
-/** How far the first line of a paragraph reaches over its baseline, how far its last under it. */
-const over = (runs: Run[], line = 1) => { const s = lead(runs), m = metrics(s.font); return s.size * (m[0] + (line - 1) * (m[0] + m[1])); };
+/** How far the first line of a paragraph reaches over its baseline. (Word takes what a line is lower from over it, and puts what it is higher under it.) */
+const over = (runs: Run[], line = 1) => { const s = lead(runs), m = metrics(s.font); return s.size * (m[0] + Math.min(0, line - 1) * (m[0] + m[1])); };
 const tall = (runs: Run[], line = 1) => { const s = lead(runs), m = metrics(s.font); return s.size * (m[0] + m[1]) * line; };
 
 /** Lines that are set as one paragraph; a line that ends although the next word had room ends a paragraph. */
 function splitLines(ls: Line[], edge: number, marks?: Cx['marks']): Line[][] {
   const own = Math.max(...ls.map((l) => l.x1)), r = ls.length >= 3 ? own : Math.max(own, edge);
-  const wide = r - Math.min(...ls.map((l) => l.x0));
+  const side = Math.min(...ls.map((l) => l.x0)), wide = r - side;
   const out: Line[][] = [];
   ls.forEach((l, k) => {
     const p = ls[k - 1];
@@ -435,7 +439,9 @@ function splitLines(ls: Line[], edge: number, marks?: Cx['marks']): Line[][] {
     const centred = Math.abs((p.x0 + p.x1) / 2 - (l.x0 + l.x1) / 2) < 2.5 && Math.abs(p.x0 - l.x0) > 3;
     const room = centred ? wide - (p.x1 - p.x0) : r - p.x1;
     const newLine = p.region === l.region && room > word + l.fontSize * 0.8;
-    if (newLine || marks?.has(l) || l.text.includes('\t') || p.text.includes('\t')) out.push([l]); else out[out.length - 1].push(l);
+    // set in, after a line that ended a sentence at the very edge
+    const own0 = out[out.length - 1], set = l.x0 - side, next = ls[k + 1], begins = set > l.fontSize * 0.6 && set < l.fontSize * 4 && !centred && /[.!?:]['"\u2019\u201d)\]]*\s*$/.test(p.text) && (p.x0 - side < 1.5 || own0.length === 1) && (own0.length > 1 || k > 1) && !!next && next.x0 - side < 1.5;
+    if (newLine || begins || marks?.has(l) || l.text.includes('\t') || p.text.includes('\t')) out.push([l]); else out[out.length - 1].push(l);
   });
   return out;
 }
@@ -509,18 +515,29 @@ function cutBullet(runs: Run[], mark: string): { runs: Run[] } {
   return { runs: out.length ? out : runs };
 }
 
-/** Paragraphs for a cell or a text box: placed by alignment in the width they have. `most`: the height they have, when they must keep to it. */
+/** Lines of a cell that stand apart from one another: a wider space between two of them begins a new paragraph. */
+function apartLines(ls: Line[]): Line[][] {
+  const at = ls.map((l) => median(l.items.map(baseOf))), gaps = at.slice(1).map((y, k) => y - at[k]), least = Math.min(...gaps.filter((g) => g > 0));
+  const out: Line[][] = [];
+  ls.forEach((l, k) => { const g = gaps[k - 1]; if (!k || (g > l.fontSize * 1.35 && g > least * 1.3) || g > l.fontSize * 1.9) out.push([l]); else out[out.length - 1].push(l); });
+  return out;
+}
+
+/** Paragraphs for a cell or a text box: placed by alignment in the width they have. `top`: where its inside begins; `most`: the height it has, when it must keep to it. */
 function boxed(cx: Cx, ls: Line[], x0: number, x1: number, top?: number, most?: number): { xml: string; height: number } {
-  let cur = top;
-  const ps = splitLines(ls, x1 - 2).map((g) => ({ n: g.length, p: paraOf(cx, g, x0, x1, (x0 + x1) / 2) })).filter((q) => q.p) as { n: number; p: NonNullable<ReturnType<typeof paraOf>> }[];
-  let height = ps.reduce((n, q) => n + q.p.height, 0);
+  const ps = apartLines(ls).flatMap((q) => splitLines(q, x1 - 2)).map((g) => ({ n: g.length, p: paraOf(cx, g, x0, x1, (x0 + x1) / 2) })).filter((q) => q.p) as { n: number; p: NonNullable<ReturnType<typeof paraOf>> }[];
+  if (!ps.length) return { xml: '', height: 0 };
+  const text = ps.reduce((n, q) => n + q.p.height, 0);
+  let height = text, cur = top;
   // (rows set closer than the lines of the font are high)
-  if (most !== undefined && height > most && height * 0.7 < most) { for (const q of ps) { q.p.p.exact = (q.p.height / q.n) * (most / height); q.p.height *= most / height; } height = most; }
-  const xml = ps.map(({ p }) => {
-    if (cur !== undefined) { p.p.before = Math.max(0, p.top - cur); cur = p.top + p.height; }
-    return cx.w.para(p.p);
-  }).join('');
-  return { xml, height };
+  if (most !== undefined && text > most && text * 0.7 < most) { for (const q of ps) { q.p.p.exact = (q.p.height / q.n) * (most / text); q.p.height *= most / text; } height = most; cur = undefined; }
+  else {
+    // paragraphs keep their distances, as far as there is room for them
+    cur ??= ps[0].p.top;
+    let room = most === undefined ? Infinity : Math.max(0, most - text);
+    for (const { p } of ps) { p.p.before = Math.min(room, Math.max(0, p.top - cur)); room -= p.p.before; height += p.p.before; cur = Math.max(cur, p.top) + p.height; }
+  }
+  return { xml: ps.map(({ p }) => cx.w.para(p.p)).join(''), height };
 }
 
 /** A paragraph from its lines, between the edges of its column. */
@@ -553,6 +570,11 @@ function paraOf(cx: Cx, ls: Line[], x0: number, x1: number, middle: number, head
     const h = p.exact = Math.max(pitch, lead(r.runs).size * (pitch ? 1 : 1.25));
     return { p, top: base[0] - h * 0.8, height: h * ls.length };
   }
+  // a line is as high as the highest font in it: with several of them the lines would stand at uneven distances
+  if (!heading && r.runs.some((q) => q.s.font !== r.runs[0].s.font || SIGNS.test(q.text))) {
+    const h = p.exact = Math.max(lead(r.runs).size * 0.9, pitch || tall(r.runs));
+    return { p, top: base[0] - h * 0.8, height: h * ls.length };
+  }
   return { p, top: base[0] - over(r.runs, line), height: tall(r.runs, line) * ls.length };
 }
 
@@ -581,7 +603,10 @@ function edgeOf(rules: RuleIndex, bare: PagePixels | undefined, x1: number, y1: 
   return { color: Math.max(...c) < 110 ? '000000' : hex(c[0], c[1], c[2]), width: Math.max(0.25, Math.min(6, off.reduce((n, v) => n + v / top, 0) / s)), sure: top };
 }
 
-function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixels | undefined, x0: number, float: boolean): { xml: string; rect: Rect } {
+/** A table that stands in a cell of another one. */
+const inside = (a: Table, b: Table) => a !== b && a.rect.width * a.rect.height < b.rect.width * b.rect.height * 0.9 && a.rect.x > b.rect.x - 2 && right(a.rect) < right(b.rect) + 2 && a.rect.y > b.rect.y - 2 && bottom(a.rect) < bottom(b.rect) + 2;
+
+function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixels | undefined, x0: number, float: boolean, /** the tables that stand in its cells */ all: Table[] = []): { xml: string; rect: Rect } {
   const nr = t.rows.length, nc = Math.max(...t.rows.map((r) => r.length)), rules = pt.rules ?? [];
   // the edges of columns and rows: drawn, or half way between their texts
   let xs: number[], ys: number[];
@@ -628,6 +653,7 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
     }
     under.push(at.length ? median(at) : 0);
   }
+  const inner = all.filter((q) => inside(q, t)), within = inner.filter((q) => !inner.some((o) => inside(q, o)));
   let rise = 0; // what rows need more than they had
   const rowsXml = t.rows.map((row, r) => {
     let cells = '', high = 0;
@@ -638,14 +664,30 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
       const text = r === r0 ? row[c] ?? '' : '';
       let content = '', valign = 'top', turn = '';
       const its = r === r0 ? own.get(r * nc + c) ?? [] : [];
-      if (text && its.length) {
+      const mine = r === r0 ? within.filter((q) => holds(area, q.rect, 0)) : [];
+      if (mine.length) {
+        // a table of its own in the cell: the words over it, the table, the words under it, each where it stands
+        const free = cellLines(its.filter((i) => !mine.some((q) => holds(q.rect, i, 2)))).filter((l) => l.text.trim());
+        let cur = area.y;
+        const say = (ls: Line[]) => { if (!ls.length) return; const made = boxed(cx, ls, xs[c] + 2, xs[c1 + 1] - 2, cur); content += made.xml; cur += made.height; };
+        const gap = (h: number) => { content += cx.w.gap(Math.max(1, h)); cur += Math.max(1, h); };
+        for (const q of mine) {
+          const over = free.filter((l) => l.y + l.height / 2 < bottom(q.rect));
+          say(over); free.splice(0, free.length, ...free.filter((l) => !over.includes(l)));
+          const made = tableXml(cx, pt, lines, q, bare, xs[c] + 2, false, inner);
+          if (made.rect.y - cur > 1 || content.endsWith('</w:tbl>')) gap(made.rect.y - cur);
+          content += made.xml; cur = Math.max(cur, made.rect.y) + made.rect.height;
+        }
+        if (free.length) say(free); else gap(1);
+        if (r1 === r) high = Math.max(high, cur - area.y);
+      } else if (text && its.length) {
         const angle = its.every((i) => i.angle) ? Math.round((((its[0].angle ?? 0) % 360) + 360) % 360) : 0;
         const wordsIn = (s: string) => s.replace(/\s+/g, '');
         const ls = angle ? [] : cellLines(its);
         if (ls.length && wordsIn(ls.map((l) => l.text).join('')) === wordsIn(text)) {
           const top = Math.min(...ls.map((l) => l.y)) - area.y, end = bottom(area) - Math.max(...ls.map((l) => l.y + l.height));
-          valign = Math.abs(top - end) < Math.max(3, area.height * 0.12) ? 'center' : end < top * 0.4 ? 'bottom' : 'top';
-          const made = boxed(cx, ls, xs[c] + 2, xs[c1 + 1] - 2, undefined, area.height - under[r1 + 1]);
+          valign = Math.abs(top - end) < Math.max(3, area.height * 0.12) ? 'center' : end < 3 && top > 3 ? 'bottom' : 'top';
+          const made = boxed(cx, ls, xs[c] + 2, xs[c1 + 1] - 2, valign === 'top' ? area.y : undefined, area.height - under[r1 + 1]);
           content = made.xml;
           if (r1 === r) high = Math.max(high, made.height);
         } else {
@@ -688,7 +730,7 @@ function cellLines(items: TextItem[]): Line[] {
 /* ------------------------------------------------------------------ the document */
 
 /** One thing in the flow of a page. */
-interface Placed { top: number; bottom: number; x0: number; x1: number; region: number; lines?: Line[]; heading?: number; table?: Table; picture?: Rect }
+interface Placed { top: number; bottom: number; x0: number; x1: number; region: number; lines?: Line[]; heading?: number; table?: Table; picture?: Rect; formula?: FormulaRow; /** a formula shown as it looks on the page */ drawn?: { rect: Rect; items: TextItem[] }; /** "(3)" beside a formula */ number?: FormulaZone['number'] }
 interface Column { x0: number; x1: number; top: number; bottom: number; things: Placed[] }
 
 /** The parts of a page one under the other; each of one column, or of several side by side. */
@@ -725,16 +767,40 @@ function columnsOf(things: Placed[]): Column[][] {
   return joined;
 }
 
-export interface DocxResult { docx: Uint8Array; found: { headings: number; paragraphs: number; listItems: number; tables: number; pictures: number }; notes: string[] }
+export interface DocxResult { docx: Uint8Array; found: { headings: number; paragraphs: number; listItems: number; tables: number; pictures: number; /** formulas written as equations, and those kept as pictures */ equations: number; drawnFormulas: number }; notes: string[] }
 
 const MAX_INK = 250e6; // picture points of a document
 const MAX_PICTURES = 600; // of a document; the pages after that keep their text only
 
 export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; title?: string; /** every line ends where it does on the page, as a line break */ fixed?: boolean } = {}): Promise<DocxResult> {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
-  const { pages: pts, headingLevel } = await analysePages(engine, bytes, o.pages);
+  // figures with their lettering, and formulas on lines of their own, are no text: they are taken out before lines and columns are looked for
+  const formulas = new Map<number, FormulaZone[]>(), figures = new Map<number, Figure[]>(), bares = new Map<number, PagePixels>();
+  const barePage = async (page: number) => bares.get(page) ?? await engine.renderPixels?.(bytes, page, { dpi: 110, annotations: false, text: false }).catch(() => undefined);
+  const { pages: pts, headingLevel } = await analysePages(engine, bytes, o.pages, async (pt) => {
+    const bare = pt.items.length ? await barePage(pt.page) : undefined;
+    if (bare) {
+      if (bares.size < 40) bares.set(pt.page, bare);
+      const own = findFigures(pt, bare, inkAreas(bare, []), () => detectTables(pt, buildLines(pt)).filter((t) => t.bands).map((t) => t.rect));
+      if (own.length) {
+        figures.set(pt.page, own);
+        const taken = new Set(own.flatMap((f) => f.items));
+        pt = { ...pt, items: pt.items.filter((i) => !taken.has(i)), rules: pt.rules?.filter((r) => !own.some((f) => holds(f.rect, { x: r.x1, y: r.y1, width: r.x2 - r.x1, height: r.y2 - r.y1 }))) };
+      }
+    }
+    if (!findFormulas(pt).length) return pt;
+    const zones = findFormulas(pt, detectTables(pt, buildLines(pt)).map((t) => ({ ...t.rect, ruled: !!t.bands })));
+    if (!zones.length) return pt;
+    formulas.set(pt.page, zones);
+    // (a number at the left stays text beside its formula)
+    for (const z of zones) if (z.number && z.number.rect.x < z.rect.x) z.number = undefined;
+    const taken = new Set(zones.flatMap((z) => [...z.items, ...(z.number?.items ?? [])])), drawn = new Set(zones.flatMap((z) => z.rules));
+    return { ...pt, items: pt.items.filter((i) => !taken.has(i)), rules: pt.rules?.filter((r) => !drawn.has(r)) };
+  });
   const words = vocabulary(pts.flatMap((p) => p.lines.map((l) => l.text)));
-  const found = { headings: 0, paragraphs: 0, listItems: 0, tables: 0, pictures: 0 }, notes: string[] = [];
+  const found = { headings: 0, paragraphs: 0, listItems: 0, tables: 0, pictures: 0, equations: 0, drawnFormulas: 0 }, notes: string[] = [];
+  // the time spent on reading formulas: a file made to keep the program busy with them gets pictures from then on
+  let reading = 0;
   const doc = await loadToRead(bytes).catch(() => undefined);
 
   // (lines hold copies of the pieces that were cut)
@@ -770,11 +836,13 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   for (const [pi, pa] of pts.entries()) {
     const { pt, lines, tables } = pa, g = setUp[pi];
     const full = await engine.renderPixels?.(bytes, pt.page, { dpi: 110, annotations: false }).catch(() => undefined);
-    const bare = full && await engine.renderPixels!(bytes, pt.page, { dpi: 110, annotations: false, text: false }).catch(() => undefined);
+    const bare = full && await barePage(pt.page);
+    bares.delete(pt.page);
     // colours: as the page says them, or measured
     const said = new Map<string, string>();
+    let signs: PageGlyphs | undefined;
     try {
-      if (doc) { const page = doc.getPage(pt.page - 1), pg = pageGlyphs(doc, page), known = new Map<string, string | undefined>(); for (const q of pg.glyphs) { const s = pg.shows.get(q.op); if (!s || s.invisible) continue; if (!known.has(s.fill)) known.set(s.fill, fillColor(doc, page, s.fill)); const c = known.get(s.fill); if (c) said.set(`${Math.round(q.ox)} ${Math.round(q.oy)}`, c); } }
+      if (doc) { const page = doc.getPage(pt.page - 1), pg = signs = pageGlyphs(doc, page), known = new Map<string, string | undefined>(); for (const q of pg.glyphs) { const s = pg.shows.get(q.op); if (!s || s.invisible) continue; if (!known.has(s.fill)) known.set(s.fill, fillColor(doc, page, s.fill)); const c = known.get(s.fill); if (c) said.set(`${Math.round(q.ox)} ${Math.round(q.oy)}`, c); } }
     } catch { /* measured then */ }
     const seen = new Map<TextItem, string | undefined>();
     const limit = new Limit(6e7);
@@ -802,7 +870,9 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     if (bare && !scan) for (const [k, l] of lines.entries()) { const m = !inTable.has(k) && upright(l) && limit.take(l.fontSize * l.height * 6 + pt.items.length / 4) && drawnBullet(bare, l, pt.items); if (m) { cx.marks.set(l, m); bulletAreas.push(m.area); } }
 
     // pictures and fields of colour
-    const skip: Rect[] = [...bulletAreas, ...tables.flatMap((t) => { const e = t.bands ? 2.5 : 5;
+    const zones = formulas.get(pt.page) ?? [];
+    const drawings = figures.get(pt.page) ?? [];
+    const skip: Rect[] = [...bulletAreas, ...drawings.map((f) => ({ x: f.rect.x - 2, y: f.rect.y - 2, width: f.rect.width + 4, height: f.rect.height + 4 })), ...zones.map((z) => ({ x: z.rect.x - 3, y: z.rect.y - 2, width: z.rect.width + 6, height: z.rect.height + 4 })), ...tables.flatMap((t) => { const e = t.bands ? 2.5 : 5;
       if (!t.bands) return rules.filter((q) => q.x1 < right(t.rect) + 8 && q.x2 > t.rect.x - 8 && q.y1 < bottom(t.rect) + 6 && q.y2 > t.rect.y - 6).slice(0, 1000).map((q) => ({ x: q.x1 - 1.5, y: q.y1 - 1.5, width: q.x2 - q.x1 + 3, height: q.y2 - q.y1 + 3 }));
       return { x: (t.cols ? Math.min(t.rect.x, t.cols[0][0]) : t.rect.x) - e - (t.bands ? 0 : 4), y: t.rect.y - e, width: t.rect.width + 2 * e + (t.bands ? 0 : 10), height: t.rect.height + 2 * e }; }), ...under.map((r) => ({ x: r.x1 - 1, y: r.y1 - 1.5, width: r.x2 - r.x1 + 2, height: 3 }))];
     let areas = bare && !(scan && sample.length > 5) ? inkAreas(bare, skip) : [];
@@ -821,7 +891,7 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     };
     const label = (l: Line) => { const r = { x: l.x0, y: l.y, width: l.x1 - l.x0, height: l.height }; return areas.some((a) => !whole(a) && a.height > l.height * 0.6 && a.width > 12 && holds(a, r)); };
     for (const b of layouts[pi]) {
-      if (b.type === 'table') { const r = b.table.rect; found.tables++; things.push({ top: r.y, bottom: bottom(r), x0: r.x, x1: right(r), region: lines[b.table.lineIndexes[0]]?.region ?? 0, table: b.table }); continue; }
+      if (b.type === 'table') { const r = b.table.rect; found.tables++; if (tables.some((o) => inside(b.table, o))) continue; things.push({ top: r.y, bottom: bottom(r), x0: r.x, x1: right(r), region: lines[b.table.lineIndexes[0]]?.region ?? 0, table: b.table }); continue; }
       if (b.type === 'furniture') { if (!foot) loosen(b.lines.map((k) => lines[k])); continue; }
       const ls = b.lines.map((k) => lines[k]);
       if (b.type === 'heading') found.headings++; else if (b.list || b.lines.some((k) => cx.marks.has(lines[k]))) found.listItems++; else found.paragraphs++;
@@ -829,14 +899,35 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       const flat = ls.filter(upright);
       if (!flat.length) continue;
       if (flat.every(label)) { loosen(flat); continue; }
-      const edge = Math.max(...lines.filter((q) => q.region === flat[0].region).map((q) => q.x1));
-      const groups = b.type === 'heading' ? [flat] : splitLines(flat, edge, cx.marks).flatMap((q) => {
-        // (what goes on in the next column begins anew there)
-        const parts: Line[][] = [];
-        for (const l of q) { const e = parts[parts.length - 1]; if (e && e[0].region === l.region) e.push(l); else parts.push([l]); }
-        return parts;
-      });
+      // (what goes on in the next column begins anew there, and is measured by the edges of that column)
+      const parts: Line[][] = [];
+      for (const l of flat) { const e = parts[parts.length - 1]; if (e && e[0].region === l.region) e.push(l); else parts.push([l]); }
+      const groups = parts.flatMap((q) => (b.type === 'heading' ? [q] : splitLines(q, Math.max(...lines.filter((l) => l.region === q[0].region).map((l) => l.x1)), cx.marks)));
       for (const q of groups) things.push({ top: Math.min(...q.map((l) => l.y)), bottom: Math.max(...q.filter((l) => l.region === q[0].region).map((l) => l.y + l.height)), x0: Math.min(...q.map((l) => l.x0)), x1: Math.max(...q.map((l) => l.x1)), region: q[0].region, lines: q, heading: b.type === 'heading' ? b.level : undefined });
+    }
+    // formulas, each line of them by itself, among what stands in the same column
+    for (const z of zones) {
+      const began = Date.now(), rows = o.fixed || !signs || reading > 20000 ? undefined : readFormula(z, signs, color(z.items[0])), made: Placed[] = [];
+      reading += Date.now() - began;
+      if (rows) {
+        found.equations++;
+        const at = z.number && baseOf(z.number.items[0]), near = at === undefined ? undefined : [...rows].sort((a, b) => Math.abs(a.base - at) - Math.abs(b.base - at))[0];
+        for (const r of rows) made.push({ top: r.top, bottom: r.bot, x0: r.x0, x1: r.x1, region: 0, formula: r, number: r === near ? z.number : undefined });
+      } else { found.drawnFormulas++; made.push({ top: z.rect.y, bottom: bottom(z.rect), x0: z.rect.x, x1: right(z.rect), region: 0, drawn: z, number: z.number }); }
+      for (const p of made) {
+        const mates = things.map((t, k) => ({ t, k })).filter(({ t }) => t.x0 < z.x1 - 2 && t.x1 > z.x0 + 2);
+        const over = mates.filter(({ t }) => t.top <= p.top).sort((a, b) => b.t.top - a.t.top)[0], under = mates.filter(({ t }) => t.top > p.top).sort((a, b) => a.t.top - b.t.top)[0], by = over ?? under;
+        p.region = by?.t.region ?? 0;
+        things.splice(over ? over.k + 1 : under ? under.k : things.length, 0, p);
+      }
+    }
+    // so does a figure; one with text beside it in its column stands at its own place
+    const aside: Figure[] = [];
+    for (const f of drawings) {
+      const r = f.rect, mates = things.filter((t) => t.x0 < right(r) - 2 && t.x1 > r.x + 2), x0 = Math.min(r.x, ...mates.map((t) => t.x0)), x1 = Math.max(right(r), ...mates.map((t) => t.x1));
+      if ([...things, ...drawings.filter((q) => q !== f).map((q) => ({ top: q.rect.y, bottom: bottom(q.rect), x0: q.rect.x, x1: right(q.rect) }))].some((t) => t.top < bottom(r) - 3 && t.bottom > r.y + 3 && (t.x0 + t.x1) / 2 > x0 && (t.x0 + t.x1) / 2 < x1)) { aside.push(f); continue; }
+      const over = mates.filter((t) => t.top <= r.y).sort((a, b) => b.top - a.top)[0], under = mates.filter((t) => t.top > r.y).sort((a, b) => a.top - b.top)[0], by = over ?? under;
+      things.splice(over ? things.indexOf(over) + 1 : under ? things.indexOf(under) : things.length, 0, { top: r.y, bottom: bottom(r), x0: r.x, x1: right(r), region: by?.region ?? 0, drawn: f });
     }
     // a picture with nothing beside it stands in the flow
     const behind: Rect[] = [];
@@ -845,11 +936,11 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       if (alone || (!things.length && !loose.length && areas.length === 1)) { let at = things.findIndex((t) => t.top >= bottom(a) - 2 && t.x0 < right(a) && t.x1 > a.x); if (at < 0) at = things.length; things.splice(at, 0, { top: a.y, bottom: bottom(a), x0: a.x, x1: right(a), region: (things[at] ?? things[at - 1])?.region ?? 0, picture: a }); } else behind.push(a);
     }
     // (each drawing of the page costs as much as the page is crowded: from the third picture on they are cut from one drawing of it)
-    let asked = 0, sheet: PagePixels | undefined;
-    const cutOut = async (a: Rect): Promise<PagePixels> => {
-      const look = { dpi: 200, annotations: false, text: false };
-      if (++asked < 3) return engine.renderPixels!(bytes, pt.page, { ...look, region: a, maxPixels: 2600 });
-      sheet ??= await engine.renderPixels!(bytes, pt.page, { ...look, maxPixels: 4000 });
+    const asked = [0, 0], sheets: (PagePixels | undefined)[] = [];
+    const cutOut = async (a: Rect, worded = false): Promise<PagePixels> => {
+      const n = worded ? 1 : 0, look = { dpi: worded ? 240 : 200, annotations: false, text: worded };
+      if (++asked[n] < (worded ? 7 : 3)) return engine.renderPixels!(bytes, pt.page, { ...look, region: a, maxPixels: worded ? 3200 : 2600 });
+      const sheet = sheets[n] ??= await engine.renderPixels!(bytes, pt.page, { ...look, maxPixels: 4000 });
       const sx = sheet.width / pt.width, sy = sheet.height / pt.height;
       const x0 = Math.max(0, Math.min(sheet.width - 1, Math.floor(a.x * sx))), y0 = Math.max(0, Math.min(sheet.height - 1, Math.floor(a.y * sy)));
       const width = Math.max(1, Math.min(sheet.width - x0, Math.round(a.width * sx))), height = Math.max(1, Math.min(sheet.height - y0, Math.round(a.height * sy)));
@@ -857,15 +948,24 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       for (let y = 0; y < height; y++) { const from = ((y0 + y) * sheet.width + x0) * 4; data.set(sheet.data.subarray(from, from + width * 4), y * width * 4); }
       return { ...sheet, width, height, data };
     };
+    /** few colours: a drawing, no photograph */
+    const few = (px: PagePixels) => { const tones = new Set<number>(); for (let k = 0; k < px.data.length && tones.size < 300; k += 4 * Math.max(1, Math.floor(px.data.length / 40000))) tones.add((px.data[k] << 16) | (px.data[k + 1] << 8) | px.data[k + 2]); return tones.size < 256; };
     const shot = async (a: Rect): Promise<string | undefined> => {
       try {
         const px = await cutOut(a);
         if ((ink += px.width * px.height) > MAX_INK) { dropped++; return undefined; }
-        const tones = new Set<number>();
-        for (let k = 0; k < px.data.length && tones.size < 300; k += 4 * Math.max(1, Math.floor(px.data.length / 40000))) tones.add((px.data[k] << 16) | (px.data[k + 1] << 8) | px.data[k + 2]);
-        const png = tones.size < 256;
+        const png = few(px);
         found.pictures++;
         return w.picture(await engine.encodePixels!(px, png ? 'image/png' : 'image/jpeg', 0.9), png);
+      } catch { return undefined; }
+    };
+    /** Part of the page as it looks, its text too. */
+    const view = async (a: Rect): Promise<string | undefined> => {
+      try {
+        const px = await cutOut(a, true);
+        if ((ink += px.width * px.height) > MAX_INK || w.media.length >= MAX_PICTURES) { dropped++; return undefined; }
+        const png = few(px);
+        return w.picture(await engine.encodePixels!(px, png ? 'image/png' : 'image/jpeg', 0.92), png);
       } catch { return undefined; }
     };
     let anchors = '';
@@ -874,6 +974,10 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       if (c && (c.share > 0.985 || Math.min(a.width, a.height) < 2.5)) anchors += w.field(a, thinColor(bare!, a) ?? hex(c.rgb[0], c.rgb[1], c.rgb[2]));
       else { const rel = await shot(a); if (rel) anchors += w.floating(rel, a); }
     }
+    const saying = (its: TextItem[]) => its.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+    // (without its picture what is written in it is kept as text)
+    const inWords = (its: TextItem[]): Run[] => [{ text: its.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim(), s: cx.styles.of(its[0]) }];
+    for (const f of aside) { const rel = await view(f.rect); if (rel) { found.pictures++; anchors += w.floating(rel, f.rect, saying(f.items)); } else anchors += w.textBox(f.rect, w.para({ runs: inWords(f.items), align: 'left', left: 0, right: 0, first: 0, before: 0, line: 1 })); }
     const boxOf = (ls: Line[], turn: number) => {
       const x0 = Math.min(...ls.map((l) => l.x0)), x1 = Math.max(...ls.map((l) => l.x1)), y0 = Math.min(...ls.map((l) => l.y)), y1 = Math.max(...ls.map((l) => l.y + l.height));
       if (turn) {
@@ -927,7 +1031,7 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
         const spacer = (pt: number) => { out.push(w.gap(Math.max(1, pt), { keep: hold, breakBefore })); cur += Math.max(1, pt); hold = ''; breakBefore = false; };
         for (const t of c.things) {
           if (t.table) {
-            const float = t.top < cur - 8, made = tableXml(cx, pt, lines, t.table, bare, x0, float);
+            const float = t.top < cur - 8, made = tableXml(cx, pt, lines, t.table, bare, x0, float, tables);
             if (float) { if (hold || breakBefore || !out.length) spacer(1); } else {
               const gap = made.rect.y - cur;
               if (gap > 0.5 || hold || breakBefore || !out.length || out[out.length - 1].endsWith('</w:tbl>')) spacer(gap);
@@ -941,6 +1045,36 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
             out.push(`<w:p><w:pPr>${breakBefore ? '<w:pageBreakBefore/>' : ''}<w:spacing w:before="${tw(Math.max(0, Math.min(1500, a.y - cur)))}" w:after="0" w:line="240" w:lineRule="auto"/>${mid ? '<w:jc w:val="center"/>' : `<w:ind w:left="${tw(a.x - x0)}" w:right="${tw(Math.min(0, x1 - right(a)))}"/>`}<w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>${hold}${rel ? w.inline(rel, a) : ''}</w:p>`);
             hold = ''; breakBefore = false;
             cur = Math.max(cur, a.y) + a.height;
+            continue;
+          }
+          if (t.formula || t.drawn) {
+            const r = t.formula, mid = (t.x0 + t.x1) / 2, centred = Math.abs(mid - (x0 + x1) / 2) < 4;
+            const pad = t.drawn ? 3 : 0, a: Rect = { x: t.x0 - pad, y: t.top - pad, width: t.x1 - t.x0 + 2 * pad, height: t.bottom - t.top + 2 * pad };
+            const top = r ? r.base - r.up : a.y, height = r ? r.up + r.down : a.height;
+            if ((breakBefore || (k && !out.length)) && top - cur > 1) spacer(top - cur);
+            // the space over an equation is part of its line: if Word sets it a little higher or lower, what follows stays where it is
+            const room = Math.max(0, Math.min(1500 - height, top - cur));
+            // (Word breaks what is wider than its line: a little room to spare)
+            const wide = t.x1 + 6 + (t.x1 - t.x0) * 0.04;
+            // with its number at the edge a formula stands in the middle: the left edge is set so that this is where it was
+            const number = t.number?.text.replace(/\s+/g, ' '), end = t.number ? Math.max(right(t.number.rect), x1 - 2) : x1;
+            const left = r && number ? Math.max(0, 2 * mid - end - x0) /* (Word sets it off the edge of the column when this is less) */ : r ? (centred ? 0 : t.x0 - x0) : a.x - x0;
+            const stretch = Math.min(0, x1 - (number ? end : wide));
+            const pPr = `<w:pPr>${breakBefore ? '<w:pageBreakBefore/>' : ''}${!r && number ? `<w:tabs><w:tab w:val="right" w:pos="${tw(end - x0)}"/></w:tabs>` : ''}<w:spacing w:before="${r ? 0 : tw(room)}" w:after="0" ${r ? `w:line="${tw(room + height)}" w:lineRule="atLeast"` : 'w:line="240" w:lineRule="auto"'}/>${Math.abs(left) > 0.5 || stretch < -0.5 ? `<w:ind w:left="${tw(left)}" w:right="${tw(stretch)}"/>` : ''}<w:rPr>${r ? r.look : '<w:sz w:val="2"/>'}</w:rPr></w:pPr>`;
+            if (r) {
+              // (what has to stand before it goes into a paragraph of its own: an equation is alone in its line)
+              if (hold) { out.push(w.gap(1, { keep: hold, breakBefore })); hold = ''; cur += 1; }
+              out.push(`<w:p>${pPr}${mathPara(r, number || centred ? 'center' : 'left', number)}</w:p>`);
+            } else {
+              const rel = await view(a), z = t.number;
+              if (rel && t.drawn !== undefined && drawings.includes(t.drawn as Figure)) found.pictures++;
+              const s = z && cx.styles.of(z.items[0]);
+              const lift = s ? Math.round(2 * (bottom(a) - baseOf(z.items[0]))) : 0;
+              out.push(`<w:p>${pPr}${hold}${rel ? w.inline(rel, a, saying(t.drawn!.items)) : inWords(t.drawn!.items).map((q) => runXml(q, base)).join('')}${number ? `<w:r><w:tab/></w:r><w:r><w:rPr>${rPr(s!, base).replace(/(?=<w:sz |$)/, lift > 0 ? `<w:position w:val="${lift}"/>` : '')}</w:rPr><w:t>${esc(number)}</w:t></w:r>` : ''}</w:p>`);
+              hold = '';
+            }
+            breakBefore = false;
+            cur = Math.max(cur, top) + height;
             continue;
           }
           const p = paraOf(cx, t.lines!, x0, x1, middle, t.heading);
@@ -966,6 +1100,9 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   }
   if (body.endsWith('</w:tbl>')) body += w.gap(1);
   if (scans) notes.push(`${scans} scanned page(s): their recognised text was written, not their picture`);
+  const lettered = [...figures.values()].reduce((n, f) => n + f.length, 0);
+  if (found.drawnFormulas) notes.push(o.fixed ? `${found.drawnFormulas} formula(s) are pictures, to look as on the page` : `${found.drawnFormulas} formula(s) could not be read with certainty and were kept as pictures`);
+  if (lettered) notes.push(`${lettered} figure(s) are pictures with their own lettering in them`);
   if (dropped) notes.push(`${dropped} picture(s) were left out: there are too many or too large ones`);
   return { docx: pack(w, body + sect, foot, o.title), found, notes };
 }
@@ -1004,7 +1141,7 @@ function pageNumbers(pts: PageAnalysis[], layouts: LayoutBlock[][]): Foot | unde
 }
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
 
 function pack(w: Writer, body: string, foot: Foot | undefined, title?: string): Uint8Array {
   const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', T = 'application/vnd.openxmlformats-officedocument.wordprocessingml';

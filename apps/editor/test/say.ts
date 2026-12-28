@@ -1,6 +1,6 @@
 // What a tool says must reach the person at the screen as one plain sentence in their language.
 import { callTool, tools, Workspace } from '@ustapdf/core';
-import { gaveUp, sayDone, sayError, saySignatures } from '../src/say';
+import { gaveUp, sayDone, sayError, sayNote, saySignatures } from '../src/say';
 
 let failed = 0;
 const check = (ok: unknown, what: string) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failed++; };
@@ -40,6 +40,7 @@ await says('encrypt_pdf', {}, /En az bir parola/);
 const sig = await call('verify_signatures');
 check(/dijital imza yok/.test(saySignatures(sig.data, true) ?? ''), 'no signatures, in Turkish');
 check(/GEÇERSİZ/.test(saySignatures({ signatures: [{ kind: 'signature', intact: false, signer: 'X' }] }, true)!) && /kimliği doğrulanamadı/.test(saySignatures({ signatures: [{ kind: 'signature', intact: true, signer: 'X', chain: { trusted: false } }] }, true)!), 'a broken signature and an unconfirmed signer are both told');
+check(/^2 formül kesin okunamadığı için/.test(sayNote('2 formula(s) could not be read with certainty and were kept as pictures', true)) && /^1 figure/.test(sayNote('1 figure(s) are pictures with their own lettering in them', false)) && sayNote('something else', true) === 'something else', 'remarks on a conversion, in the user\'s language');
 check(tools.length > 100, 'tools loaded');
 console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
 process.exit(failed ? 1 : 0);

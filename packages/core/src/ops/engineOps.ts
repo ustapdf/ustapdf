@@ -725,6 +725,15 @@ function faceUnits(fonts: FontProvider): Promise<Record<Family, Unit>> {
   return u;
 }
 
+/** Take the unseen text (an earlier recognition) out of a page's own content. */
+function dropHidden(doc: PDFDocument, page: ReturnType<PDFDocument['getPage']>): void {
+  let pg: PageGlyphs;
+  try { pg = pageGlyphs(doc, page); } catch { return; }
+  const remove = new Map<number, Set<number>>();
+  for (const g of pg.glyphs) if (pg.shows.get(g.op)?.invisible) { if (!remove.has(g.op)) remove.set(g.op, new Set()); remove.get(g.op)!.add(g.idx); }
+  if (remove.size) setPageContent(doc, page, rewriteGlyphs(pg, { remove, shift: new Map() }));
+}
+
 /**
  * Recognises text on scanned/image pages (tesseract.js).
  * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
@@ -752,6 +761,7 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
     // the words are measured again in the page image: lines, baselines and the real extent of each word
     const px = e.renderPixels ? await e.renderPixels(bytes, i + 1, { dpi: 300, annotations: false, maxPixels: 5000 }) : undefined;
     const words = layoutWords(read, r.scale, px);
+    if (words.length) dropHidden(doc, page); // read again: the layer of the earlier reading goes, or every word would be there twice
     const lines = new Map<number, LaidWord[]>();
     for (const w of words) lines.set(w.line, [...(lines.get(w.line) ?? []), w]);
     // the word that follows each word on its line. A word is to end a space before the next one begins: where its

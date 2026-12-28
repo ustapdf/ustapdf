@@ -13,39 +13,57 @@ import { zipSync, strToU8 } from 'fflate';
 import { loadToRead } from './common.js';
 import { esc } from './binary.js';
 import { fillColor, pageGlyphs } from './glyphs.js';
+import { FONT_MEASURES, LETTERS } from './fontmeasures.js';
 import { analysePages, joinLines, pageLayout, segmentsOf, vocabulary, type LayoutBlock, type Line, type PageAnalysis, type Table } from './structure.js';
 
 /* ------------------------------------------------------------------ type */
 
 /** Height of a line over and under the baseline, in font sizes, as Word sets it. */
-const METRICS: Record<string, [number, number]> = {
-  Arial: [0.905, 0.245], 'Times New Roman': [0.891, 0.259], 'Courier New': [0.833, 0.3], Calibri: [0.952, 0.269], Cambria: [0.95, 0.222], Verdana: [1.005, 0.21],
-  Tahoma: [1.0, 0.207], 'Segoe UI': [1.079, 0.251], Georgia: [0.917, 0.219], 'Comic Sans MS': [1.102, 0.291], 'Trebuchet MS': [0.939, 0.222], Garamond: [0.862, 0.263],
-};
-const metrics = (font: string) => METRICS[font] ?? [0.93, 0.24];
+const metrics = (font: string): [number, number] => { const m = FONT_MEASURES[font]; return m ? [m.up, m.down] : [0.93, 0.24]; };
+/** Fonts that come with Windows or Office: they keep their name. Any other is written as the one Word would have to take instead, so that lines are measured in the type they are set in. */
+const OFFICE = new Map([...Object.keys(FONT_MEASURES), 'Book Antiqua', 'Century', 'Century Schoolbook', 'Franklin Gothic Book', 'Franklin Gothic Medium', 'Franklin Gothic Demi', 'Lucida Sans', 'Lucida Sans Unicode', 'Lucida Console', 'Lucida Bright', 'Impact', 'Microsoft Sans Serif', 'Aptos Display', 'Aptos Narrow', 'Calibri Light', 'Segoe UI Light', 'Segoe UI Semibold', 'Perpetua', 'Rockwell', 'Baskerville Old Face', 'Tw Cen MT', 'Sylfaen', 'Bahnschrift', 'Cascadia Code', 'Cascadia Mono', 'MS Gothic', 'MS Mincho', 'Yu Gothic', 'Yu Mincho', 'SimSun', 'Microsoft YaHei', 'Malgun Gothic'].map((n) => [n.replace(/ /g, '').toLowerCase(), n]));
 const KNOWN: [RegExp, string][] = [[/^times/i, 'Times New Roman'], [/^(helvetica|arial|liberationsans|nimbussans)(?!.*narrow)/i, 'Arial'], [/^(courier|liberationmono)/i, 'Courier New'], [/^(calibri|carlito)/i, 'Calibri'], [/^(cambria|caladea)/i, 'Cambria'],
   [/^liberationserif/i, 'Times New Roman'], [/^comicsans/i, 'Comic Sans MS'], [/^trebuchet/i, 'Trebuchet MS'], [/^segoeui/i, 'Segoe UI'], [/^(microsoftsansserif)/i, 'Microsoft Sans Serif'], [/^(symbol|wingdings|zapfdingbats)/i, '']];
 
-interface Style { font: string; size: number; bold: boolean; italic: boolean; color: string; under: boolean; rise: 0 | 1 | -1 }
+interface Style { font: string; size: number; bold: boolean; italic: boolean; color: string; under: boolean; rise: 0 | 1 | -1; /** added after each letter, points */ space?: number }
 interface Run { text: string; s: Style }
 
-function fontOf(it: TextItem): { font: string; bold: boolean; italic: boolean } {
+/** (the kind a PDF gives is often wrong; names say more) */
+const SERIF = /(?<!sans ?-?)serif|roman|times|nimbus ?rom|georgia|garamond|palat|bookman|bodoni|minion|caslon|baskerville|century(?! gothic)|sabon|bembo|charter|utopia|goudy|didot|merriweather|playfair|libertin|stix|antiqua|^(CM(R|TI|BX|BXTI|SL|CSC|MI|B|SY|EX)|SF(RM|TI|BX|SL)|LM ?Roman)\d*$/i;
+const kindOf = (it: TextItem, family: string): 'serif' | 'mono' | 'sans' => (/mono|courier|console|typewriter|^(CMTT|SFTT)\d*$/i.test(family) || it.fontFamily === 'monospace' ? 'mono' : SERIF.test(family) || (it.fontFamily === 'serif' && !/sans/i.test(family)) ? 'serif' : 'sans');
+
+function fontOf(it: TextItem): { font: string; bold: boolean; italic: boolean; /** not a font Word can be counted on to have */ other?: string } {
   const raw = (it.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
   const bold = /bold|black|heavy|demi|cmbx|,bd|-bd\b/i.test(raw), italic = /italic|oblique|-it\b/i.test(raw);
-  const plain = it.fontFamily === 'serif' ? 'Times New Roman' : it.fontFamily === 'monospace' ? 'Courier New' : 'Arial';
+  const kind = kindOf(it, raw.split(/[-,]/)[0]), plain = { serif: 'Times New Roman', mono: 'Courier New', sans: 'Arial' }[kind];
   const bare = raw.replace(/[\s_]/g, '');
   for (const [re, name] of KNOWN) if (re.test(bare)) return { font: name || plain, bold, italic };
   // TeX faces, resource names and names of codes say nothing Word could look up
   let family = raw.split(/[-,]/)[0].replace(/(PSMT|PS|MT|Std|Pro)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
-  if (family.length < 4 || /^(F\d+|T+\d+|Font ?\d*|g_d\d+.*|CM[A-Z]+\d*|SF[A-Z]{2}\d+|CID.*|Type ?3.*)$/i.test(family) || /\d{3,}/.test(family)) family = plain;
-  return { font: family.slice(0, 31), bold, italic };
+  if (family.length < 4 || /^(F\d+|T+\d+|Font ?\d*|g_d\d+.*|CM[A-Z]+\d*|SF[A-Z]{2}\d+|CID.*|Type ?3.*)$/i.test(family) || /\d{3,}/.test(family)) return { font: plain, bold, italic, other: raw.split(/[-,]/)[0] || plain };
+  const key = family.replace(/ /g, '').toLowerCase();
+  const own = OFFICE.get(key) ?? OFFICE.get(`${key}ms`) ?? OFFICE.get(`${key}mt`);
+  return own ? { font: own, bold, italic } : { font: plain, bold, italic, other: family };
 }
 
-/** The font to take where one is not installed: of the same kind, and about as wide. Without this Word puts a serif face in place of any font it does not know. */
-function standIn(name: string, family: string | undefined): { alt: string; kind: string } {
-  if (family === 'monospace' || /mono|courier|console/i.test(name)) return { alt: 'Courier New', kind: 'modern' };
-  if (family === 'serif' && !/sans/i.test(name)) return { alt: 'Times New Roman', kind: 'roman' };
-  return { alt: /dejavu|vera/i.test(name) ? 'Verdana' : /narrow|condensed|cond\b/i.test(name) ? 'Arial Narrow' : /myriad|frutiger|gill|light|lato|source|open|carlito|corbel|candara/i.test(name) ? 'Calibri' : 'Arial', kind: 'swiss' };
+const FOREIGN = /[\u0590-\u1cff\u2e80-\ud7ff\uf900-\uffef]/;
+const LIKE = { serif: ['Times New Roman', 'Georgia', 'Palatino Linotype', 'Cambria', 'Garamond', 'Bookman Old Style'], sans: ['Arial', 'Calibri', 'Verdana', 'Tahoma', 'Segoe UI', 'Trebuchet MS', 'Arial Narrow'], mono: ['Courier New', 'Consolas'] };
+
+/** Fonts Word is not likely to have are written as one of the same kind that it has, the one whose letters are most nearly as wide. */
+function takeFonts(items: TextItem[]): void {
+  const by = new Map<string, TextItem[]>();
+  for (const i of items) { const f = fontOf(i); if (f.other) { const k = `${kindOf(i, f.other)} ${f.other}`, l = by.get(k); if (l) l.push(i); else by.set(k, [i]); } }
+  for (const [k, l] of by) {
+    const some = l.filter((i) => i.str.trim().length > 3 && !i.angle && !FOREIGN.test(i.str)).slice(0, 300);
+    let best = '', least = Infinity;
+    for (const [n, font] of LIKE[k.split(' ')[0] as keyof typeof LIKE].entries()) {
+      // (lines are stretched to be justified, never pressed: the narrow ones are as the font is)
+      const v = some.map((i) => { const f = fontOf(i); let w = 0; for (const c of i.str) w += advance(c, { ...f, font, size: i.fontSize, color: '', under: false, rise: 0 }) ?? i.width / i.str.length; return i.width / w; }).filter(Number.isFinite).sort((a, b) => a - b);
+      const off = v.length ? Math.abs(Math.log(v[Math.floor(v.length * 0.3)])) + (n ? 0.02 : 0) : n;
+      if (off < least) { least = off; best = font; }
+    }
+    for (const i of l) { const f = fontOf(i); i.fontName = `${best}-${f.bold ? 'Bold' : ''}${f.italic ? 'Italic' : ''}`; }
+  }
 }
 
 /** Signs of the symbol fonts of Windows, which are written with codes of their own. */
@@ -113,6 +131,18 @@ function seenColor(full: PagePixels, bare: PagePixels, it: Rect): string | undef
   return at && (Math.max(...at) < 90 ? '000000' : hex(at[0], at[1], at[2]));
 }
 
+/** Nothing but fields of one colour, one over the other: the shading of rows. */
+function fieldsOnly(p: PagePixels, r: Rect): boolean {
+  const b = box(p, r);
+  let plain = 0, n = 0;
+  for (let y = b.y0 + 1; y < b.y1 - 1; y += Math.max(1, (b.y1 - b.y0) >> 7)) {
+    const c = rgbAt(p, b.x0 + 2, y); let odd = 0, all = 0;
+    for (let x = b.x0 + 2; x < b.x1 - 2; x += Math.max(1, (b.x1 - b.x0) >> 8)) { all++; if (apart(rgbAt(p, x, y), c) > 24) odd++; }
+    n++; if (odd < all * 0.02) plain++;
+  }
+  return plain > n * 0.8;
+}
+
 /** Areas of the page, without its text, that are not empty: pictures, drawings, coloured fields, lines. */
 function inkAreas(p: PagePixels, skip: Rect[]): Rect[] {
   const cell = Math.max(2, Math.round(2.5 * p.scale)), W = Math.ceil(p.width / cell), H = Math.ceil(p.height / cell), on = new Uint8Array(W * H);
@@ -153,29 +183,27 @@ function inkAreas(p: PagePixels, skip: Rect[]): Rect[] {
 const within = (v: number, most: number) => (Number.isFinite(v) ? Math.max(-most, Math.min(most, Math.round(v))) : 0);
 const tw = (pt: number) => within(pt * 20, 31680);
 const emu = (pt: number) => within(pt * 12700, 31680 * 635);
-const same = (a: Style, b: Style) => a.font === b.font && a.size === b.size && a.bold === b.bold && a.italic === b.italic && a.color === b.color && a.under === b.under && a.rise === b.rise;
+const same = (a: Style, b: Style) => a.font === b.font && a.size === b.size && a.bold === b.bold && a.italic === b.italic && a.color === b.color && a.under === b.under && a.rise === b.rise && (a.space ?? 0) === (b.space ?? 0);
 
 function rPr(s: Style, base: Style): string {
   const f = esc(s.font);
   return (s.font !== base.font ? `<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}"/>` : '')
     + (s.bold !== base.bold ? `<w:b${s.bold ? '' : ' w:val="0"'}/><w:bCs${s.bold ? '' : ' w:val="0"'}/>` : '') + (s.italic !== base.italic ? `<w:i${s.italic ? '' : ' w:val="0"'}/><w:iCs${s.italic ? '' : ' w:val="0"'}/>` : '')
-    + (s.color !== base.color ? `<w:color w:val="${s.color}"/>` : '') + (s.size !== base.size ? `<w:sz w:val="${Math.round(s.size * 2)}"/><w:szCs w:val="${Math.round(s.size * 2)}"/>` : '')
+    + (s.color !== base.color ? `<w:color w:val="${s.color}"/>` : '') + (s.space ? `<w:spacing w:val="${Math.round(s.space * 20)}"/>` : '') + (s.size !== base.size ? `<w:sz w:val="${Math.round(s.size * 2)}"/><w:szCs w:val="${Math.round(s.size * 2)}"/>` : '')
     + (s.under ? '<w:u w:val="single"/>' : '') + (s.rise ? `<w:vertAlign w:val="${s.rise > 0 ? 'superscript' : 'subscript'}"/>` : '');
 }
 const runXml = (r: Run, base: Style) => {
   const p = rPr(r.s, base);
-  return `<w:r>${p ? `<w:rPr>${p}</w:rPr>` : ''}${clean(r.text).split(/([\t\n])/).filter(Boolean).map((t) => (t === '\t' ? '<w:tab/>' : t === '\n' ? '<w:br/>' : `<w:t xml:space="preserve">${esc(t)}</w:t>`)).join('')}</w:r>`;
+  return `<w:r>${p ? `<w:rPr>${p}</w:rPr>` : ''}${clean(r.text).split(/([\t\n\u00ad])/).filter(Boolean).map((t) => (t === '\t' ? '<w:tab/>' : t === '\n' ? '<w:br/>' : t === '\u00ad' ? '<w:softHyphen/>' : `<w:t xml:space="preserve">${esc(t)}</w:t>`)).join('')}</w:r>`;
 };
 
 type Align = 'left' | 'center' | 'right' | 'both';
 interface Tab { at: number; right?: boolean; dots?: boolean }
-interface Para { runs: Run[]; align: Align; /** indents from the edges of the column, points */ left: number; right: number; first: number; before: number; /** distance of its lines as a multiple of the font's own */ line: number; tabs?: Tab[]; heading?: number; bullet?: string; breakBefore?: boolean; shade?: string; keep?: string }
+interface Para { runs: Run[]; align: Align; /** indents from the edges of the column, points */ left: number; right: number; first: number; before: number; /** distance of its lines as a multiple of the font's own */ line: number; /** distance of its lines in points, whatever font Word finds for them */ exact?: number; tabs?: Tab[]; heading?: number; bullet?: string; breakBefore?: boolean; shade?: string; keep?: string }
 
 class Writer {
   media: { name: string; data: Uint8Array }[] = [];
   bullets: string[] = [];
-  /** fonts that may not be installed, with what to take instead */
-  fonts = new Map<string, { alt: string; kind: string }>();
   id = 1;
   constructor(public base: Style, public headings: Map<number, Style>) {}
 
@@ -188,7 +216,7 @@ class Writer {
       + (p.bullet ? `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${this.bullets.indexOf(p.bullet) + 1}"/></w:numPr>` : '')
       + (p.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${p.shade}"/>` : '')
       + (p.tabs?.length ? `<w:tabs>${p.tabs.map((t) => `<w:tab w:val="${t.right ? 'right' : 'left'}"${t.dots ? ' w:leader="dot"' : ''} w:pos="${tw(t.at)}"/>`).join('')}</w:tabs>` : '')
-      + `<w:spacing w:before="${tw(Math.max(0, Math.min(1580, p.before)))}" w:after="0"${line !== 240 ? ` w:line="${line}" w:lineRule="auto"` : ''}/>`
+      + `<w:spacing w:before="${tw(Math.max(0, Math.min(1580, p.before)))}" w:after="0"${p.exact ? ` w:line="${tw(p.exact)}" w:lineRule="exact"` : line !== 240 ? ` w:line="${line}" w:lineRule="auto"` : ''}/>`
       + (ind ? `<w:ind${ind}/>` : '') + (p.align !== 'left' ? `<w:jc w:val="${p.align}"/>` : '') + sect + `</w:pPr>${p.keep ?? ''}${p.runs.map((r) => runXml(r, base)).join('')}</w:p>`;
   }
   /** An empty paragraph of a given height. */
@@ -223,7 +251,7 @@ class Writer {
   /** A field of one colour, or a line. */
   field(r: Rect, color: string): string { return this.shape(r, true, 'Shape', color, '', ''); }
   /** Text in a box at its place; `turn`: degrees clockwise. */
-  textBox(r: Rect, paras: string, turn = 0): string { return this.shape(r, false, 'Text', '', paras, ` wrap="square"${turn === 90 ? ' vert="vert"' : turn === 270 ? ' vert="vert270"' : ''}`); }
+  textBox(r: Rect, paras: string, turn = 0, wrap = true): string { return this.shape(r, false, 'Text', '', paras, ` wrap="${wrap ? 'square' : 'none'}"${turn === 90 ? ' vert="vert"' : turn === 270 ? ' vert="vert270"' : ''}`); }
 }
 
 /* ------------------------------------------------------------------ one page */
@@ -280,6 +308,115 @@ function styled(text: string, items: TextItem[], style: (i: TextItem) => Style):
   return [{ text, s: [...share.values()].sort((a, b) => b.n - a.n)[0].s }];
 }
 
+/* ------------------------------------------------------------------ where lines end */
+
+const letterAt = new Map([...LETTERS].map((c, k) => [c, k]));
+/** How far a letter takes the line on, in points; undefined when the font or the letter is not in the table. */
+function advance(c: string, s: Style): number | undefined {
+  const m = FONT_MEASURES[s.font];
+  if (!m) return undefined;
+  const t = m.widths[(s.bold ? 1 : 0) + (s.italic ? 2 : 0)] || m.widths[s.bold ? 1 : 0] || m.widths[0];
+  const k = letterAt.get(c === '\u00a0' ? ' ' : c) ?? letterAt.get(c.normalize('NFD')[0]);
+  if (k === undefined) return undefined;
+  const v = (t.charCodeAt(2 * k) - 35) * 90 + t.charCodeAt(2 * k + 1) - 35;
+  return v ? (v / 2000) * s.size * (s.rise ? 0.65 : 1) : undefined;
+}
+
+interface Letter { c: string; s: Style; w: number }
+/** The letters of a text with the line each came from; undefined when the text is not that of its lines. */
+function lettersOf(text: string, ls: Line[], style: (i: TextItem) => Style): { lines: Letter[][]; /** a word is cut at the end of this line */ cut: boolean[] } | undefined {
+  const src: { c: string; i: TextItem; k: number }[] = [];
+  ls.forEach((l, k) => { for (const i of l.items) for (const c of i.str) if (!/\s/.test(c)) src.push({ c, i, k }); });
+  const lines: Letter[][] = ls.map(() => []), cut = ls.map(() => false);
+  let n = 0, k = 0;
+  const put = (c: string, s: Style, i: TextItem) => lines[k].push({ c, s, w: advance(c, s) ?? (i.width / Math.max(1, i.str.length)) });
+  let last: { s: Style; i: TextItem } | undefined;
+  for (const c of text) {
+    if (/\s/.test(c)) { if (last) put(' ', last.s, last.i); continue; }
+    if (src[n]?.c === '-' && c !== '-' && src[n + 1] && src[n + 1].k > src[n].k) { cut[src[n].k] = true; n++; }
+    const q = src[n++];
+    if (!q || q.c !== c) return undefined;
+    k = q.k;
+    last = { s: style(q.i), i: q.i };
+    put(c, last.s, q.i);
+  }
+  return n === src.length && lines.every((l) => l.length) ? { lines, cut } : undefined;
+}
+
+const step = (v: number) => Math.round(v * 20) / 20;
+const sum = (l: Letter[]) => l.reduce((n, q) => n + q.w, 0);
+/** Letters as runs, set wider or closer by `space`. */
+function runsOf(l: Letter[], space: number, onto: Run[]): void {
+  for (const q of l) {
+    const s = space ? { ...q.s, space } : q.s, e = onto[onto.length - 1];
+    if (e && same(e.s, s)) e.text += q.c; else onto.push({ text: q.c, s });
+  }
+}
+
+/**
+ * Text set so that Word ends its lines where the page does. Word breaks a line where the next word no longer fits;
+ * the widths of its fonts are known, so that can be worked out: one spacing of the letters (a few hundredths of the
+ * size) and one width of the paragraph for which every line ends with the right word, and a spacing of its own
+ * for the odd line that would not. `fixed`: line ends are written as well.
+ */
+function setLines(ls: Line[], text: string, style: (i: TextItem) => Style, align: Align, wide: number, fixed: boolean): { runs: Run[]; width: number } | undefined {
+  const t = lettersOf(text, ls, style);
+  if (!t) return undefined;
+  const { lines, cut } = t, size = median(ls.map((l) => l.fontSize)), most = size * 0.07, last = ls.length - 1;
+  const left = Math.min(...ls.slice(last ? 1 : 0).map((l) => l.x0));
+  // "(a)" before a hanging paragraph: what follows it begins where the other lines do
+  let label = 0;
+  if (last && align !== 'center' && align !== 'right' && left - ls[0].x0 > 4) {
+    const first = ls[0].items.filter((i) => i.str.trim()), n = first.findIndex((i) => Math.abs(i.x - left) < 3);
+    if (n > 0) { let c = first.slice(0, n).reduce((v, i) => v + i.str.replace(/\s/g, '').length, 0); while (c > 0 && label < lines[0].length) if (lines[0][label++].c !== ' ') c--; if (lines[0][label]?.c === ' ') lines[0][label++].c = '\t'; else label = 0; }
+  }
+  const at = lines.map((q, k) => {
+    const l = k ? q : q.slice(label), ends = [...l]; while (ends[ends.length - 1]?.c === ' ') ends.pop();
+    const hyphen = cut[k] ? advance('-', ends[ends.length - 1].s) ?? size * 0.33 : 0;
+    let next = Infinity;
+    if (k < last) { const w = lines[k + 1], e = w.findIndex((q, n) => q.c === ' ' || (n > 0 && /[-–—]/.test(w[n - 1].c))); next = sum(e < 0 ? w : w.slice(0, e)) + sum(l.slice(ends.length)) - hyphen;
+      // (in a justified line Word presses each blank together by up to a quarter to get one more word in)
+      if (align === 'both') next -= 0.25 * sum(l.filter((q) => q.c === ' ')); }
+    return { n: ends.length, w: sum(ends) + hyphen + (align === 'left' || align === 'both' ? (k || label ? 0 : ls[0].x0 - left) : 0), next, real: ls[k].x1 - (label && !k ? left : ls[k].x0), own: sum(ends) + hyphen };
+  });
+  const keep = 0.8;
+  const ok = (q: typeof at[0], s: number, width: number) => q.w + q.n * s <= width - keep && (fixed || q.w + q.n * s + q.next > width + keep);
+  const good = (s: number, width: number) => at.reduce((n, q) => n + (ok(q, s, width) ? 1 : 0), 0);
+  // how it looks on the page
+  let s = 0, width = wide;
+  if (align === 'both') {
+    let best = -1;
+    for (let v = 0; v <= most; v += 0.05) for (const c of v ? [step(-v), step(v)] : [0]) { const g = good(c, width); if (g > best) { best = g; s = c; } }
+    // in the middle of what does as well
+    if (best > 0) { let a = s, b = s; while (a - 0.05 > -most && good(step(a - 0.05), width) === best) a = step(a - 0.05); while (b + 0.05 < most && good(step(b + 0.05), width) === best) b = step(b + 0.05); s = a <= 0 && b >= 0 && b - a > 0.3 ? 0 : step((a + b) / 2); }
+  } else {
+    const n = at.reduce((v, q) => v + q.n, 0);
+    s = step(Math.max(-most, Math.min(most, at.reduce((v, q) => v + q.real - q.own, 0) / Math.max(1, n))));
+    if (last) {
+      let best = -1, from = wide, to = wide;
+      for (let v = wide * 0.94; v <= wide * 1.12; v += Math.max(0.5, wide / 400)) { const g = good(s, v) - Math.floor((Math.abs(v - wide) / wide) * 40); if (g > best) { best = g; from = to = v; } else if (g === best && Math.abs(v - to) < Math.max(0.5, wide / 400) * 1.5) to = v; }
+      width = fixed ? wide * 1.12 : (from + to) / 2;
+    }
+  }
+  const runs: Run[] = [];
+  lines.forEach((l, k) => {
+    const q = at[k];
+    let own = s, stop = false;
+    if (last && !ok(q, s, width)) {
+      const v = q.w + q.n * s > width - keep ? Math.floor(((width - keep - q.w) / q.n) * 20) / 20 : Math.ceil(((width + keep - q.w - q.next) / q.n) * 20) / 20;
+      if (Math.abs(v) <= most * 1.3 && ok(q, v, width)) own = v;
+      // the next word is so short that Word could press it in: the line is filled as far as it goes, which leaves least reason to
+      else if (align === 'both') { const f = Math.floor(((width - keep - q.w) / q.n) * 20) / 20; if (Math.abs(f) <= most * 1.3) own = f; }
+      // a line that ends far too early to be Word's own doing: its end is written
+      stop = !fixed && k < last && !FOREIGN.test(text) && q.w + q.n * own + q.next < width - size * 0.6;
+    }
+    if (stop || (fixed && k < last)) while (l[l.length - 1]?.c === ' ') l.pop();
+    runsOf(l, own, runs);
+    if (k < last && cut[k]) runs[runs.length - 1].text += fixed ? '-\n' : '\u00ad'; else if (stop || (fixed && k < last)) runs[runs.length - 1].text += '\n';
+  });
+  return { runs, width };
+}
+
 const lead = (runs: Run[]) => runs.reduce((m, r) => (r.s.size > m.size ? r.s : m), runs[0].s);
 /** How far the first line of a paragraph reaches over its baseline, how far its last under it. */
 const over = (runs: Run[], line = 1) => { const s = lead(runs), m = metrics(s.font); return s.size * (m[0] + (line - 1) * (m[0] + m[1])); };
@@ -320,10 +457,10 @@ function alignOf(ls: Line[], x0: number, x1: number, middle = (x0 + x1) / 2): Al
   return 'left';
 }
 
-interface Cx { w: Writer; words: Set<string>; styles: PageStyles; /** bullets that are drawn, not written: where they begin, by the line they stand before */ marks: Map<Line, { x: number; sign: string }> }
+interface Cx { w: Writer; /** line ends are written, not left to Word */ fixed: boolean; words: Set<string>; styles: PageStyles; /** bullets that are drawn, not written: where they begin, by the line they stand before */ marks: Map<Line, { x: number; sign: string }> }
 
 /** The lines of a paragraph as runs, with tabs where the line leaves wide gaps. */
-function lineRuns(cx: Cx, ls: Line[], left: number, edge: number, heading = false): { runs: Run[]; tabs?: Tab[]; bullet?: string; textX?: number } {
+function lineRuns(cx: Cx, ls: Line[], left: number, edge: number, heading = false, align: Align = 'left'): { runs: Run[]; tabs?: Tab[]; bullet?: string; textX?: number; /** what the lines need to end where they did */ width?: number } {
   const style = (l: Line) => (i: TextItem) => cx.styles.of(i, l);
   const owner = new Map<TextItem, Line>();
   for (const l of ls) for (const i of l.items) owner.set(i, l);
@@ -344,7 +481,8 @@ function lineRuns(cx: Cx, ls: Line[], left: number, edge: number, heading = fals
       }
     }
     segs.forEach((s, k) => {
-      const r = styled(s.text, s.items ?? [], style(l));
+      const part: Line = { ...l, items: s.items ?? [], x0: s.x0, x1: s.x1 };
+      const r = setLines([part], s.text, style(l), 'left', s.x1 - s.x0, cx.fixed)?.runs ?? styled(s.text, s.items ?? [], style(l));
       if (!r.length) return;
       if (k) { runs[runs.length - 1].text += '\t'; const end = k === segs.length - 1 && edge - s.x1 < 3 && s.x0 > left + 20; tabs.push({ at: (end ? s.x1 : s.x0) - left, right: end }); }
       runs.push(...r);
@@ -356,11 +494,13 @@ function lineRuns(cx: Cx, ls: Line[], left: number, edge: number, heading = fals
     }
     return { runs, tabs: tabs.length ? tabs : undefined };
   }
-  const text = heading ? ls.map((l) => l.text.replace(/\t/g, ' ')).join('\n') : joinLines(ls.map((l) => l.text.replace(/\t/g, ' ')), cx.words);
-  const runs = styled(text, ls.flatMap((l) => l.items), by);
-  const m = heading ? null : BULLET.exec(clean(text));
-  if (m && runs.length) return { ...cutBullet(runs, m[0]), bullet: m[1], textX: Math.min(...ls.slice(1).map((l) => l.x0)) };
-  return { runs };
+  const text = joinLines(ls.map((l) => l.text.replace(/\t/g, ' ')), cx.words);
+  const m = heading ? null : BULLET.exec(clean(text)), textX = m ? Math.min(...ls.slice(1).map((l) => l.x0)) : undefined;
+  const wide = Math.max(...ls.map((l) => l.x1)) - Math.min(...(align === 'left' || align === 'both' ? ls.slice(1) : ls).map((l) => l.x0));
+  const set = setLines(ls, text, by, align, m ? Math.max(...ls.map((l) => l.x1)) - textX! : wide, cx.fixed);
+  const runs = set?.runs ?? styled(text, ls.flatMap((l) => l.items), by);
+  if (m && runs.length) return { ...cutBullet(runs, m[0]), bullet: m[1], textX, width: set?.width };
+  return { runs, width: set?.width };
 }
 function cutBullet(runs: Run[], mark: string): { runs: Run[] } {
   let n = mark.length;
@@ -369,23 +509,24 @@ function cutBullet(runs: Run[], mark: string): { runs: Run[] } {
   return { runs: out.length ? out : runs };
 }
 
-/** Paragraphs for a cell or a text box: placed by alignment in the width they have. */
-function boxed(cx: Cx, ls: Line[], x0: number, x1: number, top?: number): { xml: string; align: Align } {
-  let cur = top, align: Align = 'left';
-  const xml = splitLines(ls, x1 - 2).map((g) => {
-    const p = paraOf(cx, g, x0, x1, (x0 + x1) / 2);
-    if (!p) return '';
-    align = p.p.align;
+/** Paragraphs for a cell or a text box: placed by alignment in the width they have. `most`: the height they have, when they must keep to it. */
+function boxed(cx: Cx, ls: Line[], x0: number, x1: number, top?: number, most?: number): { xml: string; height: number } {
+  let cur = top;
+  const ps = splitLines(ls, x1 - 2).map((g) => ({ n: g.length, p: paraOf(cx, g, x0, x1, (x0 + x1) / 2) })).filter((q) => q.p) as { n: number; p: NonNullable<ReturnType<typeof paraOf>> }[];
+  let height = ps.reduce((n, q) => n + q.p.height, 0);
+  // (rows set closer than the lines of the font are high)
+  if (most !== undefined && height > most && height * 0.7 < most) { for (const q of ps) { q.p.p.exact = (q.p.height / q.n) * (most / height); q.p.height *= most / height; } height = most; }
+  const xml = ps.map(({ p }) => {
     if (cur !== undefined) { p.p.before = Math.max(0, p.top - cur); cur = p.top + p.height; }
     return cx.w.para(p.p);
   }).join('');
-  return { xml, align };
+  return { xml, height };
 }
 
 /** A paragraph from its lines, between the edges of its column. */
 function paraOf(cx: Cx, ls: Line[], x0: number, x1: number, middle: number, heading?: number): { p: Para; top: number; height: number } | undefined {
   const align = alignOf(ls, x0, x1, middle);
-  const r = lineRuns(cx, ls, x0, x1, !!heading), mark = heading ? undefined : cx.marks.get(ls[0]);
+  const r = lineRuns(cx, ls, x0, x1, !!heading, align), mark = heading ? undefined : cx.marks.get(ls[0]);
   if (!r.runs.length) return undefined;
   if (mark && !r.bullet) { r.bullet = mark.sign; r.textX = ls[0].x0; }
   const base = ls.map((l) => median(l.items.filter((i) => Math.abs(i.fontSize - l.fontSize) < 0.6).map(baseOf)) || l.y + l.height * 0.8);
@@ -394,21 +535,23 @@ function paraOf(cx: Cx, ls: Line[], x0: number, x1: number, middle: number, head
   const line = pitch > 0 ? Math.max(0.7, Math.min(3, Math.round((pitch / tall(r.runs)) * 200) / 200)) : 1;
   const l = Math.min(...ls.map((q) => q.x0)), e = Math.max(...ls.map((q) => q.x1));
   const p: Para = { runs: r.runs, align, left: 0, right: 0, first: 0, before: 0, line, tabs: r.tabs, heading, bullet: r.bullet };
-  if (align === 'center') { const c = (l + e) / 2, off = 2 * (c - (x0 + x1) / 2); if (off > 1) p.left = off; else if (off < -1) p.right = -off; }
-  else if (align === 'right') p.right = Math.max(0, x1 - e);
+  if (align === 'center') {
+    const c = (l + e) / 2, off = 2 * (c - (x0 + x1) / 2);
+    if (r.width !== undefined && ls.length > 1) { p.left = c - r.width / 2 - x0; p.right = x1 - c - r.width / 2; } else if (off > 1) p.left = off; else if (off < -1) p.right = -off;
+  } else if (align === 'right') { p.right = Math.max(0, x1 - e); if (r.width !== undefined && ls.length > 1) p.left = Math.max(0, e - r.width - x0); }
   else {
     const rest = ls.length > 1 ? Math.min(...ls.slice(1).map((q) => q.x0)) : ls[0].x0;
     p.left = Math.max(0, rest - x0); p.first = ls[0].x0 - Math.max(rest, x0);
     if (r.bullet && r.textX) { p.left = Math.max(0, r.textX - x0); p.first = (mark?.x ?? ls[0].x0) - Math.max(r.textX, x0); }
-    // lines break where they did: the paragraph is as wide as it was, with a little room (a font of another make is not the same width)
-    if (ls.length > 1) {
-      // …as much room as there is before the first word of a next line would fit on the line above
-      const fits = Math.min(...ls.slice(1).map((q, k) => { const i = q.items.find((v) => v.str.trim()), word = i ? i.width * Math.min(1, (i.str.trim().split(/\s/)[0].length + 0.8) / Math.max(1, i.str.length)) : 0; return ls[k].x1 + word; }));
-      const room = Math.max(2, (e - l) * 0.012, Math.min((fits - e) * 0.6, (e - l) * 0.1));
-      p.right = Math.max(-8, x1 - e - (align === 'both' ? 0 : room));
-    }
-    else p.right = Math.min(0, x1 - e - 6);
+    // lines break where they did: the paragraph is as wide as that needs
+    if (ls.length > 1) p.right = x1 - (r.width === undefined ? e + (align === 'both' ? 0 : Math.max(2, (e - l) * 0.012)) : (r.bullet && r.textX ? Math.max(r.textX, x0) : Math.max(rest, x0)) + r.width);
+    else p.right = Math.min(0, x1 - e - (r.runs.some((q) => FOREIGN.test(q.text)) ? 6 + (e - l) * 0.12 : 6));
     if (Math.abs(p.right) < 1) p.right = 0;
+  }
+  // writing for which Word looks up a font of its own, of a height not known here
+  if (r.runs.some((q) => FOREIGN.test(q.text))) {
+    const h = p.exact = Math.max(pitch, lead(r.runs).size * (pitch ? 1 : 1.25));
+    return { p, top: base[0] - h * 0.8, height: h * ls.length };
   }
   return { p, top: base[0] - over(r.runs, line), height: tall(r.runs, line) * ls.length };
 }
@@ -485,8 +628,9 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
     }
     under.push(at.length ? median(at) : 0);
   }
+  let rise = 0; // what rows need more than they had
   const rowsXml = t.rows.map((row, r) => {
-    let cells = '';
+    let cells = '', high = 0;
     for (let c = 0; c < nc;) {
       const m = root.get(r * nc + c), c1 = m ? m[3] : c, r1 = m ? m[2] : r, r0 = m ? m[0] : r;
       const area: Rect = { x: xs[c], y: ys[r0], width: xs[c1 + 1] - xs[c], height: ys[r1 + 1] - ys[r0] };
@@ -501,13 +645,15 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
         if (ls.length && wordsIn(ls.map((l) => l.text).join('')) === wordsIn(text)) {
           const top = Math.min(...ls.map((l) => l.y)) - area.y, end = bottom(area) - Math.max(...ls.map((l) => l.y + l.height));
           valign = Math.abs(top - end) < Math.max(3, area.height * 0.12) ? 'center' : end < top * 0.4 ? 'bottom' : 'top';
-          content = boxed(cx, ls, xs[c] + 2, xs[c1 + 1] - 2).xml;
+          const made = boxed(cx, ls, xs[c] + 2, xs[c1 + 1] - 2, undefined, area.height - under[r1 + 1]);
+          content = made.xml;
+          if (r1 === r) high = Math.max(high, made.height);
         } else {
           if (angle === 90 || angle === 270) { turn = `<w:textDirection w:val="${angle === 90 ? 'tbRl' : 'btLr'}"/>`; valign = 'center'; }
           const l = Math.min(...its.map((i) => i.x)) - xs[c], e = xs[c1 + 1] - Math.max(...its.map(right));
           content = cx.w.para({ runs: styled(text, its, (i) => cx.styles.of(i)), align: turn || (l > 6 && Math.abs(l - e) < 4) ? 'center' : e < 8 && l > e + 6 ? 'right' : 'left', left: turn ? 0 : Math.max(0, Math.min(l - 2, l > 12 && e >= 8 && Math.abs(l - e) >= 4 ? l - 2 : 0)), right: 0, first: 0, before: 0, line: 1 });
         }
-      } else if (text) content = cx.w.para({ runs: [{ text, s: cx.w.base }], align: 'left', left: 0, right: 0, first: 0, before: 0, line: 1 });
+      } else if (text) content = cx.w.para({ runs: [{ text, s: { ...cx.w.base, size: Math.max(2, Math.min(cx.w.base.size, Math.round(area.height * 1.4) / 2)) } }], align: 'left', left: 0, right: 0, first: 0, before: 0, line: 1 });
       if (!content) content = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="${Math.max(2, Math.min(18, Math.round(area.height)))}"/></w:rPr></w:pPr></w:p>`;
       const e = (ax: number, ay: number, bx: number, by: number) => { const l = line(ax, ay, bx, by); return l && (alike(l) ?? l); };
       const [L, R, T, B] = [xs[c], xs[c1 + 1], ys[r], ys[r + 1]];
@@ -515,12 +661,13 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
       c = c1 + 1;
     }
     // (the line under a row is added to its height)
+    rise += Math.max(0, high - (ys[r + 1] - ys[r] - under[r + 1]));
     return `<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${tw(Math.max(1, ys[r + 1] - ys[r] - under[r + 1]))}" w:hRule="atLeast"/>${r <= head && nr > head + 3 ? '<w:tblHeader/>' : ''}</w:trPr>${cells}</w:tr>`;
   }).join('');
   const width = xs[xs.length - 1] - xs[0];
   const pos = float ? `<w:tblpPr w:leftFromText="0" w:rightFromText="0" w:vertAnchor="page" w:horzAnchor="page" w:tblpX="${Math.max(1, tw(xs[0]))}" w:tblpY="${Math.max(1, tw(ys[0]))}"/>` : '';
   return {
-    rect: { x: xs[0], y: ys[0], width, height: ys[ys.length - 1] - ys[0] },
+    rect: { x: xs[0], y: ys[0], width, height: ys[ys.length - 1] - ys[0] + rise },
     xml: `<w:tbl><w:tblPr>${pos}<w:tblW w:w="${tw(width)}" w:type="dxa"/>${float ? '' : `<w:tblInd w:w="${tw(xs[0] - x0)}" w:type="dxa"/>`}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${xs.slice(1).map((x, k) => `<w:gridCol w:w="${tw(x - xs[k])}"/>`).join('')}</w:tblGrid>${rowsXml}</w:tbl>`,
   };
 }
@@ -563,6 +710,15 @@ function columnsOf(things: Placed[]): Column[][] {
     else if (g && g.length > 1 && p.x0 > g[g.length - 2].x1 - 2 && p.top > c.bottom - 4 && p.top < Math.max(...g.map((q) => q.bottom))) p.things.forEach((t) => grow(c, t));
     else out.push([p]);
   }
+  // columns that go on under each other are one set of columns, also over a line or two that were not seen to belong to one of them
+  const within = (g: Column[], t: Placed) => g.findIndex((c) => t.x0 > c.x0 - 6 && t.x1 < c.x1 + 6);
+  const alike = (a: Column[], b: Column[]) => a.length > 1 && a.length === b.length && a.every((c, k) => Math.abs(c.x0 - b[k].x0) < 6 && Math.abs(c.x1 - b[k].x1) < 12);
+  for (let k = 0; k + 1 < out.length;) {
+    const g = out[k], n = out[k + 1], m = out[k + 2];
+    if (alike(g, n)) { n.forEach((c, i) => c.things.forEach((t) => grow(g[i], t))); out.splice(k + 1, 1); }
+    else if (m && n.reduce((v, c) => v + c.things.length, 0) < 6 && alike(g, m) && n.every((c) => c.things.every((t) => within(g, t) >= 0))) { n.flatMap((c) => c.things).forEach((t) => grow(g[within(g, t)], t)); out.splice(k + 1, 1); }
+    else k++;
+  }
   // parts of one column that follow each other are one part
   const joined: Column[][] = [];
   for (const g of out) { const l = joined[joined.length - 1]; if (l?.length === 1 && g.length === 1) g[0].things.forEach((t) => grow(l[0], t)); else joined.push(g); }
@@ -574,12 +730,15 @@ export interface DocxResult { docx: Uint8Array; found: { headings: number; parag
 const MAX_INK = 250e6; // picture points of a document
 const MAX_PICTURES = 600; // of a document; the pages after that keep their text only
 
-export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; title?: string } = {}): Promise<DocxResult> {
+export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o: { pages?: string; title?: string; /** every line ends where it does on the page, as a line break */ fixed?: boolean } = {}): Promise<DocxResult> {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine');
   const { pages: pts, headingLevel } = await analysePages(engine, bytes, o.pages);
   const words = vocabulary(pts.flatMap((p) => p.lines.map((l) => l.text)));
   const found = { headings: 0, paragraphs: 0, listItems: 0, tables: 0, pictures: 0 }, notes: string[] = [];
   const doc = await loadToRead(bytes).catch(() => undefined);
+
+  // (lines hold copies of the pieces that were cut)
+  takeFonts([...new Set(pts.flatMap((p) => [...p.pt.items, ...p.lines.flatMap((l) => l.items)]))]);
 
   // the type most of the text is set in, which is the document's own
   const count = new Map<string, { font: string; size: number; n: number }>();
@@ -587,7 +746,6 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   const main = [...count.values()].sort((a, b) => b.n - a.n)[0] ?? { font: 'Calibri', size: 11 };
   const base: Style = { font: main.font, size: Math.max(1, main.size), bold: false, italic: false, color: '000000', under: false, rise: 0 };
   const w = new Writer(base, new Map());
-  for (const p of pts) for (const i of p.pt.items) { const f = fontOf(i).font; if (!METRICS[f] && !w.fonts.has(f) && w.fonts.size < 300) w.fonts.set(f, standIn(f, i.fontFamily)); }
 
   // edges of the text on each page
   const layouts = pts.map((pa) => pageLayout(pa, headingLevel));
@@ -639,13 +797,18 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     const under = rules.length * pt.items.length > 3e7 ? [] : rules.filter((r) => r.y2 - r.y1 < 0.5 && !tables.some((t) => r.y1 > t.rect.y - 3 && r.y1 < bottom(t.rect) + 3 && r.x1 < right(t.rect) && r.x2 > t.rect.x)
       && lines.some((l) => l.items.some((i) => !i.angle && r.y1 > baseOf(i) - 0.5 && r.y1 < baseOf(i) + i.fontSize * 0.28 && r.x1 >= l.x0 - 3 && r.x2 <= l.x1 + 3 && r.x1 <= i.x + i.width * 0.3 && r.x2 >= i.x + i.width * 0.7))).slice(0, 3000);
     const bulletAreas: Rect[] = [];
-    const cx: Cx = { w, words, styles: new PageStyles(scan ? () => '000000' : color, under), marks: new Map() };
+    const cx: Cx = { w, words, fixed: !!o.fixed, styles: new PageStyles(scan ? () => '000000' : color, under), marks: new Map() };
     const inTable = new Set(tables.flatMap((t) => t.lineIndexes));
     if (bare && !scan) for (const [k, l] of lines.entries()) { const m = !inTable.has(k) && upright(l) && limit.take(l.fontSize * l.height * 6 + pt.items.length / 4) && drawnBullet(bare, l, pt.items); if (m) { cx.marks.set(l, m); bulletAreas.push(m.area); } }
 
     // pictures and fields of colour
-    const skip: Rect[] = [...bulletAreas, ...tables.map((t) => { const e = t.bands ? 2.5 : 5; return { x: (t.cols ? Math.min(t.rect.x, t.cols[0][0]) : t.rect.x) - e - (t.bands ? 0 : 4), y: t.rect.y - e, width: t.rect.width + 2 * e + (t.bands ? 0 : 10), height: t.rect.height + 2 * e }; }), ...under.map((r) => ({ x: r.x1 - 1, y: r.y1 - 1.5, width: r.x2 - r.x1 + 2, height: 3 }))];
+    const skip: Rect[] = [...bulletAreas, ...tables.flatMap((t) => { const e = t.bands ? 2.5 : 5;
+      if (!t.bands) return rules.filter((q) => q.x1 < right(t.rect) + 8 && q.x2 > t.rect.x - 8 && q.y1 < bottom(t.rect) + 6 && q.y2 > t.rect.y - 6).slice(0, 1000).map((q) => ({ x: q.x1 - 1.5, y: q.y1 - 1.5, width: q.x2 - q.x1 + 3, height: q.y2 - q.y1 + 3 }));
+      return { x: (t.cols ? Math.min(t.rect.x, t.cols[0][0]) : t.rect.x) - e - (t.bands ? 0 : 4), y: t.rect.y - e, width: t.rect.width + 2 * e + (t.bands ? 0 : 10), height: t.rect.height + 2 * e }; }), ...under.map((r) => ({ x: r.x1 - 1, y: r.y1 - 1.5, width: r.x2 - r.x1 + 2, height: 3 }))];
     let areas = bare && !(scan && sample.length > 5) ? inkAreas(bare, skip) : [];
+    // in a table that has no lines of its own only real drawings count: its shaded rows are colours of cells
+    const open = tables.filter((t) => !t.bands).map((t) => ({ x: t.rect.x - 9, y: t.rect.y - 5, width: t.rect.width + 18, height: t.rect.height + 10 }));
+    areas = areas.filter((a) => !open.some((t) => holds(t, a)) || (a.width > 14 && a.height > 14 && mainColor(bare!, a).share < 0.985 && !fieldsOnly(bare!, a)));
     if (areas.length > 60) { const x = Math.min(...areas.map((a) => a.x)), y = Math.min(...areas.map((a) => a.y)); areas = [{ x, y, width: Math.max(...areas.map(right)) - x, height: Math.max(...areas.map(bottom)) - y }]; }
     if (w.media.length + areas.length > MAX_PICTURES) { dropped += areas.length; areas = []; }
     const whole = (a: Rect) => a.width * a.height > g.w * g.h * 0.45;
@@ -667,7 +830,12 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       if (!flat.length) continue;
       if (flat.every(label)) { loosen(flat); continue; }
       const edge = Math.max(...lines.filter((q) => q.region === flat[0].region).map((q) => q.x1));
-      const groups = b.type === 'heading' ? [flat] : splitLines(flat, edge, cx.marks);
+      const groups = b.type === 'heading' ? [flat] : splitLines(flat, edge, cx.marks).flatMap((q) => {
+        // (what goes on in the next column begins anew there)
+        const parts: Line[][] = [];
+        for (const l of q) { const e = parts[parts.length - 1]; if (e && e[0].region === l.region) e.push(l); else parts.push([l]); }
+        return parts;
+      });
       for (const q of groups) things.push({ top: Math.min(...q.map((l) => l.y)), bottom: Math.max(...q.filter((l) => l.region === q[0].region).map((l) => l.y + l.height)), x0: Math.min(...q.map((l) => l.x0)), x1: Math.max(...q.map((l) => l.x1)), region: q[0].region, lines: q, heading: b.type === 'heading' ? b.level : undefined });
     }
     // a picture with nothing beside it stands in the flow
@@ -676,9 +844,22 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       const alone = !whole(a) && a.height > 14 && a.width > 14 && !things.some((t) => t.top < bottom(a) - 2 && t.bottom > a.y + 2) && !loose.some((q) => q.lines.some((l) => l.y < bottom(a) && l.y + l.height > a.y)) && !areas.some((q) => q !== a && q.y < bottom(a) && bottom(q) > a.y);
       if (alone || (!things.length && !loose.length && areas.length === 1)) { let at = things.findIndex((t) => t.top >= bottom(a) - 2 && t.x0 < right(a) && t.x1 > a.x); if (at < 0) at = things.length; things.splice(at, 0, { top: a.y, bottom: bottom(a), x0: a.x, x1: right(a), region: (things[at] ?? things[at - 1])?.region ?? 0, picture: a }); } else behind.push(a);
     }
+    // (each drawing of the page costs as much as the page is crowded: from the third picture on they are cut from one drawing of it)
+    let asked = 0, sheet: PagePixels | undefined;
+    const cutOut = async (a: Rect): Promise<PagePixels> => {
+      const look = { dpi: 200, annotations: false, text: false };
+      if (++asked < 3) return engine.renderPixels!(bytes, pt.page, { ...look, region: a, maxPixels: 2600 });
+      sheet ??= await engine.renderPixels!(bytes, pt.page, { ...look, maxPixels: 4000 });
+      const sx = sheet.width / pt.width, sy = sheet.height / pt.height;
+      const x0 = Math.max(0, Math.min(sheet.width - 1, Math.floor(a.x * sx))), y0 = Math.max(0, Math.min(sheet.height - 1, Math.floor(a.y * sy)));
+      const width = Math.max(1, Math.min(sheet.width - x0, Math.round(a.width * sx))), height = Math.max(1, Math.min(sheet.height - y0, Math.round(a.height * sy)));
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let y = 0; y < height; y++) { const from = ((y0 + y) * sheet.width + x0) * 4; data.set(sheet.data.subarray(from, from + width * 4), y * width * 4); }
+      return { ...sheet, width, height, data };
+    };
     const shot = async (a: Rect): Promise<string | undefined> => {
       try {
-        const px = await engine.renderPixels!(bytes, pt.page, { dpi: 200, region: a, annotations: false, text: false, maxPixels: 2600 });
+        const px = await cutOut(a);
         if ((ink += px.width * px.height) > MAX_INK) { dropped++; return undefined; }
         const tones = new Set<number>();
         for (let k = 0; k < px.data.length && tones.size < 300; k += 4 * Math.max(1, Math.floor(px.data.length / 40000))) tones.add((px.data[k] << 16) | (px.data[k + 1] << 8) | px.data[k + 2]);
@@ -701,13 +882,28 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
         return;
       }
       const top = paraOf(cx, [ls[0]], x0, x1, (x0 + x1) / 2)?.top ?? y0;
-      const pad = Math.max(3, (x1 - x0) * 0.03);
+      const pad = Math.max(3, (x1 - x0) * (ls.some((l) => FOREIGN.test(l.text)) ? 0.12 : 0.03));
       const xml = boxed(cx, ls, x0 - pad, x1 + pad, top).xml;
-      if (xml) anchors += w.textBox({ x: x0 - pad, y: top, width: x1 - x0 + 2 * pad, height: y1 - top + 6 }, xml);
+      if (xml) anchors += w.textBox({ x: x0 - pad, y: top, width: x1 - x0 + 2 * pad, height: y1 - top + 6 }, xml, 0, ls.length > 1);
     };
     for (const q of loose) boxOf(q.lines, q.turn);
 
     const groups = columnsOf(things);
+    // the foot of the page stands at its own place, whatever the text over it does
+    for (let l = groups[groups.length - 1]; l?.length === 1;) {
+      const th = l[0].things, t = th[th.length - 1], over = th[th.length - 2] ?? { bottom: Math.max(0, ...(groups[groups.length - 2] ?? []).map((c) => c.bottom)) };
+      if (!t?.lines || t.lines.length > 2 || t.top < g.h * 0.9 || t.top - over.bottom < t.lines[0].fontSize * 1.5) break;
+      boxOf(t.lines, 0); th.pop();
+      if (!th.length) { groups.pop(); l = groups[groups.length - 1]; }
+    }
+    // so does a word at the side of the page (its number, a tab in the margin): it is no column
+    for (const [k, cols] of groups.entries()) {
+      if (cols.length < 2) continue;
+      const aside = cols.filter((c) => c.x1 - c.x0 < g.w * 0.06 && c.things.every((t) => t.lines && t.lines.length === 1));
+      if (!aside.length || aside.length === cols.length) continue;
+      for (const c of aside) for (const t of c.things) boxOf(t.lines!, 0);
+      groups[k] = cols.filter((c) => !aside.includes(c));
+    }
     if (!groups.length) groups.push([{ x0: g.l, x1: g.w - g.r, top: g.t, bottom: g.t, things: [] }]);
     let cur = g.t, first = true;
     for (const cols of groups) {
@@ -749,8 +945,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
           }
           const p = paraOf(cx, t.lines!, x0, x1, middle, t.heading);
           if (!p) continue;
-          // beside what is already there: a box of its own
-          if (p.top < cur - Math.max(6, t.lines![0].fontSize * 0.8)) { boxOf(t.lines!, 0); hold += anchors; anchors = ''; continue; }
+          // beside what is already there, or down where Word would begin a new page for it: a box of its own
+          if ((t.lines!.length < 3 && p.top + p.height > g.h - g.b - 3) || p.top < cur - Math.max(6, t.lines![0].fontSize * 0.8)) { boxOf(t.lines!, 0); hold += anchors; anchors = ''; continue; }
           // (Word leaves out the space over a paragraph that begins a page or a column)
           if ((breakBefore || (k && !out.length)) && p.top - cur > 1) spacer(p.top - cur);
           p.p.before = Math.max(0, p.top - cur);
@@ -815,16 +1011,15 @@ function pack(w: Writer, body: string, foot: Foot | undefined, title?: string): 
   const b = w.base, f = esc(b.font), part = foot?.top ? 'header' : 'footer';
   const style = (n: number, s: Style) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="${n - 1}"/></w:pPr><w:rPr>${rPr(s, b)}</w:rPr></w:style>`;
   const files: Record<string, string | Uint8Array> = {
-    '[Content_Types].xml': `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="${T}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${T}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${T}.settings+xml"/>${w.bullets.length ? `<Override PartName="/word/numbering.xml" ContentType="${T}.numbering+xml"/>` : ''}${foot ? `<Override PartName="/word/${part}1.xml" ContentType="${T}.${part}+xml"/>` : ''}${w.fonts.size ? `<Override PartName="/word/fontTable.xml" ContentType="${T}.fontTable+xml"/>` : ''}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    '[Content_Types].xml': `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="${T}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${T}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="${T}.settings+xml"/>${w.bullets.length ? `<Override PartName="/word/numbering.xml" ContentType="${T}.numbering+xml"/>` : ''}${foot ? `<Override PartName="/word/${part}1.xml" ContentType="${T}.${part}+xml"/>` : ''}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
     '_rels/.rels': `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
     'docProps/core.xml': `${HEAD}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(title ?? '')}</dc:title><dc:creator>UstaPDF</dc:creator></cp:coreProperties>`,
     'word/document.xml': `${HEAD}<w:document ${NS}><w:body>${body}</w:body></w:document>`,
-    'word/styles.xml': `${HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}"/><w:sz w:val="${Math.round(b.size * 2)}"/><w:szCs w:val="${Math.round(b.size * 2)}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${[...w.headings].sort((x, y) => x[0] - y[0]).map(([n, s]) => style(n, s)).join('')}</w:styles>`,
+    'word/styles.xml': `${HEAD}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}"/><w:sz w:val="${Math.round(b.size * 2)}"/><w:szCs w:val="${Math.round(b.size * 2)}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${[...w.headings].sort((x, y) => x[0] - y[0]).map(([n, s]) => style(n, s)).join('')}</w:styles>`,
     'word/settings.xml': `${HEAD}<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="708"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`,
-    'word/_rels/document.xml.rels': `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdS" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rIdT" Type="${R}/settings" Target="settings.xml"/>${w.fonts.size ? `<Relationship Id="rIdO" Type="${R}/fontTable" Target="fontTable.xml"/>` : ''}${w.bullets.length ? `<Relationship Id="rIdN" Type="${R}/numbering" Target="numbering.xml"/>` : ''}${foot ? `<Relationship Id="rIdF" Type="${R}/${part}" Target="${part}1.xml"/>` : ''}${w.media.map((m, k) => `<Relationship Id="rIdM${k + 1}" Type="${R}/image" Target="media/${m.name}"/>`).join('')}</Relationships>`,
+    'word/_rels/document.xml.rels': `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdS" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rIdT" Type="${R}/settings" Target="settings.xml"/>${w.bullets.length ? `<Relationship Id="rIdN" Type="${R}/numbering" Target="numbering.xml"/>` : ''}${foot ? `<Relationship Id="rIdF" Type="${R}/${part}" Target="${part}1.xml"/>` : ''}${w.media.map((m, k) => `<Relationship Id="rIdM${k + 1}" Type="${R}/image" Target="media/${m.name}"/>`).join('')}</Relationships>`,
   };
   if (w.bullets.length) files['word/numbering.xml'] = `${HEAD}<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${w.bullets.map((c, k) => `<w:abstractNum w:abstractNumId="${k}"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="${esc(c)}"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>`).join('')}${w.bullets.map((_, k) => `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${k}"/></w:num>`).join('')}</w:numbering>`;
-  if (w.fonts.size) files['word/fontTable.xml'] = `${HEAD}<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${[...w.fonts].map(([n, x]) => `<w:font w:name="${esc(n)}"><w:altName w:val="${x.alt}"/><w:charset w:val="00"/><w:family w:val="${x.kind}"/><w:pitch w:val="${x.kind === 'modern' ? 'fixed' : 'variable'}"/></w:font>`).join('')}</w:fonts>`;
   if (foot) files[`word/${part}1.xml`] = `${HEAD}<w:${foot.top ? 'hdr' : 'ftr'} ${NS}>${foot.xml(w)}</w:${foot.top ? 'hdr' : 'ftr'}>`;
   const out: Record<string, Uint8Array> = {};
   for (const [k, v] of Object.entries(files)) out[k] = typeof v === 'string' ? strToU8(v) : v;

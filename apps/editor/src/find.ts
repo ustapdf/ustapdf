@@ -7,7 +7,7 @@ import { callTool } from '@ustapdf/core';
 import { activeDoc, app } from './app';
 import { ctx, ws } from './host';
 import { t } from './i18n';
-import { h, run, toast } from './ui';
+import { h, run, said, toast } from './ui';
 import { clearMarks, flash } from './viewer';
 
 interface Hit { page: number; text: string; context: string; start: number; rects: { x: number; y: number; width: number; height: number }[] }
@@ -54,7 +54,7 @@ async function find(step: 1 | -1 | 0) {
     done = sig; pending = ''; clearMarks();
     hits = r.isError ? [] : (((r.data as { hits?: Hit[] } | undefined)?.hits) ?? []);
     at = -1;
-    if (r.isError) { count.textContent = r.text.slice(0, 80); list.replaceChildren(); return; }
+    if (r.isError) { count.textContent = said('search_text', r); list.replaceChildren(); return; }
     if (!hits.length) return show();
     // start at the first match on the page in view or after it
     const from = hits.findIndex((x) => x.page >= app.page);

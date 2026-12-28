@@ -1,0 +1,45 @@
+// What a tool says must reach the person at the screen as one plain sentence in their language.
+import { callTool, tools, Workspace } from '@ustapdf/core';
+import { gaveUp, sayDone, sayError, saySignatures } from '../src/say';
+
+let failed = 0;
+const check = (ok: unknown, what: string) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const forPrograms = /\bWhy:|\bNext:|\b(?:undefined|null|NaN)\b|[a-z]+_[a-z]+|\$\d|HTTP \d|Error\b/;
+const err = (text: string, tr = true) => sayError(tr ? 'Araç' : 'Tool', { text, isError: true }, tr);
+
+for (const [text, says] of [
+  ['"kira" was not found\nWhy: the text is spelled differently\nNext: search_text with a shorter part', /“kira” bulunamadı/],
+  ['Page 5 is out of range (document has 2 pages)\nNext: …', /5\. sayfa yok; belge 2 sayfa/],
+  ["open_pdf failed: Cannot read properties of undefined (reading 'Pages')", /hasarlı ya da eksik/],
+  ["ocr failed: Error: NetworkError when attempting to fetch resource.", /Metin tanıma çalışmadı/],
+  ["Error invoking remote method 'ustapdf:save': Error: EBUSY: resource busy or locked, open 'C:\\x.pdf'", /başka bir programda açık/],
+  ['Could not open the certificate: wrong password or not a .p12/.pfx file', /parola yanlış/],
+  ['some_tool failed: e.x is not a function\nWhy: an unexpected problem\nNext: optimize', /Araç: yapılamadı\. Belgeniz değişmedi\./],
+] as [string, RegExp][]) {
+  const s = err(text);
+  check(says.test(s) && !forPrograms.test(s), `${text.split('\n')[0].slice(0, 60)} → ${s}`);
+  check(!forPrograms.test(err(text, false)), `  in English → ${err(text, false)}`);
+}
+check(gaveUp({ text: 'export_document failed: Kaydetme iptal edildi' }), 'giving up a save window is not an error');
+
+// real answers of the tools
+const ctx: any = { ws: new Workspace(), fonts: { get: async () => { throw new Error('no fonts'); } } };
+const call = (name: string, args: unknown = {}) => callTool(name, args, ctx);
+await call('create_pdf', { pages: 3 });
+const says = async (name: string, args: unknown, re: RegExp) => { const r = await call(name, args); const s = r.isError ? sayError('Araç', r, true) : sayDone(name, r, true) ?? ''; check(re.test(s) && !forPrograms.test(s), `${name} → ${s || r.text}`); return r; };
+await says('delete_pages', { pages: 'all' }, /en az bir sayfa/);
+await says('rotate_pages', { pages: '9', angle: 90 }, /9\. sayfa yok; belge 3 sayfa/);
+await says('fill_form', { values: { a: 'b' } }, /doldurulabilir alan yok/i);
+const before = ctx.ws.get().version;
+await says('remove_annotations', {}, /Silinecek açıklama bulunamadı/);
+await says('flatten', {}, /işlenecek bir öğe bulunamadı/);
+check(ctx.ws.get().version === before, 'nothing to remove leaves no undo step');
+await says('extract_pages', { pages: '1-2' }, /yeni sekmede ayrı bir belge/);
+await says('encrypt_pdf', { userPassword: 'abc' }, /Parolalı kopya/);
+await says('encrypt_pdf', {}, /En az bir parola/);
+const sig = await call('verify_signatures');
+check(/dijital imza yok/.test(saySignatures(sig.data, true) ?? ''), 'no signatures, in Turkish');
+check(/GEÇERSİZ/.test(saySignatures({ signatures: [{ kind: 'signature', intact: false, signer: 'X' }] }, true)!) && /kimliği doğrulanamadı/.test(saySignatures({ signatures: [{ kind: 'signature', intact: true, signer: 'X', chain: { trusted: false } }] }, true)!), 'a broken signature and an unconfirmed signer are both told');
+check(tools.length > 100, 'tools loaded');
+console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
+process.exit(failed ? 1 : 0);

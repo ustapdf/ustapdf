@@ -79,7 +79,7 @@ export class EditorBridge {
   }
 
   private docMsg(d: DocEntry, label?: string, origin?: string) {
-    return { type: 'doc', id: d.id, name: d.name, path: d.path, version: d.version, dirty: d.dirty, label, origin, canUndo: d.history.length > 0, canRedo: d.future.length > 0, data: toBase64(d.bytes) };
+    return { type: 'doc', id: d.id, name: d.name, path: d.path, version: d.version, dirty: d.dirty, ...(d.protection ? { locked: true } : {}), label, origin, canUndo: d.history.length > 0, canRedo: d.future.length > 0, data: toBase64(d.bytes) };
   }
 
   private accept(ws: WebSocket) {
@@ -123,7 +123,7 @@ export class EditorBridge {
           case 'open': {
             const bytes = fromBase64(m.data);
             if (!isPdf(bytes)) throw new Error('not a PDF');
-            const d = await ws_.add(bytes, short(m.name, 300) ?? 'document.pdf', { path: short(m.path, 2000), origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined }); // the editor says whether it was edited
+            const d = await ws_.add(bytes, short(m.name, 300) ?? 'document.pdf', { path: short(m.path, 2000), origin: cid, dirty: typeof m.dirty === "boolean" ? m.dirty : undefined, protection: m.locked === true ? {} : undefined }); // the editor says whether it was edited
             this.send(ws, { type: 'opened', requestId: m.requestId, id: d.id, name: d.name });
             break;
           }

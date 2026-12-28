@@ -73,7 +73,7 @@ async function saveWorkflow(w: Pick<Workflow, 'name' | 'description' | 'params' 
     if (!(await confirmBox(L.exists(w.name), L.overwrite))) return false;
     r = await run('save_workflow', { ...args, overwrite: true }, { quiet: true });
   }
-  if (!r.isError) toast(r.text.split('\n')[0]);
+  if (!r.isError) toast(lang === 'tr' ? `“${w.name}” iş akışı kaydedildi.` : `The workflow “${w.name}” was saved.`);
   return !r.isError;
 }
 

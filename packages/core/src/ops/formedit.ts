@@ -4,7 +4,7 @@
  * the form's data out and in (FDF, XFDF, CSV, JSON).
  */
 import {
-  PDFArray, PDFButton, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFField, PDFHexString, PDFName, PDFOptionList, PDFRadioGroup, PDFRef, PDFSignature, PDFString, PDFTextField,
+  PDFArray, PDFButton, PDFRawStream, decodePDFRawStream, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFField, PDFHexString, PDFName, PDFOptionList, PDFRadioGroup, PDFRef, PDFSignature, PDFString, PDFTextField,
 } from '@cantoo/pdf-lib';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
@@ -179,6 +179,7 @@ export async function editField(bytes: Uint8Array, fonts: FontProvider, o: Field
     const full = name.includes('.') ? `${name.slice(0, name.lastIndexOf('.'))}.${part}` : part;
     if (form.getFieldMaybe(full)) throw new PdfToolError(`There already is a field named "${full}"`);
     f.acroField.dict.set(N('T'), PDFHexString.fromText(part));
+    renameInScripts(doc, name, full);
     name = full;
   }
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
@@ -190,6 +191,37 @@ export async function editField(bytes: Uint8Array, fonts: FontProvider, o: Field
     if (now && (rules || now.rules) && typeof now.value === 'string' && (now.value || now.calculated)) out = (await fillFields(out, fonts, now.calculated ? {} : { [name]: now.value })).bytes;
   }
   return { bytes: out, name, type };
+}
+
+/** Calculations name the fields they read: they follow a field to its new name. */
+function renameInScripts(doc: PDFDocument, from: string, to: string) {
+  const esc = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // a name stands alone in quotes, with a field below it after a dot, or in a list with commas
+  const lit = new RegExp(`(["'])((?:[^"'\\\\\\n]*,\\s*)?)${esc}(?=\\1|\\.|\\s*,)`, 'g');
+  const safe = JSON.stringify(to).slice(1, -1);
+  const change = (js: string) => js.replace(/(getField\s*\(|AFSimple_Calculate\s*\()([^;]{0,4000}?\))/g, (_, call: string, args: string) => call + args.replace(lit, (_m, q: string, before: string) => `${q}${before}${q === "'" ? safe.replace(/\\"/g, '"').replace(/'/g, "\\'") : safe}`));
+  // the notation an expression was typed in stands before its script: "a * b", with a backslash before a special character
+  const noted = (js: string) => js.replace(/^([\s\S]{0,200}?BVCALC )([\s\S]{0,20000}?)( EVCALC)/, (_, a: string, expr: string, z: string) => a + expr.replace(/(?:\\.|[^\s+\-*/()\\])+/g, (tok) => {
+    const name = tok.replace(/\\(.)/g, '$1');
+    return name === from || name.startsWith(`${from}.`) ? `${to.replace(/[^\p{L}\p{N}_.]/gu, '\\$&')}${name.slice(from.length)}` : tok;
+  }) + z);
+  const seen = new Set<unknown>();
+  for (const [, o] of doc.context.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFDict) || !(o.has(N('T')) || o.get(N('Subtype')) === N('Widget'))) continue;
+    const aa = o.lookup(N('AA'));
+    if (!(aa instanceof PDFDict)) continue;
+    for (const [k] of aa.entries()) {
+      const act = aa.lookup(k);
+      if (!(act instanceof PDFDict) || seen.has(act)) continue;
+      seen.add(act);
+      const js = act.lookup(N('JS'));
+      let was: string | undefined;
+      try { was = js instanceof PDFString || js instanceof PDFHexString ? js.decodeText() : js instanceof PDFRawStream ? new TextDecoder('latin1').decode(decodePDFRawStream(js).decode()) : undefined; } catch { continue; } // unreadable: it stays as it is
+      if (was === undefined || !was.includes(from)) continue;
+      const now = noted(change(was));
+      if (now !== was) act.set(N('JS'), PDFHexString.fromText(now));
+    }
+  }
 }
 
 /** Remove fields (with their boxes on the pages). */

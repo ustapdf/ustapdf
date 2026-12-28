@@ -497,13 +497,13 @@ function listFigureElems(doc: PDFDocument): { dict: PDFDict; page?: number }[] {
   if (!root) throw new PdfToolError('The document is not tagged: run auto_tag first');
   const pages = doc.getPages();
   const out: { dict: PDFDict; page?: number }[] = [];
-  const seen = new Set<PDFDict>();
+  const seen = new Set<unknown>();
   const walk = (o: unknown, depth: number) => {
     if (depth > 200) return;
     const d = o instanceof PDFRef ? doc.context.lookup(o) : o;
-    if (d instanceof PDFArray) { for (const x of d.asArray()) walk(x, depth + 1); return; }
-    if (!(d instanceof PDFDict) || seen.has(d)) return;
+    if (!(d instanceof PDFDict || d instanceof PDFArray) || seen.has(d)) return;
     seen.add(d);
+    if (d instanceof PDFArray) { for (const x of d.asArray()) walk(x, depth + 1); return; }
     if (nameOf(d.get(N('S'))) === 'Figure') {
       const pg = d.get(N('Pg'));
       const pi = pg instanceof PDFRef ? pages.findIndex((p) => p.ref === pg) : -1;

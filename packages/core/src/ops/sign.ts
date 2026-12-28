@@ -512,12 +512,12 @@ function compareRevisions(oldDoc: PDFDocument, newDoc: PDFDocument): { changes: 
   const keysOf = (...ds: (PDFDict | undefined)[]) => [...new Set(ds.flatMap((d) => (d ? d.keys().map((k) => k.decodeText()) : [])))];
   const same = (a: unknown, b: unknown) => String(a) === String(b);
   /** no stream anywhere under it: cannot draw or run anything */
-  const inert = (v: unknown, depth = 0): boolean => {
-    if (depth > 8) return false;
+  const inert = (v: unknown, depth = 0, left = { n: 100000 }): boolean => {
+    if (depth > 8 || --left.n < 0) return false;
     const o = res(nc, v);
     if (isStream(o)) return false;
-    if (o instanceof PDFDict) return o.values().every((x) => inert(x, depth + 1));
-    if (o instanceof PDFArray) return o.asArray().every((x) => inert(x, depth + 1));
+    if (o instanceof PDFDict) return o.values().every((x) => inert(x, depth + 1, left));
+    if (o instanceof PDFArray) return o.asArray().every((x) => inert(x, depth + 1, left));
     return true;
   };
   /** direct values only (no references) */

@@ -1,4 +1,7 @@
 // A problem report must not carry anything of the user's document or computer.
+import { toolJsonSchema, tools } from '@ustapdf/core';
+import { choiceName } from '../src/choices';
+import { toolHelp } from '../src/toolhelp';
 import { systemName, withoutPrivate } from '../src/report-text';
 
 let failed = 0;
@@ -16,6 +19,11 @@ gone('IBAN TR12 0006 4000 0011 2345 6789 01 and 0532 123 45 67', /0006|6789|0532
 gone('fetch https://example.com/a?token=abc failed', /token|example/, /fetch .* failed/);
 gone('«Gizli başlık» bulunamadı, `anahtar` yok', /Gizli|anahtar/, /bulunamadı/);
 gone('"Sözleşme" belgesinin 2. sayfası okunamadı', /Sözleşme/, /2\. sayfası okunamadı/, ['Sözleşme']);
+// every choice in a form has a name in both languages: no "top-left" in a Turkish window
+const bare = tools.flatMap((tl) => Object.entries((toolJsonSchema(tl).properties ?? {}) as Record<string, { enum?: unknown[] }>).flatMap(([key, p]) => (p.enum ?? []).filter((v) => choiceName(tl.name, String(v), true) === String(v) && !/^(PDF|IBAN|WebP|TIFF|UstaPDF)$/.test(String(v))).map((v) => `${tl.name}.${key}=${v}`)));
+check(!bare.length, `choices without a name: ${bare.join(' ') || 'none'}`);
+const machine = /\w=\w|\b[a-z]+_[a-z_]+\b|\b(true|false|null|JSON|base64|dryRun)\b/, spoken = tools.map((tl) => [tl.name, toolHelp(tl.name, '', 'tr')]);
+check(spoken.every(([, x]) => x.length > 15 && x.length < 230 && !machine.test(x)), `every tool is explained in plain Turkish: ${spoken.filter(([, x]) => x.length <= 15 || x.length >= 230 || machine.test(x)).map(([n]) => n).join(' ') || 'all'}`);
 check(withoutPrivate('This file is damaged: page 4 of 12 cannot be read') === 'This file is damaged: page 4 of 12 cannot be read', 'a message that holds nothing private stays as it is');
 check(withoutPrivate("The page can't be read; it doesn't open") === "The page can't be read; it doesn't open", 'apostrophes are not quotation marks');
 check(!/gizli/.test(withoutPrivate(`${'word '.repeat(395)}"${'gizli '.repeat(50)}"`)), 'a quotation cut in two is left out');

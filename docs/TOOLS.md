@@ -510,7 +510,7 @@ Write the document text to a .txt or .md file.
 
 **Convert PDF to Word / Excel / PowerPoint / Markdown / HTML** · _needs the rendering engine_
 
-Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.
+Convert the PDF to an editable format, rebuilding headings, paragraphs, lists and tables: docx (Word: with the fonts, colours, pictures, tables and margins of the pages; lines=flow (default) sets the text so that Word ends its lines where the page does and stays easy to edit, lines=exact writes every line end, which looks most like the page but is awkward to add text to), xlsx (Excel: every table becomes a sheet), md (Markdown), html. Without a path, md/html are returned as text; xlsx, md and html carry no images or layout. pptx (PowerPoint): one slide per page that looks like the page; with slides=editable (default) the text is editable text boxes on top of a picture of the page without its text, with slides=image each slide is only the page picture.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -520,6 +520,7 @@ Convert the PDF to an editable format, rebuilding headings, paragraphs, lists an
 | `path` | string |  |  |
 | `pages` | string |  | Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: all |
 | `maxChars` | integer |  | Text returned when no path (default 60000) |
+| `lines` | `"flow"` \\| `"exact"` |  | docx: flow (default, easy to edit) or exact (every line ends as on the page) |
 | `slides` | `"editable"` \\| `"image"` |  | pptx: editable (default) or image |
 | `dpi` | integer |  | pptx: picture resolution (default 150) |
 

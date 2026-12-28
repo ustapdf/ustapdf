@@ -386,7 +386,10 @@ export async function convertToPdfa(engine: Engine | undefined, fonts: FontProvi
       warnings.push('attachments were removed: PDF/A-2 only allows PDF/A attachments (use level 3b to keep any file)');
     } else {
       const specs: PDFRef[] = [];
-      const walk = (node: PDFDict) => {
+      const seen = new Set<PDFDict>();
+      const walk = (node: PDFDict, depth = 0) => {
+        if (depth > 32 || seen.has(node)) return;
+        seen.add(node);
         const arr = node.lookup(N('Names'));
         if (arr instanceof PDFArray) for (let i = 1; i < arr.size(); i += 2) {
           const r = arr.get(i);
@@ -401,7 +404,7 @@ export async function convertToPdfa(engine: Engine | undefined, fonts: FontProvi
           }
         }
         const kids = node.lookup(N('Kids'));
-        if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) { const k = kids.lookup(i); if (k instanceof PDFDict) walk(k); }
+        if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) { const k = kids.lookup(i); if (k instanceof PDFDict) walk(k, depth + 1); }
       };
       walk(ef);
       if (specs.length) { catalog.set(N('AF'), doc.context.obj(specs)); fixes.push(`linked ${specs.length} attachment(s) as associated files`); }

@@ -3,7 +3,7 @@
  * Each must be opened and read within seconds; before the limits they blocked the program for minutes or ended it.
  */
 import zlib from 'node:zlib';
-import { engineOps, structure, textenc, type Engine } from '@ustapdf/core';
+import { autotag, docx, document as docOps, engineOps, formedit, forms, pages, pdfa, reduceimages, sign, structure, tags, textenc, type Engine } from '@ustapdf/core';
 
 type Obj = string | { data: string | Uint8Array };
 function pdf(objs: Obj[]): Uint8Array {
@@ -41,11 +41,13 @@ function endlessCmap(): Uint8Array {
   return f;
 }
 
+const timed = (check: (cond: boolean, msg: string) => void) => async (what: string, seconds: number, run: () => Promise<unknown>) => {
+  const t = Date.now(), failed = await run().then(() => '', (e) => String(e?.message ?? e)), took = (Date.now() - t) / 1000;
+  check(!failed && took < seconds, `${what}: ${took.toFixed(1)} s${failed ? `, ${failed}` : ''}`);
+};
+
 export async function hostileTests(check: (cond: boolean, msg: string) => void, engine: Engine) {
-  const within = async (what: string, seconds: number, run: () => Promise<unknown>) => {
-    const t = Date.now(), failed = await run().then(() => '', (e) => String(e?.message ?? e)), took = (Date.now() - t) / 1000;
-    check(!failed && took < seconds, `${what}: ${took.toFixed(1)} s${failed ? `, ${failed}` : ''}`);
-  };
+  const within = timed(check);
   const x = text(10, 10, 'x'), one = '[0 [500]]', file = (n: number) => `/FontDescriptor ${6 + 2 * n} 0 R`, descriptor = (n: number) => `<< /Type /FontDescriptor /FontName /A /FontFile2 ${7 + 2 * n} 0 R >>`;
   // looked at whenever a file is opened
   const opened: [string, Uint8Array][] = [
@@ -75,6 +77,8 @@ export async function hostileTests(check: (cond: boolean, msg: string) => void, 
 
   await within('a picture of four billion bits a component', 10, () => engine.pageText(page(`q 100 0 0 100 50 50 cm /I Do Q ${x}`, ['<< /Type /XObject /Subtype /Image /Width 200 /Height 200 /ColorSpace /DeviceGray /BitsPerComponent 4294967295 /Length 4 >>\nstream\nabcd\nendstream']), 1, { rules: true }));
 
+  await treeTests(check, engine);
+
   // a cell whose borders are drawn only in part must not push the text of another out of the table
   const grid = many(6, (i) => many(5, (j) => `${i === 1 && j === 1 ? '' : `${100 + j * 60} ${700 - i * 20} m ${160 + j * 60} ${700 - i * 20} l S`}\n${i === 1 && j === 1 ? '' : `${100 + i * 60} ${700 - j * 20} m ${100 + i * 60} ${680 - j * 20} l S`}`));
   const words = Array.from({ length: 25 }, (_, k) => `w${'abcde'[Math.floor(k / 5)]}${'abcde'[k % 5]}`);
@@ -93,4 +97,43 @@ export async function hostileTests(check: (cond: boolean, msg: string) => void, 
   check(csv === `"'=HYPERLINK(""http://x"")",'@SUM(1),'+cmd|'/c calc'!A1,-2+3,-12.5,+90 212 555 00 00,- item,"a;'=cmd|'/c calc'!A1;b"\r\n`, `CSV: cells that begin like a formula are text: ${csv.trim()}`);
   const wide = new TextDecoder().decode(structure.toXlsx([{ name: 'a', rows: [['x'], ['\ufffe=1+1\uffff']] }]));
   check(!/<f>/.test(wide) && wide.length > 0, 'xlsx: no cell is written as a formula');
+}
+
+/** Trees that hold themselves, pages that move, and the work of the newer parts. */
+export async function treeTests(check: (cond: boolean, msg: string) => void, engine: Engine) {
+  const within = timed(check), x = text(10, 10, 'x'), one = '[0 [500]]';
+  const nothing = async (run: () => Promise<unknown>) => { await run().catch(() => {}); }; // (a refusal is an answer too)
+  // pages that move: what hangs on them is followed, and must not lead round in circles
+  const book = (catalog: string, leaf: string, extra: Obj[]) => pdf([`<< /Type /Catalog /Pages 2 0 R ${catalog} >>`, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] ${leaf} >>`, ...extra]);
+  const again = (b: Uint8Array) => async () => { await pages.merge([{ bytes: b }, { bytes: b }]); await pages.duplicatePages(b, '1', 2); await pages.insertBlankPages(b, 0, 2); };
+  const script = (js: string) => book('/AcroForm << /Fields [4 0 R] >>', '/Annots [4 0 R]', [`<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /Rect [10 10 90 30] /AA << /C << /S /JavaScript /JS (${js}) >> >> >>`]);
+  const moved: [string, () => Promise<unknown>][] = [
+    ['page numbers whose lists hold each other', again(book('/PageLabels 4 0 R', '', many(40, (i) => `<< /Kids [${5 + (i % 40)} 0 R ${5 + (i % 40)} 0 R 4 0 R] >>`).split('\n')))],
+    ['groups of fields that share one list', again(book('/AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R] >>', '/Annots [4 0 R]', ['<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [1 1 9 9] >>', ...many(60, (i) => `<< /T (g${i % 2}) /Kids ${65} 0 R >>`).split('\n'), `[${many(60, (i) => `${5 + i} 0 R`).replace(/\n/g, ' ')} 4 0 R]`]))],
+    ['5,000 fields of one name', again(book(`/AcroForm << /Fields [${many(5000, (i) => `${5 + i} 0 R`).replace(/\n/g, ' ')}] >>`, '', [`[${'(choice) '.repeat(20000)}]`, ...many(5000, (i) => `<< /FT /Ch /T (f) /Opt 4 0 R /V (${i % 50}) >>`).split('\n')]))],
+    ['a script of calls that never close', () => formedit.editField(script(`total ${'getField\\('.repeat(12000)}`), {} as never, { name: 'total', rename: 'sum' })],
+    ['a script of notations that never close', () => formedit.editField(script(`EVCALC total ${'BVCALC '.repeat(16000)}`), {} as never, { name: 'total', rename: 'sum' })],
+    ['links in a ring of 30,000', again(book('', '/Annots [4 0 R]', many(30000, (i) => `<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Next ${4 + ((i + 1) % 30000)} 0 R /P 3 0 R >>`).split('\n')))],
+  ];
+  for (const [what, run] of moved) await within(`moving pages, ${what}`, 30, () => nothing(run));
+
+  // trees whose branches hold each other: 40 nodes that each name all of them
+  const ring = (n: number, more: string) => many(40, () => `<< ${more} /Kids [${many(40, (k) => `${n + k} 0 R`).replace(/\n/g, ' ')}] >>`).split('\n');
+  const rings: [string, Uint8Array][] = [
+    ['fields', book('/AcroForm << /Fields [4 0 R 5 0 R] >>', '', ring(4, '/T (g) /FT /Tx'))],
+    ['attachments', book('/Names << /EmbeddedFiles 4 0 R /Dests 5 0 R /JavaScript 6 0 R >> /PageLabels 7 0 R /Outlines << /First 44 0 R >>', '', [...ring(4, ''), '<< /Title (a) /Dest (none) /First 45 0 R /Next 45 0 R >>', '<< /Title (b) /Dest (none) /First 44 0 R /Next 44 0 R >>'])],
+    ['tags', book('/MarkInfo << /Marked true >> /StructTreeRoot 4 0 R', '', ['<< /Type /StructTreeRoot /K 5 0 R /ParentTree 6 0 R >>', '[5 0 R 5 0 R 5 0 R 46 0 R]', ...ring(6, ''), '<< /S /Figure /K [5 0 R 46 0 R] >>'])],
+  ];
+  for (const [what, b] of rings) await within(`trees that hold themselves, ${what}`, 30, async () => {
+    for (const run of [() => docOps.getInfo(b), () => docOps.getOutline(b), () => docOps.listAttachments(b), () => forms.listFields(b), () => sign.verifySignatures(b), () => autotag.listFigures(b), () => pdfa.convertToPdfa(engine, {} as never, b, { level: '3b' } as never), () => docOps.sanitize(b), () => docOps.addAttachment(b, new Uint8Array(3), 'a.txt'),
+      () => pages.merge([{ bytes: b }, { bytes: b }]), () => tags.listTags(b)] as (() => Promise<unknown>)[]) await nothing(run);
+  });
+  await within('a drawing that draws itself two hundred times', 30, () => reduceimages.reduceImages(engine, book('', '/Contents 4 0 R /Resources << /XObject << /X 5 0 R >> >>', [{ data: '/X Do' }, `<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /X 5 0 R >> >> /Length 1200 >>\nstream\n${'/X Do '.repeat(200)}\nendstream`]), {} as never));
+
+  // Word: a page crowded beyond reason, both ways of ending the lines
+  for (const lines of ['flow', 'exact'] as const) await within(`Word (${lines}), one paragraph of 60,000 letters and 400 fonts`, 40, () => docx.pdfToDocx(engine, page(many(700, (i) => text(20, 790 - i * 1.1, 'word '.repeat(17), 1)), fonts(400, one)), { fixed: lines === 'exact' }));
+
+  // a kept password goes nowhere but into the file that is saved
+  const secret = await docOps.savedBytes({ bytes: page(x), protection: { password: 'gizli-parola' } } as never);
+  check(secret.password === 'kept' && !Buffer.from(secret.bytes).includes('gizli-parola') && /\/Encrypt/.test(Buffer.from(secret.bytes).toString('latin1')), 'a kept password is not written in the file it protects');
 }

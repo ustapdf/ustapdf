@@ -4,6 +4,7 @@ import { app, activeDoc, desktop, ToolName } from './app';
 import { pageBox, percent, setPercent, zoomSelect } from './controls';
 import { ctx } from './host';
 import { files } from './host';
+import { toolHelp } from './toolhelp';
 import { categoryTitles, lang, t, toolDescription, toolTitle } from './i18n';
 import { buildForm, showPanel } from './panels';
 import { showLeft } from './leftbar';
@@ -14,7 +15,8 @@ import { fileBytes, h, icon, ICONS, modal, pickFiles, run, toast } from './ui';
 import { applyFit, canGo, goView, setLayout, setZoom, stepPage, turnView } from './viewer';
 import { canRead, reading, toggleReading } from './speak';
 import { layersDialog } from './page-extras';
-import { scanDialog, webToPdfDialog } from './tasks';
+import { sayDone } from './say';
+import { exportWord, scanDialog, webToPdfDialog } from './tasks';
 import { tagsDialog } from './tags-panel';
 import { splitOn, toggleSplit } from './split';
 
@@ -132,7 +134,7 @@ const CATS: Record<Cat, Group[]> = {
   ],
   convert: [
     { title: t.g_recognize, items: [{ tool: 'ocr', big: true }, { tool: 'fix_text_encoding' }] },
-    { title: t.export, items: [{ tool: 'export_document', big: true }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
+    { title: t.export, items: [{ act: 'word', label: t.taskWord, icon: 'export_document', big: true, run: () => exportWord() }, { tool: 'export_document' }, { tool: 'export_images' }, { tool: 'extract_tables' }] },
     { title: t.g_toPdf, items: [{ tool: 'convert_to_pdf', big: true }, { tool: 'images_to_pdf' }, { tool: 'split_scanned_photos' },
       ...(desktop?.scan && /Win/i.test(navigator.platform) ? [{ act: 'scan', label: lang === 'tr' ? 'Tarayıcıdan tara' : 'Scan from a scanner', icon: 'scanner', run: () => { void scanDialog(); }, off: () => false } as Item] : []),
       ...(desktop?.webToPdf ? [{ act: 'web', label: lang === 'tr' ? 'Web sayfasından PDF' : 'Web page to PDF', icon: 'web', run: () => { void webToPdfDialog(); }, off: () => false } as Item] : [])] },
@@ -160,7 +162,7 @@ const SHORT: Record<string, [string, string]> = {
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
   verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
-  ocr: ['OCR', 'OCR'], export_document: ["Word / Excel'e aktar", 'To Word / Excel'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
+  ocr: ['OCR', 'OCR'], export_document: ['Excel, PowerPoint', 'To Excel, PowerPoint'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
   compress_as_images: ['Sayfaları resme çevirerek sıkıştır', 'Compress as page images'], reduce_images: ['Dosyayı küçült', 'Reduce file size'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],
   check_pdfa: ['PDF/A denetle', 'Check PDF/A'], check_accessibility: ['Erişilebilirlik denetimi', 'Accessibility check'], auto_tag: ['Otomatik etiketle', 'Auto-tag'],
@@ -271,7 +273,7 @@ function itemButton(it: Item): HTMLElement | undefined {
   if (!def) return undefined;
   const title = toolTitle(def.name, def.title);
   const short = SHORT[def.name]?.[lang === 'tr' ? 0 : 1] ?? title;
-  return h('button', { class: `rbtn cmd${big}`, 'aria-label': short, title: `${title}\n${toolDescription(def.name, def.description)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`));
+  return h('button', { class: `rbtn cmd${big}`, 'aria-label': short, title: `${title}\n${toolHelp(def.name, toolDescription(def.name, def.description), lang)}`, onclick: () => openToolDialog(def) }, icon(cmdIcon(def.name)), h('span', {}, `${short}…`));
 }
 
 /* A narrow window: groups give up space one step at a time, from the right: big buttons become small, labels go,
@@ -314,7 +316,7 @@ function openToolDialog(def: ToolDef) {
   const title = toolTitle(def.name, def.title);
   const form = buildForm(def, {
     // the document changed: close the dialog and say so (results of read-only tools stay in the dialog)
-    onChanged: () => {
+    onChanged: (r) => {
       (document.querySelector('.modal-bg') as HTMLElement | null)?.dispatchEvent(new MouseEvent('click'));
       if (def.name === 'add_attachment') {
         if (matchMedia('(max-width: 760px)').matches) { showPanel('doc'); onShowTools(); } else showLeft('attachments');
@@ -330,7 +332,7 @@ function openToolDialog(def: ToolDef) {
         };
         setTimeout(reveal, 300);
       }
-      else toast(`${title}: ${t.doneSaveHint}`, false, 5000);
+      else { const s = sayDone(def.name, r, lang === 'tr'); toast(s ?? `${title}: ${t.doneSaveHint}`, false, s && s.length > 70 ? 9000 : 5000); }
     },
   });
   form.classList.add('dialog');

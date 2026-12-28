@@ -221,16 +221,20 @@ export async function editTag(bytes: Uint8Array, id: string, c: TagChange): Prom
     setKids(list);
     // the page content that pointed at it now points at the tag around it
     if (e.ref && parentRef) {
+      const seen = new Set<unknown>();
       const swap = (o: unknown, depth: number) => {
         const d = o instanceof PDFRef ? doc.context.lookup(o) : o;
-        if (depth > 60) return;
+        if (depth > 60 || seen.has(d)) return;
+        if (d instanceof PDFArray || d instanceof PDFDict) seen.add(d);
         if (d instanceof PDFArray) { for (let i = 0; i < d.size(); i++) { const x = d.get(i); if (x === e.ref) d.set(i, parentRef); else if (!(x instanceof PDFRef) || doc.context.lookup(x) instanceof PDFArray) swap(x, depth + 1); } return; }
         if (d instanceof PDFDict) { swap(d.get(N('Nums')), depth + 1); swap(d.get(N('Kids')), depth + 1); }
       };
       const pt = root.lookup(N('ParentTree'));
       if (pt instanceof PDFDict) {
+        const walked = new Set<PDFDict>();
         const walk = (node: PDFDict, depth: number) => {
-          if (depth > 40) return;
+          if (depth > 40 || walked.has(node)) return;
+          walked.add(node);
           const nums = node.lookup(N('Nums'));
           if (nums instanceof PDFArray) for (let i = 1; i < nums.size(); i += 2) { const v = nums.get(i); if (v === e.ref) nums.set(i, parentRef); else swap(v, 0); }
           const kids = node.lookup(N('Kids'));

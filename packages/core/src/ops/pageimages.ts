@@ -151,6 +151,17 @@ export async function editPageImage(bytes: Uint8Array, o: ImageEdit): Promise<{ 
   }
   const out = ops.map((op, i) => (i === f.op ? raw : op.raw)).filter(Boolean).join('\n');
   setPageContent(doc, p, out);
+  // the old picture leaves the file, unless the page still draws it somewhere else
+  if (o.action === 'delete' || o.action === 'replace') {
+    // (its list of pictures may be shared with other pages: this page gets a list of its own)
+    const res = p.node.normalizedEntries().Resources, xo = res.lookup(N('XObject'));
+    if (xo instanceof PDFDict && !parseContent(out).some((op) => op.op === 'Do' && op.operands[0]?.kind === 'name' && op.operands[0].text.slice(1) === f.name)) {
+      const own = res.clone(doc.context), list = xo.clone(doc.context);
+      list.delete(N(f.name));
+      own.set(N('XObject'), list);
+      p.node.set(N('Resources'), own);
+    }
+  }
   const after = o.action === 'delete' ? f.info : scan(doc, p, o.page).found[o.index]?.info ?? f.info;
   return { bytes: await save(doc), image: after };
 }

@@ -9,7 +9,7 @@ import { resizeBox, type Corner } from './annot-hit';
 import { CALC_OPS, SEPARATORS, changeArgs, propsOf, type FieldProps } from './field-props';
 import { files, ws } from './host';
 import { lang, t } from './i18n';
-import { fileBytes, h, menu, modal, pickFiles, run, toast, type MenuItem } from './ui';
+import { fileBytes, h, menu, modal, pickFiles, run, said, toast, type MenuItem } from './ui';
 import { eachView, fromView, toView, type PageView } from './viewer';
 
 type Field = forms.FieldInfo;
@@ -201,7 +201,7 @@ export async function fieldProperties(f: Field) {
         const args = changeArgs(before, after);
         if (!Object.keys(args).length) return;
         const r = await run('edit_form_field', { name: f.name, ...args }, { quiet: true });
-        if (r.isError) { note.textContent = r.text; return false; }
+        if (r.isError) { note.textContent = said('edit_form_field', r); return false; }
         if (want?.name === f.name && typeof args.rename === 'string') want = undefined;
       },
     },
@@ -218,7 +218,7 @@ export function formDataBar(hasFields: boolean): HTMLElement {
     if (!f) return;
     files.add(f.name, await fileBytes(f));
     const r = await run('import_form_data', { path: f.name }, { quiet: true });
-    toast(r.text.split('\n')[0], !!r.isError, 6000);
+    if (!r.isError) toast(said('import_form_data', r), false, 6000);
   };
   return h('div', { class: 'cbar' },
     hasFields ? h('button', { onclick: (e: MouseEvent) => at(e, (['xfdf', 'fdf', 'csv', 'json'] as const).map((format) => ({ label: format.toUpperCase(), onClick: () => run('export_form_data', { format }) }))) }, `${L('Veriyi dışa aktar', 'Export data')} ▾`) : null,

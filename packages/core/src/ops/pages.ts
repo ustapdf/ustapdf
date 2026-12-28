@@ -7,18 +7,20 @@ function ensureContents(doc: PDFDocument, pages: PDFPage[]) {
   }
 }
 import { parsePages, uniqueSorted, PdfToolError, resolvePageSize, pageFrame } from '../util.js';
-import { adoptCopiedFields, edit, load, pruneOrphanFields, save, setPageOrder } from './common.js';
+import { adoptCopiedFields, edit, load, pruneOrphanFields, save, setPageOrder, setPages } from './common.js';
+import { clonePage, copyIn, readLabels, settleCopies, writeLabels } from './carry.js';
 
 /** Merge several PDFs in order. `pages` optionally selects pages per input ("all" by default). */
 export async function merge(inputs: { bytes: Uint8Array; pages?: string }[]): Promise<Uint8Array> {
   if (!inputs.length) throw new PdfToolError('Nothing to merge');
   const out = await PDFDocument.create();
-  for (const input of inputs) {
+  for (const [k, input] of inputs.entries()) {
     const src = await load(input.bytes);
     const idx = parsePages(input.pages, src.getPageCount());
-    const copied = await out.copyPages(src, idx);
+    const copied = await copyIn(out, src, idx, k);
     copied.forEach((p) => out.addPage(p));
   }
+  settleCopies(out);
   adoptCopiedFields(out);
   return save(out);
 }
@@ -29,8 +31,9 @@ export async function extractPages(bytes: Uint8Array, pages: string): Promise<Ui
   const idx = parsePages(pages, src.getPageCount());
   if (!idx.length) throw new PdfToolError('No pages selected');
   const out = await PDFDocument.create();
-  const copied = await out.copyPages(src, idx);
+  const copied = await copyIn(out, src, idx);
   copied.forEach((p) => out.addPage(p));
+  settleCopies(out);
   adoptCopiedFields(out);
   let t: string | undefined;
   try { t = src.getTitle(); } catch { /* malformed */ }
@@ -63,8 +66,8 @@ export async function deletePages(bytes: Uint8Array, pages: string): Promise<Uin
   return edit(bytes, (doc) => {
     const idx = uniqueSorted(parsePages(pages, doc.getPageCount()));
     if (idx.length >= doc.getPageCount()) throw new PdfToolError('Cannot delete every page of a document');
-    for (const i of idx.reverse()) doc.removePage(i);
-    pruneOrphanFields(doc);
+    const gone = new Set(idx);
+    setPageOrder(doc, Array.from({ length: doc.getPageCount() }, (_, i) => i).filter((i) => !gone.has(i)));
   });
 }
 
@@ -94,13 +97,9 @@ export async function reorderPages(bytes: Uint8Array, order: string | number[]):
     setPageOrder(src, idx);
     return save(src);
   }
-  // duplicates need real copies of the page objects
-  const n = src.getPageCount();
-  const copies = await src.copyPages(src, idx);
-  copies.forEach((p) => src.addPage(p));
-  for (let i = n - 1; i >= 0; i--) src.removePage(i);
-  adoptCopiedFields(src);
-  pruneOrphanFields(src);
+  // the page itself stays, with every link and bookmark that leads to it; only the repeats are new
+  const pages = [...src.getPages()], had = new Set<number>();
+  setPages(src, idx.map((i) => (had.has(i) ? clonePage(src, pages[i]) : (had.add(i), pages[i]))), idx);
   return save(src);
 }
 
@@ -139,9 +138,14 @@ export async function insertBlankPages(bytes: Uint8Array, after: number, count =
       const f = pageFrame(doc.getPage(Math.max(0, Math.min(n - 1, after - 1))));
       dims = [f.width, f.height];
     } else dims = resolvePageSize('A4');
+    const labels = readLabels(doc);
     for (let i = 0; i < count; i++) doc.insertPage(after + i, dims);
+    writeLabels(doc, labels, withNew(n, after, count));
   });
 }
+
+/** The sequence of the old pages with new ones (-1) between them. */
+const withNew = (n: number, after: number, count: number) => [...Array.from({ length: after }, (_, i) => i), ...Array<number>(count).fill(-1), ...Array.from({ length: n - after }, (_, i) => after + i)];
 
 /** Insert pages of another PDF at 1-based position `after` (0 = beginning). */
 export async function insertPdf(bytes: Uint8Array, other: Uint8Array, after: number, pages?: string): Promise<Uint8Array> {
@@ -149,8 +153,11 @@ export async function insertPdf(bytes: Uint8Array, other: Uint8Array, after: num
   const src = await load(other);
   const n = doc.getPageCount();
   if (after < 0 || after > n) throw new PdfToolError(`"after" must be between 0 and ${n}`);
-  const copied = await doc.copyPages(src, parsePages(pages, src.getPageCount()));
+  const labels = readLabels(doc);
+  const copied = await copyIn(doc, src, parsePages(pages, src.getPageCount()));
   copied.forEach((p, i) => doc.insertPage(after + i, p));
+  settleCopies(doc);
+  writeLabels(doc, labels, withNew(n, after, copied.length));
   adoptCopiedFields(doc);
   return save(doc);
 }
@@ -196,8 +203,14 @@ export async function resizePages(bytes: Uint8Array, pages: string, size: string
     ensureContents(doc, [old]);
     const cb = old.getCropBox();
     const embedded = await doc.embedPage(old, { left: cb.x, bottom: cb.y, right: cb.x + cb.width, top: cb.y + cb.height });
-    const page = doc.insertPage(i, [W, H]);
-    doc.removePage(i + 1);
+    await embedded.embed(); // read now: the page is emptied below
+    // the page stays the one that bookmarks, links and page numbers mean; only what is on it is new
+    for (const k of ['Contents', 'Annots', 'Rotate', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'UserUnit', 'Group', 'StructParents', 'Thumb']) old.node.delete(PDFName.of(k));
+    old.node.set(PDFName.of('Rotate'), doc.context.obj(0));
+    old.node.set(PDFName.of('Resources'), doc.context.obj({ Font: {}, XObject: {}, ExtGState: {} }));
+    old.node.set(PDFName.of('MediaBox'), doc.context.obj([0, 0, W, H]));
+    old.node.set(PDFName.of('CropBox'), doc.context.obj([0, 0, W, H]));
+    const page = PDFPage.of(old.node, old.ref, doc);
     let sx = W / f.width;
     let sy = H / f.height;
     if (mode === 'fit') sx = sy = Math.min(sx, sy);

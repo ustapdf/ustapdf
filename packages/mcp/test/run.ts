@@ -1,4 +1,5 @@
 /* End-to-end test of every tool through the same entry point the MCP server and the AI agent use. */
+import { view3dChecks } from './view3d.ts';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -295,6 +296,7 @@ async function main() {
   const r3d = await call('render_page', { page: 1, dpi: 50 });
   if (r3d.images?.[0]) await fs.writeFile(path.join(out, '3d-poster.png'), r3d.images[0].data);
   await call('save_pdf', { path: '3d.pdf' });
+  await view3dChecks(u3dBytes, await fs.readFile(path.join(out, '3d.pdf')), check);
 
   // pipeline: success and atomic rollback
   await call('select_document', { doc: 'bos-sayfa.pdf' });

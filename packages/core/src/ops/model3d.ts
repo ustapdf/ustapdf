@@ -3,6 +3,9 @@ import { pageFrame, parsePages, PdfToolError, round, uniqueSorted } from '../uti
 import { load, save, loadToRead } from './common.js';
 import { readU3D, writeU3D } from './u3d.js';
 import { bounds, c2w, meshFromModel, renderPoster } from './meshio.js';
+import { modelStream, readViewNames, readViews, type ModelView } from './view3d.js';
+
+export { partState, placeView, viewsUp, type ModelView, type PlacedCamera } from './view3d.js';
 
 /**
  * 3D models in PDF.
@@ -127,6 +130,9 @@ export interface Model3DInfo {
   description?: string;
   /** initial view stored by UstaPDF (degrees / zoom factor) */
   camera?: { yaw: number; pitch: number; zoom: number };
+  /** names of the views saved in a PDF 3D annotation made elsewhere, and the one it opens with */
+  views?: string[];
+  openView?: string;
 }
 
 const dec = (o: unknown) => (o instanceof PDFString || o instanceof PDFHexString ? o.decodeText() : o instanceof PDFName ? o.decodeText() : undefined);
@@ -139,7 +145,15 @@ function streamBytes(s: unknown): Uint8Array | undefined {
 
 /** Find every 3D model on the given pages. Returns info and a getter for the bytes. */
 function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
-  const found: (Model3DInfo & { bytes: () => Uint8Array; raw?: () => Uint8Array })[] = [];
+  const found: (Model3DInfo & { bytes: () => Uint8Array; raw?: () => Uint8Array; stream?: PDFStream; saved?: () => { views: ModelView[]; first: number } })[] = [];
+  // one model may be shown in thousands of places: its stream is unpacked once
+  const sizes = new Map<PDFStream, number>(), left = { names: 20000 };
+  const sizeOf = (s: unknown) => {
+    if (!(s instanceof PDFStream)) return 0;
+    let n = sizes.get(s);
+    if (n === undefined) sizes.set(s, (n = streamBytes(s)?.byteLength ?? 0));
+    return n;
+  };
   for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
     const page = doc.getPage(i);
     const f = pageFrame(page);
@@ -153,8 +167,7 @@ function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
       const p1 = f.toVisual(rectArr[0], rectArr[1]), p2 = f.toVisual(rectArr[2], rectArr[3]);
       const rect = { x: round(Math.min(p1.x, p2.x)), y: round(Math.min(p1.y, p2.y)), width: round(Math.abs(p2.x - p1.x)), height: round(Math.abs(p2.y - p1.y)) };
       if (sub === '3D') {
-        const dd = a.lookup(PDFName.of('3DD'));
-        const stream = dd instanceof PDFStream ? dd : undefined;
+        const stream = modelStream(a);
         const fmt = dec(stream?.dict.get(PDFName.of('Subtype')))?.toLowerCase() === 'prc' ? 'prc' : 'u3d';
         const raw = () => streamBytes(stream) ?? new Uint8Array();
         const meta = a.lookupMaybe(PDFName.of('UstaPDF3D'), PDFDict);
@@ -165,9 +178,10 @@ function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
           const name = dec(meta.lookup(PDFName.of('Name'))) ?? `model-p${i + 1}-${k}.u3d`;
           let format: ModelFormat;
           try { format = (dec(meta.get(PDFName.of('Format'))) as ModelFormat | undefined) ?? modelFormat(name); } catch { format = 'u3d'; }
-          found.push({ page: i + 1, index: k, name, format, size: bytes().byteLength, rect, kind: 'ustapdf', acrobat: true, description: dec(a.lookup(PDFName.of('Contents'))), camera: { yaw: num('Yaw', 35), pitch: num('Pitch', 25), zoom: num('Zoom', 1) }, bytes, raw });
+          found.push({ page: i + 1, index: k, name, format, size: sizeOf(file), stream: file, rect, kind: 'ustapdf', acrobat: true, description: dec(a.lookup(PDFName.of('Contents'))), camera: { yaw: num('Yaw', 35), pitch: num('Pitch', 25), zoom: num('Zoom', 1) }, bytes, raw });
         } else {
-          found.push({ page: i + 1, index: k, name: `model-p${i + 1}-${k}.${fmt}`, format: fmt, size: raw().byteLength, rect, kind: 'native', acrobat: true, description: dec(a.lookup(PDFName.of('Contents'))), bytes: raw, raw });
+          const v = readViewNames(a, left);
+          found.push({ ...(v.names.length ? { views: v.names, openView: v.first } : {}), saved: () => readViews(a), stream, page: i + 1, index: k, name: `model-p${i + 1}-${k}.${fmt}`, format: fmt, size: sizeOf(stream), rect, kind: 'native', acrobat: true, description: dec(a.lookup(PDFName.of('Contents'))), bytes: raw, raw });
         }
       } else if (sub === 'FileAttachment') {
         const fs = a.lookupMaybe(PDFName.of('FS'), PDFDict);
@@ -181,7 +195,7 @@ function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
         let format: ModelFormat;
         try { format = metaFormat ?? modelFormat(name); } catch { if (!isOurs) continue; format = 'glb'; }
         const bytes = () => streamBytes(ef) ?? new Uint8Array();
-        found.push({ page: i + 1, index: k, name, format, size: bytes().byteLength, rect, kind: isOurs ? 'ustapdf' : 'attachment', acrobat: false, description: dec(a.lookup(PDFName.of('Contents'))), camera, bytes });
+        found.push({ page: i + 1, index: k, name, format, size: sizeOf(ef), stream: ef instanceof PDFStream ? ef : undefined, rect, kind: isOurs ? 'ustapdf' : 'attachment', acrobat: false, description: dec(a.lookup(PDFName.of('Contents'))), camera, bytes });
       }
     }
   }
@@ -190,24 +204,41 @@ function scan(doc: Awaited<ReturnType<typeof load>>, pages?: string) {
 
 export async function list3dModels(bytes: Uint8Array, pages?: string): Promise<Model3DInfo[]> {
   const doc = await loadToRead(bytes);
-  return scan(doc, pages).map(({ bytes: _b, raw: _r, ...info }) => info);
+  return scan(doc, pages).map(({ bytes: _b, raw: _r, saved: _s, stream: _t, ...info }) => info);
+}
+
+/** The same list with what is known of each model; one that is shown in many places is read once. */
+export async function describe3dModels(bytes: Uint8Array, pages?: string): Promise<(Model3DInfo & { stats?: ModelStats })[]> {
+  const known = new Map<string, ModelStats | undefined>(), ids = new Map<PDFStream, number>();
+  return scan(await loadToRead(bytes), pages).map(({ bytes: get, raw: _r, saved: _s, stream, ...info }) => {
+    if (stream && !ids.has(stream)) ids.set(stream, ids.size);
+    const key = `${stream ? ids.get(stream) : `p${info.page}-${info.index}`} ${info.format}`;
+    if (!known.has(key)) {
+      let stats: ModelStats | undefined;
+      try { stats = analyzeModel(get(), `model.${info.format}`); } catch { /* unreadable model: list it anyway */ }
+      known.set(key, stats);
+    }
+    return { ...info, stats: known.get(key) };
+  });
 }
 
 /** The model file (the original one for UstaPDF models), or with `stream: true` the U3D/PRC stream Acrobat reads. */
-export async function get3dModel(bytes: Uint8Array, page: number, index?: number, o: { stream?: boolean } = {}): Promise<{ info: Model3DInfo; bytes: Uint8Array }> {
+export async function get3dModel(bytes: Uint8Array, page: number, index?: number, o: { stream?: boolean } = {}): Promise<{ info: Model3DInfo; bytes: Uint8Array; views: ModelView[]; first: number }> {
   const doc = await loadToRead(bytes);
   const all = scan(doc, String(page));
   const m = index === undefined ? all[0] : all.find((x) => x.index === index);
   if (!m) throw new PdfToolError(`No 3D model on page ${page}${index !== undefined ? ` with index ${index}` : ''}`);
-  const { bytes: get, raw, ...info } = m;
+  const { bytes: get, raw, saved, stream: _t, ...info } = m;
+  const views = saved?.() ?? { views: [], first: 0 };
   if (o.stream) {
     if (!raw) throw new PdfToolError('This model is a file attachment, not a PDF 3D annotation: it has no U3D/PRC stream');
-    const fmt = (doc.getPage(page - 1).node.lookupMaybe(PDFName.of('Annots'), PDFArray)?.lookup(m.index) as PDFDict | undefined)?.lookup(PDFName.of('3DD'));
-    const sub = fmt instanceof PDFStream ? dec(fmt.dict.get(PDFName.of('Subtype')))?.toLowerCase() : 'u3d';
+    const annot = doc.getPage(page - 1).node.lookupMaybe(PDFName.of('Annots'), PDFArray)?.lookup(m.index);
+    const fmt = annot instanceof PDFDict ? modelStream(annot) : undefined;
+    const sub = fmt ? dec(fmt.dict.get(PDFName.of('Subtype')))?.toLowerCase() : 'u3d';
     const ext = sub === 'prc' ? 'prc' : 'u3d';
-    return { info: { ...info, name: info.name.replace(/\.[^.]+$/, '') + `.${ext}`, format: ext }, bytes: raw() };
+    return { info: { ...info, name: info.name.replace(/\.[^.]+$/, '') + `.${ext}`, format: ext }, bytes: raw(), ...views };
   }
-  return { info, bytes: get() };
+  return { info, bytes: get(), ...views };
 }
 
 /** Placeholder appearance when no poster image is supplied: a soft box with an isometric cube and the file name. */
@@ -370,8 +401,8 @@ export async function setModelPoster(bytes: Uint8Array, page: number, index: num
     meta?.set(PDFName.of('Zoom'), PDFNumber.of(camera.zoom));
     const center = meta?.lookupMaybe(PDFName.of('Center'), PDFArray)?.asArray().map((n) => (n as PDFNumber).asNumber());
     const radius = meta?.lookupMaybe(PDFName.of('Radius'), PDFNumber)?.asNumber();
-    const view = a.lookupMaybe(PDFName.of('3DV'), PDFDict);
-    if (view && center?.length === 3 && radius) {
+    const view = a.lookup(PDFName.of('3DV'));
+    if (view instanceof PDFDict && center?.length === 3 && radius) {
       const b = { center: center as [number, number, number], radius, min: [], max: [] };
       view.set(PDFName.of('C2W'), doc.context.obj(c2w(b, camera)));
       view.set(PDFName.of('CO'), PDFNumber.of(round((radius / Math.sin((30 * Math.PI) / 360)) * 1.08 / (camera.zoom || 1), 6)));

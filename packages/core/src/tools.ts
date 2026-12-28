@@ -1927,20 +1927,14 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'list_3d_models', title: '3D models', category: 'model3d',
-    description: 'List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count and bounding box. acrobat=true means Acrobat/Reader shows the model interactively.',
+    description: 'List 3D models in the document: UstaPDF models, model files attached to pages, and PDF 3D (U3D/PRC) annotations made by other tools, with format, triangle count, bounding box and saved views. acrobat=true means Acrobat/Reader shows the model interactively.',
     input: z.object({ doc, pages: pagesSel() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
-      const list = await m3d.list3dModels(d.bytes, a.pages);
-      const rows = [];
-      for (const m of list) {
-        let stats: m3d.ModelStats | undefined;
-        try { stats = m3d.analyzeModel((await m3d.get3dModel(d.bytes, m.page, m.index)).bytes, m.name); } catch { /* unreadable model: list it anyway */ }
-        rows.push({ ...m, stats });
-      }
+      const rows = await m3d.describe3dModels(d.bytes, a.pages);
       return {
-        text: rows.length ? rows.map((m) => `p${m.page} #${m.index} ${m.name} (${m.format.toUpperCase()}, ${m.kind}${m.acrobat ? ', PDF 3D' : ''}, ${Math.round(m.size / 1024)} KB)${m.stats?.triangles ? ` ${m.stats.triangles} triangles` : ''}${m.stats?.bbox ? ` size ${m.stats.bbox.size.join('×')}` : ''} @[${m.rect.x},${m.rect.y},${m.rect.width}x${m.rect.height}]`).join('\n') : 'No 3D models.',
+        text: rows.length ? rows.map((m) => `p${m.page} #${m.index} ${m.name} (${m.format.toUpperCase()}, ${m.kind}${m.acrobat ? ', PDF 3D' : ''}, ${Math.round(m.size / 1024)} KB)${m.stats?.triangles ? ` ${m.stats.triangles} triangles` : ''}${m.stats?.bbox ? ` size ${m.stats.bbox.size.join('×')}` : ''}${m.views ? ` views: ${m.views.slice(0, 20).map((v) => v.slice(0, 60)).join(', ')}${m.views.length > 20 ? ', …' : ''} (opens with ${m.openView?.slice(0, 60)})` : ''} @[${m.rect.x},${m.rect.y},${m.rect.width}x${m.rect.height}]`).join('\n') : 'No 3D models.',
         data: { models: rows },
       };
     },

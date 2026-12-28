@@ -57,6 +57,10 @@ export interface U3DPart {
   color?: [number, number, number, number?];
   /** column-major 4×4 transform (default identity) */
   matrix?: number[];
+  /** names of the groups the part is in, nearest first */
+  groups?: string[];
+  /** the file itself does not show this part (a PDF view may) */
+  hidden?: boolean;
 }
 
 export interface U3DScene {
@@ -334,7 +338,7 @@ function mul(a: number[], b: number[]): number[] {
 }
 
 /** Read a U3D file into world-space triangle parts. */
-export function readU3D(bytes: Uint8Array): U3DScene {
+export function readU3D(bytes: Uint8Array, o: { hidden?: boolean } = {}): U3DScene {
   const notes: string[] = [];
   const nodes = new Map<string, NodeInfo>();
   const meshes = new Map<string, ClodMesh>();
@@ -497,9 +501,15 @@ export function readU3D(bytes: Uint8Array): U3DScene {
     return mul(p.name ? world(p.name, depth + 1) : IDENTITY, p.matrix);
   };
 
+  const groupsOf = (name: string): string[] => {
+    const out: string[] = [];
+    for (let p = nodes.get(name)?.parents[0]?.name; p && out.length < 64 && !out.includes(p); p = nodes.get(p)?.parents[0]?.name) out.push(p);
+    return out;
+  };
+
   const parts: U3DPart[] = [];
   for (const n of nodes.values()) {
-    if (n.kind !== 'model' || !n.resource || n.visibility === 0) continue;
+    if (n.kind !== 'model' || !n.resource || (n.visibility === 0 && !o.hidden)) continue;
     const m = meshes.get(n.resource);
     if (!m || !m.faces.length) continue;
     const mat = world(n.name);
@@ -526,7 +536,7 @@ export function readU3D(bytes: Uint8Array): U3DScene {
         }
       });
       const indices = new Uint32Array(faces.length * 3).map((_, i) => i);
-      parts.push({ name: n.name, positions, indices, colors, color: [color[0], color[1], color[2], color[3]] });
+      parts.push({ name: n.name, positions, indices, colors, color: [color[0], color[1], color[2], color[3]], groups: groupsOf(n.name), ...(n.visibility === 0 ? { hidden: true } : {}) });
     }
   }
   for (const m of meshes.values()) if (!m.complete && m.faces.length < m.faceCount) notes.push(`${m.name}: ${m.faces.length}/${m.faceCount} faces decoded`);

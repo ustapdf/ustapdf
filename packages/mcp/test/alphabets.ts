@@ -4,6 +4,9 @@
  */
 import { PDFDocument } from '@cantoo/pdf-lib';
 import type { ToolContext } from '@ustapdf/core';
+import { BlankFont } from '../../core/src/ops/blankfont.js';
+import { resolveFont } from '../../core/src/fonts.js';
+import { ocrLanguage } from '../../core/src/ops/ocrlayout.js';
 
 type Call = (name: string, args: any) => Promise<{ text: string; data?: unknown }>;
 
@@ -36,4 +39,17 @@ export async function otherAlphabets(ctx: ToolContext, call: Call, check: (ok: b
   const g3 = await call('ocr', { mode: 'editable', force: true });
   check((g3.data as any).pages[0].words === 12 && !(g3.data as any).pages[0].asImage, 'ocr: a page in the languages asked for becomes text as before');
   ctx.engine!.ocr = saved;
+
+  // the language becomes part of a web address and of a file name
+  const refused = ['../../x', 'tur/../../eng', 'https://a.example/x', 'tur+..', 'eng?x=1', 'C:\\x', '', 'a'.repeat(5000), 'tur+eng+ara+rus+ell+heb+deu'].filter((l) => { try { ocrLanguage(l); return false; } catch { return true; } });
+  check(refused.length === 9 && ocrLanguage('TUR+chi_sim') === 'tur+chi_sim', `ocr: a language that is no language code is refused before anything is fetched (${refused.length} of 9)`);
+
+  // more characters than one font has room for: all of them can still be read
+  const long = await PDFDocument.create(), page = long.addPage([600, 800]);
+  const blank = new BlankFont(long, await resolveFont(long as any, ctx.fonts, { family: 'Noto Sans' }, 'ğ'));
+  let first = '', last = '';
+  for (let r = 0; r < 800; r++) { const t = String.fromCodePoint(...[...Array(100)].map((_, k) => 0x20000 + r * 100 + k)); if (!r) first = t; last = t; blank.draw(page, [{ text: t, at: 0, width: 300 + r / 8 }], { x: 20, y: 790 - r * 0.9, size: 10, turn: 0 }); }
+  blank.finish();
+  const read = (await ctx.engine!.pageText(await long.save(), 1)).text;
+  check(read.includes(first.slice(0, 20)) && read.includes(last.slice(0, 20)) && !read.includes('\0'), 'ocr: a long document with many characters keeps all of its hidden text');
 }

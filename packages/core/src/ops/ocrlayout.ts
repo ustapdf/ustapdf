@@ -4,7 +4,18 @@
  * from it. Here the words are put into lines and each word is measured again from its own ink: the
  * connected shapes of the page image inside its line, without the shapes that reach out of the line.
  */
+import { PdfToolError } from '../util.js';
 import type { OcrWord, PagePixels } from '../engine.js';
+
+/** What is read when no language is given. */
+export const DEFAULT_LANG = 'tur+eng';
+
+/** The language names a download and a file: only language codes, and only a few of them. */
+export function ocrLanguage(lang: string | undefined): string {
+  if (lang === undefined) return DEFAULT_LANG;
+  if (!/^[a-z]{3}(_[a-z]{3,8})?(\+[a-z]{3}(_[a-z]{3,8})?){0,5}$/i.test(lang)) throw new PdfToolError(`Unknown OCR language "${lang.slice(0, 60)}"`, { next: 'give language codes such as tur, eng or tur+eng' });
+  return lang.toLowerCase();
+}
 
 /** A recognised word in page points (top-left origin). */
 export interface LaidWord {

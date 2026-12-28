@@ -6,7 +6,7 @@ import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './com
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
 import { BlankFont, canDraw, RTL } from './blankfont.js';
-import { layoutWords, wellRead, type LaidWord } from './ocrlayout.js';
+import { DEFAULT_LANG, layoutWords, ocrLanguage, wellRead, type LaidWord } from './ocrlayout.js';
 import { chooseFamily, slantOf, strokeOf, type Family, type Unit } from './ocrfont.js';
 import { writtenOnScan } from './scan.js';
 
@@ -735,9 +735,6 @@ function dropHidden(doc: PDFDocument, page: ReturnType<PDFDocument['getPage']>):
   if (remove.size) setPageContent(doc, page, rewriteGlyphs(pg, { remove, shift: new Map() }));
 }
 
-/** What is read when no language is given. */
-const DEFAULT_LANG = 'tur+eng';
-
 /**
  * Recognises text on scanned/image pages (tesseract.js).
  * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
@@ -747,6 +744,7 @@ const DEFAULT_LANG = 'tur+eng';
 export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace; unread?: boolean; unsure?: boolean }[] }> {
   const e = needEngine(engine);
   if (!e.ocr) throw new PdfToolError('OCR is not available in this environment', { next: 'use the UstaPDF MCP server or the desktop editor (OCR may be turned off there with USTAPDF_OFFLINE)' });
+  const lang = ocrLanguage(o.lang);
   const count = await e.pageCount(bytes);
   const doc = await load(bytes);
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
@@ -761,11 +759,10 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
       if (pt.text.replace(/\s/g, '').length > 40 && !(await writtenOnScan(e, bytes, i + 1, pt).catch(() => false))) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
     }
     const r = await e.renderPage(bytes, i + 1, { dpi: o.dpi ?? 300, annotations: false, maxPixels: 5000 });
-    const lang = o.lang ?? DEFAULT_LANG;
     const all = (await e.ocr(r.data, lang)).filter((w) => w.text.trim()), verdict = wellRead(all);
     // nothing but guesses: neither shown nor hidden, they would stand in the page as if they were its text. Where a
     // language was chosen the script is known, and a poor reading (vocalised Arabic) still helps to find words.
-    const chosenLang = lang.toLowerCase().split('+').some((l) => !DEFAULT_LANG.split('+').includes(l));
+    const chosenLang = lang.split('+').some((l) => !DEFAULT_LANG.split('+').includes(l));
     if (all.length && !verdict.read && !chosenLang) { report.push({ page: i + 1, words: 0, unread: true, skipped: `the writing could not be read as ${lang}: another alphabet or language, or too unclear a scan; the page was left as it is (give its language in lang, e.g. ara, rus, ell, heb, deu)` }); continue; }
     const read = all.filter((w) => w.confidence >= 30 && (chosenLang || !verdict.lost.has(w)));
     const page = doc.getPage(i);

@@ -1,6 +1,6 @@
 {
   "name": "@ustapdf/core",
-  "version": "0.6.11",
+  "version": "0.6.12",
   "description": "Isomorphic PDF editing engine and shared AI tool registry for UstaPDF",
   "license": "MIT",
   "author": "UstaPDF contributors",
@@ -55,7 +55,7 @@
     "@expo-google-fonts/noto-serif": "^0.4.2",
     "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.4",
-    "node-forge": "^1.4.5",
+    "node-forge": "^1.5.0",
     "qrcode": "^1.5.4",
     "zod": "^4.6.0"
   },

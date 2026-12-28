@@ -78,7 +78,7 @@ function parseCrl(derStr: string): CrlEntry | undefined {
     if (t[k] && t[k].type === A.Type.SEQUENCE && t[k].tagClass === A.Class.UNIVERSAL) {
       for (const r of kids(t[k])) { const rr = kids(r); revoked.set(normSerial(forge.util.bytesToHex(rr[0].value as string)), timeOf(rr[1])); }
     }
-    return { issuerDer: cms.der(issuer), thisUpdate, nextUpdate, revoked, tbs: cms.der(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig) };
+    return { issuerDer: cms.der(issuer), thisUpdate, nextUpdate, revoked, tbs: cms.received(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig) };
   } catch { return undefined; }
 }
 
@@ -115,7 +115,7 @@ function parseOcsp(derStr: string): OcspEntry | undefined {
     });
     const certs: forge.pki.Certificate[] = [];
     if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* skip */ } }
-    return { tbs: cms.der(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig), certs, producedAt, singles };
+    return { tbs: cms.received(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig), certs, producedAt, singles };
   } catch { return undefined; }
 }
 
@@ -256,7 +256,7 @@ export function archivedRevocation(si: cms.ParsedSignerInfo): Revocation {
   for (const v of cms.attrValues(si.signedAttrs as any, cms.OID.revocationInfoArchival)) {
     for (const part of kids(v)) {
       if (part.tagClass !== A.Class.CONTEXT_SPECIFIC) continue;
-      for (const item of kids(kids(part)[0] ?? part)) (part.type === 0 ? out.crls : out.ocsps).push(cms.der(item));
+      for (const item of kids(kids(part)[0] ?? part)) (part.type === 0 ? out.crls : out.ocsps).push(cms.received(item));
     }
   }
   return out;

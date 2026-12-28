@@ -7,6 +7,8 @@ import { PDFDocument, PDFFont, PDFName, PDFOperator, PDFOperatorNames as Ops, PD
 
 export const RTL = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
 const MARK = /\p{Mn}/u; // stands on a letter and takes no room of its own
+/** where a font is full: what is left is room for the line being written */
+const ROOM = 60000;
 const hex4 = (n: number) => n.toString(16).toUpperCase().padStart(4, '0');
 
 /** Can this embedded font draw every letter of the text? */
@@ -29,10 +31,11 @@ export function leftToRight(text: string): string[] {
 }
 
 export class BlankFont {
-  /** "width character" → code: every glyph is empty, so a width is all that tells two of a character apart */
-  private codes = new Map<string, number>();
-  private ref?: PDFRef;
-  private names = new WeakMap<PDFPage, PDFName>();
+  /**
+   * "width character" → code: every glyph is empty, so a width is all that tells two of a character apart. A font has
+   * room for 65535 codes; a long document in a script with many characters goes on in another one.
+   */
+  private sets: { codes: Map<string, number>; ref: PDFRef; names: WeakMap<PDFPage, PDFName> }[] = [];
   /** `base`: an embedded font to take the empty glyph (its space) from */
   constructor(private doc: PDFDocument, private base: PDFFont) {}
 
@@ -42,12 +45,14 @@ export class BlankFont {
    * needs: readers that see a jump between two words take them for two lines and turn each round by itself.
    */
   draw(page: PDFPage, words: { text: string; at: number; width: number }[], o: { x: number; y: number; size: number; turn: number }): void {
+    if (!this.sets.length || this.sets[this.sets.length - 1].codes.size > ROOM) this.sets.push({ codes: new Map(), ref: this.doc.context.nextRef(), names: new WeakMap() });
+    const { codes, ref, names } = this.sets[this.sets.length - 1];
     const glyphs: string[] = [];
     let pen = 0;
     const put = (ch: string, to: number) => {
       const width = Math.min(9999, Math.max(0, Math.round((to - pen) / o.size * 1000))), key = `${width} ${ch}`;
-      let c = this.codes.get(key);
-      if (!c) this.codes.set(key, (c = this.codes.size + 1));
+      let c = codes.get(key);
+      if (!c) codes.set(key, (c = codes.size + 1));
       glyphs.push(hex4(c));
       pen += (width * o.size) / 1000;
     };
@@ -62,10 +67,9 @@ export class BlankFont {
       let k = 0;
       for (const ch of letters) { if (wide === letters.length || !MARK.test(ch)) k++; put(ch, from + ((end - from) * k) / wide); }
     }
-    if (!glyphs.length || this.codes.size > 65000) return;
-    this.ref ??= this.doc.context.nextRef();
-    let name = this.names.get(page);
-    if (!name) this.names.set(page, (name = page.node.newFontDictionary('Unseen', this.ref)));
+    if (!glyphs.length) return;
+    let name = names.get(page);
+    if (!name) names.set(page, (name = page.node.newFontDictionary('Unseen', ref)));
     const n = (v: number) => PDFNumber.of(Math.round(v * 1e4) / 1e4), a = (o.turn * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
     page.pushOperators(
       PDFOperator.of(Ops.PushGraphicsState), PDFOperator.of(Ops.BeginText),
@@ -77,16 +81,19 @@ export class BlankFont {
     );
   }
 
-  /** Put the font into the document, once all its letters are known. */
+  /** Put the fonts into the document, once all their letters are known. */
   finish(): void {
-    if (!this.ref) return;
+    for (const s of this.sets) if (s.codes.size) this.write(s.codes, s.ref);
+  }
+
+  private write(codes: Map<string, number>, ref: PDFRef): void {
     const { context } = this.doc, fk = (this.base as any).embedder.font;
     const subset = fk.createSubset();
     const blank: number = subset.includeGlyph(fk.glyphForCodePoint(32));
     const file = context.register(context.flateStream(subset.encode() as Uint8Array));
-    const map = new Uint8Array((this.codes.size + 1) * 2);
-    for (let i = 0; i <= this.codes.size; i++) { map[i * 2] = blank >> 8; map[i * 2 + 1] = blank & 255; }
-    const known = [...this.codes].map(([key, c]) => { const at = key.indexOf(' '); return { c, width: +key.slice(0, at), ch: key.slice(at + 1) }; });
+    const map = new Uint8Array((codes.size + 1) * 2);
+    for (let i = 0; i <= codes.size; i++) { map[i * 2] = blank >> 8; map[i * 2 + 1] = blank & 255; }
+    const known = [...codes].map(([key, c]) => { const at = key.indexOf(' '); return { c, width: +key.slice(0, at), ch: key.slice(at + 1) }; });
     const pairs = known.map(({ ch, c }) => `<${hex4(c)}> <${[...Array(ch.length)].map((_, i) => hex4(ch.charCodeAt(i))).join('')}>`);
     const blocks: string[] = [];
     for (let i = 0; i < pairs.length; i += 100) { const p = pairs.slice(i, i + 100); blocks.push(`${p.length} beginbfchar\n${p.join('\n')}\nendbfchar`); }
@@ -97,6 +104,6 @@ export class BlankFont {
       Type: 'Font', Subtype: 'CIDFontType2', BaseFont, CIDSystemInfo: { Registry: PDFHexString.of('41646F6265'), Ordering: PDFHexString.of('4964656E74697479'), Supplement: 0 },
       FontDescriptor: descriptor, DW: 500, W: [1, known.map((k) => k.width)], CIDToGIDMap: context.register(context.flateStream(map)),
     }));
-    context.assign(this.ref, context.obj({ Type: 'Font', Subtype: 'Type0', BaseFont, Encoding: 'Identity-H', DescendantFonts: [cid], ToUnicode: context.register(context.flateStream(cmap)) }));
+    context.assign(ref, context.obj({ Type: 'Font', Subtype: 'Type0', BaseFont, Encoding: 'Identity-H', DescendantFonts: [cid], ToUnicode: context.register(context.flateStream(cmap)) }));
   }
 }

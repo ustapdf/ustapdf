@@ -122,6 +122,11 @@ export const ctx = (n: number, v: Asn1[] | string, constructed = Array.isArray(v
 export const algId = (o: string, withNull = true) => (withNull ? seq(oid(o), nul()) : seq(oid(o)));
 export const der = (a: Asn1) => A.toDer(a).getBytes();
 export const fromDer = (s: string) => A.fromDer(s, { parseAllBytes: false, strict: false } as any);
+/**
+ * A parsed structure as it was received. What was signed are these bytes: a new encoding would undo changes made to
+ * the old one (a serial number with other leading bytes), and the signature would still seem to fit.
+ */
+export const received = (a: Asn1): string => (a as { receivedBytes?: string }).receivedBytes ?? der(a);
 const kids = (a: Asn1) => (Array.isArray(a.value) ? (a.value as Asn1[]) : []);
 const oidOf = (a: Asn1 | undefined) => (a && a.type === T.OID && a.tagClass === U ? A.derToOid(a.value as string) : '');
 
@@ -261,7 +266,7 @@ export function parseSignedData(derBytes: string): ParsedSignedData {
     if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 0) {
       for (const c of kids(p[i])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* other certificate types */ } }
     } else if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 1) {
-      for (const c of kids(p[i])) crls.push(der(c));
+      for (const c of kids(p[i])) crls.push(received(c));
     }
   }
   const signers: ParsedSignerInfo[] = kids(p[p.length - 1]).map((si) => {

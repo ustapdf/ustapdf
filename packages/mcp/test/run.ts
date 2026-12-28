@@ -12,7 +12,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, texFacesDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, texFacesDoc, wideFormulaDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1513,6 +1513,14 @@ async function main() {
     check(run.some((r) => r.includes('slanted') && /<w:i\/>/.test(r)) && !run.some((r) => r.includes('from here') && /<w:i\/>/.test(r)), 'Word: a word in a TeX italic face stays slanted, the words after it upright');
     check(d.equations === 2 && d.formulaPictures === 0 && x.includes('\u21a6'), `Word: "maps to" and barred letters in neighbouring lines are equations (${JSON.stringify([d.equations, d.formulaPictures])})`);
     check(!x.includes('Wednesday') && x.includes('The figure above'), 'Word: what the frame of a drawing cuts off is not written');
+    check(/\u03f5/.test(x) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(x), 'Word: a sign that came as a bare code of a TeX font is written as that sign');
+    await fs.writeFile(path.join(out, 'genis-formul.pdf'), await wideFormulaDoc());
+    await call('open_pdf', { path: 'genis-formul.pdf' });
+    await call('export_document', { format: 'docx', path: 'genis-formul.docx' });
+    await call('close_document', {});
+    const y = new TextDecoder().decode(binary.unzip(new Uint8Array(await fs.readFile(path.join(out, 'genis-formul.docx')))).get('word/document.xml')!);
+    const at = ['upper left 11', 'upper right 0', '<m:oMathPara', 'lower left 0', 'lower right 0'].map((t) => y.indexOf(t));
+    check(at.every((v, k) => v > (at[k - 1] ?? -1)) && (y.match(/w:num="2"/g) ?? []).length === 2, `Word: a formula across both columns stands between two parts in columns (${at.join()})`);
   }
 
   // small files made to keep the program busy: forms that call themselves, a page crowded with everything

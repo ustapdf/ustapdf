@@ -424,7 +424,7 @@ export async function texFacesDoc(): Promise<Uint8Array> {
     Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, (_, k) => width[k] ?? 500),
     Encoding: { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: Object.entries(more).flatMap(([k, v]) => [Number(k), PDFName.of(v)]) },
   }));
-  const names: Record<string, PDFRef> = { R: font('CMR10', { 1: 'macron' }), I: font('CMMI10'), K: font('CMTI10'), S: font('CMSY10', { 33: 'arrowright', 55: 'seven' }, { 33: 1000, 55: 0 }), T: times.ref };
+  const names: Record<string, PDFRef> = { R: font('CMR10', { 1: 'macron' }), I: font('CMMI10', { 15: 'g15' }), K: font('CMTI10'), S: font('CMSY10', { 33: 'arrowright', 55: 'seven' }, { 33: 1000, 55: 0 }), T: times.ref };
   for (const [k, ref] of Object.entries(names)) p.node.setFontDictionary(PDFName.of(k), ref);
   const ops: string[] = [];
   const put = (f: string, size: number, x: number, y: number, s: string) => ops.push(`BT /${f} ${size} Tf ${x} ${y} Td <${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}> Tj ET`);
@@ -432,11 +432,28 @@ export async function texFacesDoc(): Promise<Uint8Array> {
   put('T', 12, 72, 734, 'was kept in the room, and we call it'); put('K', 12, 262, 734, 'slanted'); put('T', 12, 310, 734, 'from here on.');
   put('T', 12, 72, 721, 'The rule'); put('I', 12, 120, 721, 'u'); put('S', 12, 130, 721, '7!'); put('I', 12, 146, 721, 'u'); put('R', 12, 146, 721, '\u0001'); put('T', 12, 156, 721, 'was used in all runs that were made.');
   put('T', 12, 72, 708, 'The same'); put('I', 12, 147, 708, 'v'); put('R', 12, 147, 711, '\u0001'); put('T', 12, 158, 708, 'was not, as it was written in the spring.');
+  // a sign the file gives no name for: only its code tells
+  put('T', 12, 72, 695, 'It holds for small'); put('I', 12, 172, 695, '\u000f'); put('T', 12, 184, 695, 'and for no other value.');
   // the drawing: a frame, a curve and a word; the date below lies outside the frame
   ops.push('q 100 400 300 200 re W n 1 w 110 410 280 180 re S 110 410 m 200 500 300 420 390 590 c S');
   put('T', 12, 200, 540, 'liquid'); put('T', 4, 250, 385, 'Wednesday, January 6');
   ops.push('Q');
   put('T', 12, 72, 360, 'The figure above shows how the energy grows with the temperature.');
+  p.node.addContentStream(ctx.register(ctx.flateStream(ops.join('\n'))));
+  return doc.save();
+}
+
+/** Two columns of text, a formula as wide as the page between them, and two columns again. */
+export async function wideFormulaDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), p = doc.addPage([595, 842]), ctx = doc.context, times = await doc.embedFont(StandardFonts.TimesRoman);
+  for (const [k, name] of [['R', 'CMR10'], ['I', 'CMMI10']]) p.node.setFontDictionary(PDFName.of(k), ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500), Encoding: 'WinAnsiEncoding' })));
+  p.node.setFontDictionary(PDFName.of('T'), times.ref);
+  const ops: string[] = [], put = (f: string, size: number, x: number, y: number, s: string) => ops.push(`BT /${f} ${size} Tf ${x} ${y} Td (${s.replace(/[()]/g, '\\\\$&')}) Tj ET`);
+  const text = (x: number, y: number, name: string) => { for (let k = 0; k < 12; k++) put('T', 10, x, y - k * 12, `${name} ${k} the energy of all particles was seen in every`); };
+  text(60, 780, 'upper left'); text(310, 780, 'upper right');
+  [...'y=a+b+c+d+e+g+h+k+m+n+p+q+r+s+t+u'].forEach((c, k) => put(/[a-z]/.test(c) ? 'I' : 'R', 10, 130 + k * 10, 610, c));
+  put('I', 10, 460, 617, 'v'); put('I', 10, 460, 603, 'w'); ops.push('0.4 w 458 612.5 m 468 612.5 l S'); put('R', 10, 520, 610, '(7)');
+  text(60, 570, 'lower left'); text(310, 570, 'lower right');
   p.node.addContentStream(ctx.register(ctx.flateStream(ops.join('\n'))));
   return doc.save();
 }

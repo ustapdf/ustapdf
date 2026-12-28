@@ -152,10 +152,18 @@ function seenColor(full: PagePixels, bare: PagePixels, it: Rect): string | undef
 }
 
 /** Is there anything of this text on the page? What a picture's frame cuts off, or what is under something else, leaves no trace. */
-function leavesInk(full: PagePixels, bare: PagePixels, it: Rect): boolean {
+function leavesInk(full: PagePixels, bare: PagePixels, it: Rect, others: Rect[] = []): boolean {
   const b = box(full, { x: it.x - 1, y: it.y - 1, width: it.width + 2, height: it.height + 2 });
-  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (apart(rgbAt(full, x, y), rgbAt(bare, x, y)) > 10) return true;
-  return false;
+  // (where other lettering crosses it nothing can be told; if that is nearly everywhere, it stays)
+  const over = others.map((o) => box(full, { x: o.x - 1, y: o.y - 1, width: o.width + 2, height: o.height + 2 }));
+  let free = 0;
+  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) {
+    if (over.some((o) => x >= o.x0 && x < o.x1 && y >= o.y0 && y < o.y1)) continue;
+    if (apart(rgbAt(full, x, y), rgbAt(bare, x, y)) > 10) return true;
+    free++;
+  }
+  const h = b.y1 - b.y0;
+  return free < Math.max(h * (b.x1 - b.x0) * 0.15, h * h * 1.5);
 }
 
 /** Nothing but fields of one colour, one over the other: the shading of rows. */
@@ -777,6 +785,26 @@ function cellLines(items: TextItem[]): Line[] {
 interface Placed { top: number; bottom: number; x0: number; x1: number; region: number; lines?: Line[]; heading?: number; table?: Table; picture?: Rect; formula?: FormulaRow; /** a formula shown as it looks on the page */ drawn?: { rect: Rect; items: TextItem[] }; /** "(3)" beside a formula */ number?: FormulaZone['number'] }
 interface Column { x0: number; x1: number; top: number; bottom: number; things: Placed[] }
 
+/**
+ * A formula or drawing as wide as the page between columns of text belongs to none of them: the columns end above it
+ * and begin anew under it. (It was put into the column its left end lies in, which would then be as wide as the page.)
+ */
+function splitByWide(things: Placed[]): Placed[] {
+  const wide = (t: Placed) => !!(t.formula || t.drawn || t.picture), spans = new Map<number, { x0: number; x1: number }>();
+  for (const t of things) if (!wide(t)) { const s = spans.get(t.region); if (s) { s.x0 = Math.min(s.x0, t.x0); s.x1 = Math.max(s.x1, t.x1); } else spans.set(t.region, { x0: t.x0, x1: t.x1 }); }
+  if (spans.size < 2 || things.length > 3000) return things;
+  const cuts = things.filter((t) => {
+    const own = spans.get(t.region);
+    return wide(t) && own && [...spans].some(([k, s]) => k !== t.region && (s.x0 > own.x1 - 2 || s.x1 < own.x0 + 2) && Math.min(t.x1, s.x1) - Math.max(t.x0, s.x0) > (s.x1 - s.x0) * 0.2)
+      && !things.some((q) => q !== t && q.top < t.bottom - 3 && q.bottom > t.top + 3);
+  }).sort((a, b) => a.top - b.top);
+  if (!cuts.length || cuts.length > 60) return things;
+  const out: Placed[] = [], bands: Placed[][] = Array.from({ length: cuts.length + 1 }, () => []), step = Math.max(...things.map((t) => t.region)) + 1;
+  for (const t of things) if (!cuts.includes(t)) bands[cuts.filter((c) => c.top < (t.top + t.bottom) / 2).length].push(t);
+  bands.forEach((b, k) => { for (const t of b) t.region += 2 * k * step; out.push(...b); if (cuts[k]) { cuts[k].region = (2 * k + 1) * step; out.push(cuts[k]); } });
+  return out;
+}
+
 /** The parts of a page one under the other; each of one column, or of several side by side. */
 function columnsOf(things: Placed[]): Column[][] {
   const out: Column[][] = [];
@@ -847,7 +875,7 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       if (ink.some((a) => a.width > 40 && a.height > 40)) {
         const all = await engine.renderPixels?.(bytes, pt.page, { dpi: 110, annotations: false }).catch(() => undefined);
         const area = new Limit(3e7), said = pt.items.filter((i) => i.str.trim() && !HELD_IN.test(i.str));
-        const gone = all ? new Set(said.filter((i) => area.take(i.width * i.height * all.scale * all.scale + 50) && !leavesInk(all, bare, i))) : new Set<TextItem>();
+        const gone = all ? new Set(said.filter((i) => area.take(i.width * i.height * all.scale * all.scale + 50) && !leavesInk(all, bare, i, said.length < 5000 ? said.filter((q) => q !== i && q.x < right(i) + 1 && right(q) > i.x - 1 && q.y < bottom(i) + 1 && bottom(q) > i.y - 1).slice(0, 30) : []))) : new Set<TextItem>();
         // (many: a scan with its words laid under it)
         if (gone.size && gone.size < said.length * 0.4) pt = { ...pt, items: pt.items.filter((i) => !gone.has(i)) };
       }
@@ -1079,7 +1107,7 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     };
     for (const q of loose) boxOf(q.lines, q.turn);
 
-    const groups = columnsOf(things);
+    const groups = columnsOf(splitByWide(things));
     // the foot of the page stands at its own place, whatever the text over it does
     for (let l = groups[groups.length - 1]; l?.length === 1;) {
       const th = l[0].things, t = th[th.length - 1], over = th[th.length - 2] ?? { bottom: Math.max(0, ...(groups[groups.length - 2] ?? []).map((c) => c.bottom)) };
@@ -1111,9 +1139,11 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
       for (const [k, c] of cols.entries()) {
         const x0 = many && k ? c.x0 : g.l, x1 = many && k < cols.length - 1 ? c.x1 : g.w - g.r, middle = many ? (c.x0 + c.x1) / 2 : g.w / 2;
         cur = start;
-        let hold = (k ? '<w:r><w:br w:type="column"/></w:r>' : '') + anchors;
+        let hold = anchors;
         anchors = '';
         const out: string[] = [];
+        // (the line that holds the break still counts in the column before it: a paragraph of its own, next to nothing high)
+        if (k) { out.push(w.gap(1, { keep: '<w:r><w:br w:type="column"/></w:r>' + hold })); hold = ''; cur += 1; }
         // what has to stand in a paragraph before a table can begin: the page break, the boxes of the page, the space over it
         const spacer = (pt: number) => { out.push(w.gap(Math.max(1, pt), { keep: hold, breakBefore })); cur += Math.max(1, pt); hold = ''; breakBefore = false; };
         for (const t of c.things) {
@@ -1138,7 +1168,7 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
             const r = t.formula, mid = (t.x0 + t.x1) / 2, centred = Math.abs(mid - (x0 + x1) / 2) < 4;
             const pad = t.drawn ? 3 : 0, a: Rect = { x: t.x0 - pad, y: t.top - pad, width: t.x1 - t.x0 + 2 * pad, height: t.bottom - t.top + 2 * pad };
             const top = r ? r.base - r.up : a.y, height = r ? r.up + r.down : a.height;
-            if ((breakBefore || (k && !out.length)) && top - cur > 1) spacer(top - cur);
+            if (breakBefore && top - cur > 1) spacer(top - cur);
             // the space over an equation is part of its line: if Word sets it a little higher or lower, what follows stays where it is
             const room = Math.max(0, Math.min(1500 - height, top - cur));
             // (Word breaks what is wider than its line: a little room to spare)
@@ -1168,8 +1198,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
           if (!p) continue;
           // beside what is already there, or down where Word would begin a new page for it: a box of its own
           if ((t.lines!.length < 3 && p.top + p.height > g.h - g.b - 3) || p.top < cur - Math.max(6, t.lines![0].fontSize * 0.8)) { boxOf(t.lines!, 0); hold += anchors; anchors = ''; continue; }
-          // (Word leaves out the space over a paragraph that begins a page or a column)
-          if ((breakBefore || (k && !out.length)) && p.top - cur > 1) spacer(p.top - cur);
+          // (Word leaves out the space over a paragraph that begins a page)
+          if (breakBefore && p.top - cur > 1) spacer(p.top - cur);
           p.p.before = Math.max(0, p.top - cur);
           p.p.keep = hold || undefined; p.p.breakBefore = breakBefore || undefined;
           hold = ''; breakBefore = false;

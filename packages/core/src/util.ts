@@ -321,3 +321,17 @@ export function faceStyle(name: string | undefined): { bold: boolean; italic: bo
     italic: /italic|oblique|slant|-it\b|,i\b/i.test(n) || /[-a-z](?:Ital|Obli)(?![a-z])/.test(n) || TEX_ITALIC.test(n),
   };
 }
+
+/** The codes of the TeX fonts below the letters, for files that do not say what they stand for. */
+const TEX_CODES: [RegExp, string[]][] = [[/^(CMMI|LMMathIt)/i, [...'\u0393\u0394\u0398\u039b\u039e\u03a0\u03a3\u03a5\u03a6\u03a8\u03a9\u03b1\u03b2\u03b3\u03b4\u03f5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03c0\u03c1\u03c3\u03c4\u03c5\u03d5\u03c7']], [/^(CMB?SY|LMMathSy)/i, [...'\u2212\u22c5\u00d7\u2217\u00f7\u22c4\u00b1\u2213\u2295\u2296\u2297\u2298\u2299\u25cb\u2218\u2022\u224d\u2261\u2286\u2287\u2264\u2265\u2aaf\u2ab0\u223c\u2248\u2282\u2283\u226a\u226b\u227a\u227b']],
+  [/^CM(R|BX|B|TI|SL|SS|SSBX|SSI|BXTI|BXSL|CSC|DUNH)\d/i, [...'\u0393\u0394\u0398\u039b\u039e\u03a0\u03a3\u03a5\u03a6\u03a8\u03a9', 'ff', 'fi', 'fl', 'ffi', 'ffl', ...'\u0131\u0237`\u00b4\u02c7\u02d8\u00af\u02da\u00b8\u00df\u00e6\u0153\u00f8\u00c6\u0152\u00d8']]];
+
+export const texSign = (face: string, code: number): string | undefined => TEX_CODES.find(([re]) => re.test(face))?.[1][code];
+
+/** Text of a TeX font whose signs came as bare codes, because the file does not say what they are: "for small \x0f" is "for small \u03f5". */
+export function texText(fontName: string | undefined, s: string): string {
+  if (!fontName || !/[\u0000-\u001f]/.test(s)) return s;
+  const face = fontName.replace(/^[A-Z]{6}\+/, '');
+  // (\u03d5: named phi in these fonts, as in the files that do say it)
+  return s.replace(/[\u0000-\u001f]/g, (c) => (texSign(face, c.charCodeAt(0)) ?? c).replace('\u03d5', '\u03c6'));
+}

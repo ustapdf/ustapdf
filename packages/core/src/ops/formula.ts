@@ -10,6 +10,7 @@
 import type { PageText, Rect, Rule, TextItem } from '../engine.js';
 import type { Glyph, PageGlyphs } from './glyphs.js';
 import { esc } from './binary.js';
+import { texSign } from '../util.js';
 
 const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height * 0.8;
 const right = (r: Rect) => r.x + r.width;
@@ -19,8 +20,6 @@ const faceOf = (i: TextItem) => (i.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
 /** Fonts that hold signs and variables, no words. */
 const MATHFONT = /^(CM(MI|SY|EX|MIB|BSY)|LMMath|MS[AB]M|EU[FSR]M|rsfs|Symbol|MTMI|MTSY|MTEX|MT ?Extra|Math|txsy|txmi|txex|pxsy|pxmi|pxex|stmary|wasy|bbm|eufm|CambriaMath|XITSMath|STIX.*Math|Euclid)/i;
 /** The font of large signs, which hang from their baseline. */
-/** The codes of the TeX fonts below the letters, for files that do not say what they stand for. */
-const CODES: [RegExp, string][] = [[/^(CMMI|LMMathIt)/i, '\u0393\u0394\u0398\u039b\u039e\u03a0\u03a3\u03a5\u03a6\u03a8\u03a9\u03b1\u03b2\u03b3\u03b4\u03f5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03c0\u03c1\u03c3\u03c4\u03c5\u03d5\u03c7'], [/^(CMB?SY|LMMathSy)/i, '\u2212\u22c5\u00d7\u2217\u00f7\u22c4\u00b1\u2213\u2295\u2296\u2297\u2298\u2299\u25cb\u2218\u2022\u224d\u2261\u2286\u2287\u2264\u2265\u2aaf\u2ab0\u223c\u2248\u2282\u2283\u226a\u226b\u227a\u227b']];
 const SYMBOLS = /^(CMB?SY|LMMathSy)/i, NOT = (i: TextItem) => SYMBOLS.test(faceOf(i)) && i.str.trim() === '6', /* the foot of "maps to", drawn before its arrow */ MAPS = (i: TextItem) => SYMBOLS.test(faceOf(i)) && i.str.trim() === '7' && i.width < 0.5;
 const HANGING = /^(CMEX|LMMathExt|MTEX|txex|pxex|euex)/i;
 const FUNCTIONS = /^(erfi|arccot|arcsec|arccsc|sech|csch|arcsinh|arccosh|arctanh|arsinh|arcosh|artanh|sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|coth|arcsin|arccos|arctan|exp|log|ln|lg|lim|max|min|sup|inf|det|dim|ker|deg|arg|gcd|Pr|erf|erfc|sgn|sign|diag|Tr|tr|Re|Im|mod|const|argmax|argmin|limsup|liminf|lim sup|lim inf|rank|div|curl|rot|grad|Var|Cov|Res|sen|tg|ctg|cotg|adj|hom|Hom|Ker|End|Aut|supp|span|vol|ess|sinc)$/;
@@ -386,7 +385,7 @@ function signsOf(z: FormulaZone, pg: PageGlyphs): Node[] {
     const bold = /bold|BX|MIB|BSY/i.test(face), script = /^(CMSY|CMBSY|LMMathSym|EUSM|rsfs)/i.test(face), double = /^(MSBM|bbm)/i.test(face), gothic = /^EUFM/i.test(face);
     const slant = /^(CMMI|LMMathIt|MTMI|txmi|pxmi)/i.test(face) || /ital|obli/i.test(face);
     want.forEach((raw, k) => {
-      const g = its[k], code = raw.charCodeAt(0), known = code < 32 ? CODES.find(([re]) => re.test(face))?.[1][code] : raw === '~' && slant && MATHFONT.test(face) ? '\u20d7' : /^(CMMI|LMMathIt)/i.test(face) && /[\u03c6\u03d5]/.test(raw) ? (raw === '\u03c6' ? '\u03d5' : '\u03c6') /* TeX names them the other way round */ : undefined, c = known ?? PLAIN[raw] ?? raw;
+      const g = its[k], code = raw.charCodeAt(0), known = code < 32 ? texSign(face, code) : raw === '~' && slant && MATHFONT.test(face) ? '\u20d7' : /^(CMMI|LMMathIt)/i.test(face) && /[\u03c6\u03d5]/.test(raw) ? (raw === '\u03c6' ? '\u03d5' : '\u03c6') /* TeX names them the other way round */ : undefined, c = known ?? PLAIN[raw] ?? raw;
       spare.delete(g);
       if (/[\u0000-\u001f\ufffd]/.test(c) || (/[\ue000-\uf8ff]/.test(c) && !PIECE(c))) no(`unknown sign ${c.codePointAt(0)!.toString(16)}`);
       const w = (g.x1 - g.x0) / i.fontSize, sq = c === '\u221a' && SYMBOLS.test(face), h = hang ? hangs(raw, w) : sq ? 1 : 0;

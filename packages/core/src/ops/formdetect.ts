@@ -4,6 +4,7 @@
  * too; labels that are drawn rather than written as text are read with OCR when the host has it. */
 import { PdfToolError } from '../util.js';
 import type { Engine, OcrWord, Rect } from '../engine.js';
+import { ocrLanguage } from './ocrlayout.js';
 import type { NewField } from './forms.js';
 
 export interface DetectedField extends NewField {
@@ -137,7 +138,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
     for (const l of hLines) if (l.x2 - l.x1 >= long && !cellsPx.some((c) => c.ink >= 0.5 && l.y >= c.y - thick && l.y <= c.y + c.h + thick && l.x1 >= c.x - tol && l.x2 <= c.x + c.w + tol)) white(l.x1, l.y - 1, l.x2, l.y + 2);
     for (const l of vLines) if (l.y2 - l.y1 >= long && !cellsPx.some((c) => c.ink >= 0.5 && l.x >= c.x - thick && l.x <= c.x + c.w + thick && l.y1 >= c.y - tol && l.y2 <= c.y + c.h + tol)) white(l.x - 1, l.y1, l.x + 2, l.y2);
     const png = await engine.encodePixels({ width: W, height: H, data: img }, 'image/png');
-    const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(ocrFailed);
+    const found: OcrWord[] = await engine.ocr(png, ocrLanguage(o.lang)).catch(ocrFailed);
     for (const w of found) {
       const text = w.text.replace(/[|\[\]{}“”"]/g, '').trim();
       if (!/[\p{L}\p{N}]/u.test(text) || w.confidence < 30 || (text.length === 1 && w.confidence < 80)) continue;
@@ -162,7 +163,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
         out[i] = out[i + 1] = out[i + 2] = g; out[i + 3] = 255;
       }
       const png = await engine.encodePixels({ width: cw * k, height: ch * k, data: out }, 'image/png');
-      const found: OcrWord[] = await engine.ocr(png, o.lang ?? 'tur+eng').catch(ocrFailed);
+      const found: OcrWord[] = await engine.ocr(png, ocrLanguage(o.lang)).catch(ocrFailed);
       for (const w of found) {
         const text = w.text.replace(/[|\[\]{}“”"]/g, '').trim();
         if (!/[\p{L}\p{N}]/u.test(text) || w.confidence < 30) continue;

@@ -9,6 +9,7 @@ import forge from 'node-forge';
 import { PDFArray, PDFDict, PDFDocument, PDFRef, PDFName } from '@cantoo/pdf-lib';
 import { pades } from '@ustapdf/core';
 import type { ToolContext, ToolResult } from '@ustapdf/core';
+import { validateChain } from '../../core/src/ops/trust.js';
 
 type Call = (name: string, args?: Record<string, unknown>, expectError?: boolean) => Promise<ToolResult>;
 type Check = (cond: boolean, msg: string) => void;
@@ -62,6 +63,14 @@ function crlOf(issuer: Made, serial: string, when: Date): Uint8Array {
     pades.seq(pades.seq(pades.intBytes(forge.util.hexToBytes(serial)), utc(when))),
   );
   return raw(pades.der(pades.seq(tbs, pades.algId(SHA256_RSA), signDer(issuer.key, tbs))));
+}
+
+/** The same signed structure, the length of its signed part written with a byte too many: read alike, other bytes. */
+function reEncoded(derStr: string): string {
+  const at = derStr.charCodeAt(1) & 0x80 ? 2 + (derStr.charCodeAt(1) & 0x7f) : 2, l = derStr.charCodeAt(at + 1), n = l & 0x80 ? l & 0x7f : 0;
+  const len = n ? derStr.slice(at + 2, at + 2 + n) : String.fromCharCode(l);
+  const body = `\x30${String.fromCharCode(0x80 | (len.length + 1))}\x00${len}${derStr.slice(at + 2 + n)}`;
+  return `\x30\x82${String.fromCharCode(body.length >> 8, body.length & 255)}${body}`;
 }
 
 /** An OCSP response "good" for `cert`, signed by `responder` (whose certificate is included). */
@@ -326,6 +335,13 @@ export async function sigSecTests(call: Call, check: Check, ctx: ToolContext, ou
       const noSign = mk('Sec Ara (keyCertSign yok)', root, { ca: true, certSign: false, serial: '0e07' });
       const s4 = await chainOf('sec-zincir-4.pdf', mk('Sec İmzacı 4', noSign, { serial: '0e08' }), [noSign]);
       check(!!s4.chain && !s4.chain.trusted && /keyCertSign/.test(s4.chain.problems.join(' ')), 'an issuer whose keyUsage lacks keyCertSign is not trusted');
+
+      // what is signed are the received bytes: the same content in another encoding is not what was signed
+      const real = pades.certDer(leaf.cert), other = pades.certFromDer(reEncoded(real));
+      check(other.serialNumber === leaf.cert.serialNumber && pades.issuedBy(pades.certFromDer(real), inter.cert) && !pades.issuedBy(other, inter.cert), 'a certificate in another encoding than the signed one is refused');
+      const list = lat(crlOf(inter, leaf.cert.serialNumber, new Date(Date.now() - 1800e3)));
+      const said = (crl: string) => validateChain(leaf.cert, [inter.cert], [root.cert], { ocsps: [], crls: [crl] } as any, new Date(), false).chain[0].revocation;
+      check(said(list) === 'revoked' && said(reEncoded(list)) === 'not checked', `a revocation list in another encoding than the signed one does not count (${said(list)}, ${said(reEncoded(list))})`);
 
       // OCSP: a delegated responder needs the OCSP-signing usage, and the answer must be current
       const responder = mk('Sec OCSP', inter, { serial: '0e09', from: new Date(Date.now() - 60 * 86400e3), extra: [{ name: 'extKeyUsage', '1.3.6.1.5.5.7.3.9': true }] });

@@ -5,7 +5,8 @@ import { pageFrame, parsePages, PdfToolError, uniqueSorted, userRegex } from '..
 import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
-import { layoutWords, type LaidWord } from './ocrlayout.js';
+import { BlankFont, canDraw, RTL } from './blankfont.js';
+import { DEFAULT_LANG, layoutWords, ocrLanguage, wellRead, type LaidWord } from './ocrlayout.js';
 import { chooseFamily, slantOf, strokeOf, type Family, type Unit } from './ocrfont.js';
 import { writtenOnScan } from './scan.js';
 
@@ -738,16 +739,19 @@ function dropHidden(doc: PDFDocument, page: ReturnType<PDFDocument['getPage']>):
  * Recognises text on scanned/image pages (tesseract.js).
  * mode "searchable" (default) adds an invisible, selectable text layer and keeps the page image as it is;
  * mode "editable" covers each recognised word in the image and draws it as real, visible text.
+ * A page that was not really read (its script is another one than `lang`) is left as it is and reported as `unread`.
  */
-export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace }[] }> {
+export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes: Uint8Array, o: { pages?: string; lang?: string; dpi?: number; force?: boolean; mode?: 'searchable' | 'editable' } = {}): Promise<{ bytes: Uint8Array; pages: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace; unread?: boolean; unsure?: boolean }[] }> {
   const e = needEngine(engine);
   if (!e.ocr) throw new PdfToolError('OCR is not available in this environment', { next: 'use the UstaPDF MCP server or the desktop editor (OCR may be turned off there with USTAPDF_OFFLINE)' });
+  const lang = ocrLanguage(o.lang);
   const count = await e.pageCount(bytes);
   const doc = await load(bytes);
   const font = await resolveFont(doc, fonts, { family: 'Noto Sans' }, 'ğ');
   const editable = o.mode === 'editable';
   if (editable && !e.renderPixels) throw new PdfToolError('Editable OCR needs pixel rendering, which this environment does not have');
-  const report: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace }[] = [];
+  const blank = new BlankFont(doc, font);
+  const report: { page: number; words: number; skipped?: string; asImage?: number; face?: OcrFace; unread?: boolean; unsure?: boolean }[] = [];
   for (const i of uniqueSorted(parsePages(o.pages, count))) {
     if (!o.force) {
       const pt = await e.pageText(bytes, i + 1);
@@ -755,7 +759,12 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
       if (pt.text.replace(/\s/g, '').length > 40 && !(await writtenOnScan(e, bytes, i + 1, pt).catch(() => false))) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
     }
     const r = await e.renderPage(bytes, i + 1, { dpi: o.dpi ?? 300, annotations: false, maxPixels: 5000 });
-    const read = (await e.ocr(r.data, o.lang ?? 'tur+eng')).filter((w) => w.text.trim() && w.confidence >= 30);
+    const all = (await e.ocr(r.data, lang)).filter((w) => w.text.trim()), verdict = wellRead(all);
+    // nothing but guesses: neither shown nor hidden, they would stand in the page as if they were its text. Where a
+    // language was chosen the script is known, and a poor reading (vocalised Arabic) still helps to find words.
+    const chosenLang = lang.split('+').some((l) => !DEFAULT_LANG.split('+').includes(l));
+    if (all.length && !verdict.read && !chosenLang) { report.push({ page: i + 1, words: 0, unread: true, skipped: `the writing could not be read as ${lang}: another alphabet or language, or too unclear a scan; the page was left as it is (give its language in lang, e.g. ara, rus, ell, heb, deu)` }); continue; }
+    const read = all.filter((w) => w.confidence >= 30 && (chosenLang || !verdict.lost.has(w)));
     const page = doc.getPage(i);
     const f = pageFrame(page);
     // the words are measured again in the page image: lines, baselines and the real extent of each word
@@ -777,30 +786,46 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
       const p = f.toUser(w.x0, w.base);
       const next = nextOf.get(w);
       const width = next ? Math.max((w.x1 - w.x0) * 0.8, Math.min(w.x1 - w.x0, next.x0 - w.x0 - SPACE * size)) : w.x1 - w.x0;
+      if (!canDraw(font, w.text)) return blank.draw(page, [{ text: w.text, at: 0, width }], { x: p.x, y: p.y, size, turn: f.rotation });
       const squeeze = Math.min(400, Math.max(25, (width / (unitOf(w.text) * size)) * 100));
       page.pushOperators(pushGraphicsState(), setCharacterSqueeze(squeeze));
       page.drawText(w.text, { x: p.x, y: p.y, size, font, opacity: 0, rotate: degrees(f.rotation) });
       page.pushOperators(popGraphicsState());
     };
-    const lineSize = (line: LaidWord[]) => Math.max(1, medianOf(line.map((w) => (w.x1 - w.x0) / unitOf(w.text))));
+    // (letters the font does not have say nothing about the size: there it is the height of the taller words)
+    const lineSize = (line: LaidWord[]) => {
+      const known = line.filter((w) => canDraw(font, w.text)), tall = line.map((w) => w.bottom - w.top).sort((a, b) => a - b);
+      return Math.max(1, known.length * 2 >= line.length ? medianOf(known.map((w) => (w.x1 - w.x0) / unitOf(w.text))) : tall[Math.floor((tall.length - 1) * 0.8)] * 1.2);
+    };
+    // the words of one line. A line with right-to-left writing is written as a whole from its left end on, as
+    // other programs store it: readers turn such a line round.
+    const hideLine = (words: LaidWord[], size: number) => {
+      if (!words.some((w) => RTL.test(w.text))) { for (const w of words) hidden(w, size); return; }
+      const inOrder = [...words].sort((a, b) => a.x0 - b.x0), x0 = inOrder[0].x0, p = f.toUser(x0, inOrder[0].base);
+      // the gaps of the line are its spaces: at too small a size readers would take them for the gaps of columns
+      const gaps = inOrder.slice(1).map((w, k) => w.x0 - inOrder[k].x1);
+      if (gaps.length) size = Math.min(size * 3, Math.max(size, medianOf(gaps) * 2.5));
+      blank.draw(page, inOrder.map((w, k) => ({ text: w.text, at: w.x0 - x0, width: Math.max(0.1, Math.min(w.x1, (inOrder[k + 1]?.x0 ?? Infinity) - SPACE * size) - w.x0) })), { x: p.x, y: p.y, size, turn: f.rotation });
+    };
     let n = 0, left = 0;
     let face: OcrFace | undefined;
     if (editable && px) {
       const draws: { t: string; x: number; base: number; size: number; font: typeof font; ink: [number, number, number] }[] = [];
-      const later: [LaidWord, number][] = [];
+      const later: [LaidWord[], number][] = [];
       type Measured = { w: LaidWord; c: ReturnType<typeof wordColours>; size: number };
       const rows: { ms: Measured[]; bold: boolean; italic: boolean; stroke: number }[] = [];
       for (const line of lines.values()) {
         const size0 = lineSize(line);
         // the line decides: where most of it was read with confidence it is text, and its words become real text.
-        // A word read badly, or one that is not mostly letters, stays as it is in the image (and searchable).
-        const good = line.filter((w) => w.confidence >= 70).length * 2 > line.length;
-        const isText = (w: LaidWord) => { const ch = [...w.text]; return w.measured && w.confidence >= (good ? 55 : 70) && ch.filter((c) => /[\p{L}\p{N}]/u.test(c)).length >= Math.max(1, ch.length * 0.6); };
+        // A word read badly, one that is not mostly letters, or one the bundled fonts cannot draw stays as it is
+        // in the image (and searchable).
+        const isText = (w: LaidWord) => { const ch = [...w.text]; return w.measured && verdict.sure.has(w.from) && w.confidence >= 55 && canDraw(font, w.text) && ch.filter((c) => /[\p{L}\p{N}]/u.test(c)).length >= Math.max(1, ch.length * 0.6); };
         const ms: Measured[] = line.filter(isText).map((w) => {
           const c = wordColours(px, { x: w.x0, y: w.top, width: w.x1 - w.x0, height: w.bottom - w.top });
           return { w, c, size: 0 };
         });
-        for (const w of line) if (!ms.some((q) => q.w === w)) { later.push([w, size0]); left++; }
+        const rest = line.filter((w) => !ms.some((q) => q.w === w));
+        if (rest.length) { later.push([rest, size0]); left += rest.length; }
         if (!ms.length) continue;
         // leaning letters: italic (measured over the whole line, as one word is little to go by)
         const italic = slantOf(px, ms.map((q) => q.w)) > 0.09;
@@ -844,13 +869,14 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
         page.drawText(d.t, { x: p.x, y: p.y, size: d.size, font: d.font, color: rgb(d.ink[0] / 255, d.ink[1] / 255, d.ink[2] / 255), rotate: degrees(f.rotation) });
         n++;
       }
-      for (const [w, size] of later) hidden(w, size);
-      report.push({ page: i + 1, words: n, ...(left ? { asImage: left } : {}), ...(face ? { face } : {}) });
+      for (const [rest, size] of later) hideLine(rest, size);
+      report.push({ page: i + 1, words: n, ...(verdict.read ? {} : { unsure: true }), ...(left ? { asImage: left } : {}), ...(face ? { face } : {}) });
       continue;
     }
-    for (const line of lines.values()) { const size = lineSize(line); for (const w of line) { hidden(w, size); n++; } }
-    report.push({ page: i + 1, words: n });
+    for (const line of lines.values()) { hideLine(line, lineSize(line)); n += line.length; }
+    report.push({ page: i + 1, words: n, ...(verdict.read || !n ? {} : { unsure: true }) });
   }
+  blank.finish();
   return { bytes: await save(doc), pages: report };
 }
 

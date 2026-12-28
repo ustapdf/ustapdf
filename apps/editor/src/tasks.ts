@@ -12,7 +12,7 @@ import { showPanel, showResult } from './panels';
 import { reportProblem } from './report';
 import { sayNote } from './say';
 import { compareDocs, compareOpen } from './compare';
-import { ocrOutcome, scanOffer, type Scanned } from './scan-offer';
+import { ocrOutcome, scanLanguages, scanOffer, type Scanned } from './scan-offer';
 export type { Scanned } from './scan-offer';
 
 export type TaskName = 'edit' | 'merge' | 'ocr' | 'form' | 'word' | 'compare';
@@ -101,12 +101,25 @@ function ranges(p: number[]): string {
   return out.join(',');
 }
 
-async function readScan(mode: 'searchable' | 'editable', pages?: string) {
+/** The pages are in another alphabet than was read: ask for their language and read them again. */
+function askScanLanguage(mode: 'searchable' | 'editable', pages: string) {
+  const sel = h('select', {}, h('option', { value: '' }, '—'), ...scanLanguages(lang).map((l) => h('option', { value: l.code }, l.name))) as HTMLSelectElement;
+  void modal(t.ocrOtherTitle, h('div', { style: { maxWidth: '460px' } }, h('p', {}, fill(t.ocrOtherText, { pages: pages.length > 60 ? `${pages.slice(0, 60)}…` : pages })), h('label', {}, t.ocrOtherLang, sel)), [
+    { label: t.notNow },
+    { label: t.ocrOtherRead, primary: true, onClick: () => { if (!sel.value) { sel.focus(); return false; } void readScan(mode, pages, sel.value); } },
+  ]);
+}
+
+async function readScan(mode: 'searchable' | 'editable', pages?: string, language?: string) {
   toast(t.ocrWorking, false, 900000);
-  const r = await run('ocr', { ...(mode === 'editable' ? { mode } : {}), ...(pages ? { pages } : {}) }, { quiet: true });
+  const r = await run('ocr', { ...(mode === 'editable' ? { mode } : {}), ...(pages ? { pages } : {}), ...(language ? { lang: language } : {}) }, { quiet: true });
   if (r.isError) return;
-  const o = ocrOutcome((r.data as { pages?: { words: number; skipped?: string }[] } | undefined)?.pages);
+  const o = ocrOutcome((r.data as { pages?: { page?: number; words: number; skipped?: string; unread?: boolean; unsure?: boolean; asImage?: number }[] } | undefined)?.pages);
+  if (o.unread.length) askScanLanguage(mode, ranges(o.unread));
   if (!o.words) {
+    if (o.unread.length) return toast(t.ocrOtherLeft, false, 9000);
+    // an alphabet the bundled fonts do not have: the words can be searched, and stay in the picture
+    if (o.hidden) return toast(fill(t.ocrDoneSearchable, { pages: o.read, words: o.hidden }) + ` ${t.ocrStayPicture}`, false, 12000);
     // pages that have their text already are not read again: that is not "nothing found"
     if (o.hadText && !o.read) { toast(t.ocrHasText, false, 9000); if (mode === 'editable') app.setTool('edittext'); return; }
     return toast(t.ocrNothing, true, 6000);

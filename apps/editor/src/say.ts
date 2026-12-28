@@ -128,6 +128,8 @@ export function sayDone(tool: string, r: Said, tr: boolean): string | undefined 
     return `${d.flattened ? L(`${d.flattened} öğe sayfaya işlendi.`, `${d.flattened} item(s) are now part of the page.`) : L('Sayfaya işlenecek bir öğe bulunamadı.', 'There was nothing to make part of the page.')}${left ? L(` ⚠ ${left} öğe işlenemedi ve hâlâ düzenlenebilir.`, ` ⚠ ${left} item(s) could not be drawn and can still be edited.`) : ''}`;
   }
   if (tool === 'ocr' && Array.isArray(d.pages)) {
+    const unread = d.pages.filter((p: { unread?: boolean }) => p.unread).map((p: { page: number }) => p.page);
+    if (unread.length) return L(`Sayfa ${unread.slice(0, 12).join(', ')}: yazı bu dillerde okunamadı, sayfa olduğu gibi bırakıldı. Başka bir alfabeyse “Dil” alanına kodunu yazıp yeniden deneyin (Arapça: ara, Rusça: rus, Yunanca: ell).`, `Page ${unread.slice(0, 12).join(', ')}: the writing could not be read in these languages and the page was left as it is. If it is in another alphabet, give its code under “Language” and try again (Arabic: ara, Russian: rus, Greek: ell).`);
     const read = d.pages.filter((p: { skipped?: string }) => !p.skipped), words = read.reduce((n: number, p: { words: number }) => n + p.words, 0);
     if (!read.length) return L('Bu sayfalarda zaten metin var; belge değişmedi. Yine de okutmak için “zorla” seçeneğini işaretleyin.', 'These pages already have text; nothing was read. Tick the force option to read them anyway.');
     return words ? L(`${read.length} sayfada ${words} sözcük tanındı; artık aranabilir ve kopyalanabilir.`, `${words} words were read on ${read.length} page(s); they can now be searched and copied.`) : L('Sayfalarda okunabilir yazı bulunamadı.', 'No readable text was found on the pages.');

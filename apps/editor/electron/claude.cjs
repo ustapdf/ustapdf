@@ -23,6 +23,7 @@ function bundled(app) {
   return null;
 }
 
+const serverfiles = require('./serverfiles.cjs');
 const { digestOf, fromRelease, download: fetchChecked } = require('./update.cjs');
 
 async function download(app) {
@@ -46,10 +47,21 @@ async function download(app) {
   throw new Error(`no UstaPDF extension for ${process.platform}-${process.arch} on the releases page`);
 }
 
+/** The server of this version, ready for an extension that was installed earlier. */
+let ready = false;
+async function prepareServer(app) {
+  const file = bundled(app);
+  if (!file || !await serverfiles.extensionInstalled(claudeConfigDir())) return false;
+  return serverfiles.layOut(file, app.getVersion());
+}
+
 function register(ipcMain, app, shell) {
+  // after the window is there: this writes some thousand small files after an update
+  app.whenReady().then(() => new Promise((r) => setTimeout(r, 8000))).then(() => prepareServer(app)).then((r) => { ready = r; }).catch((e) => console.warn('claude server:', e?.message ?? e));
   ipcMain.handle('ustapdf:claude-status', async () => ({
     claudeDesktop: fss.existsSync(claudeConfigDir()),
     bundled: !!bundled(app),
+    serverReady: ready,
   }));
   ipcMain.handle('ustapdf:claude-install', async (_e, allowDownload) => {
     let file = bundled(app);

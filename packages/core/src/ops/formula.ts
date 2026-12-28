@@ -21,7 +21,7 @@ const MATHFONT = /^(CM(MI|SY|EX|MIB|BSY)|LMMath|MS[AB]M|EU[FSR]M|rsfs|Symbol|MTM
 /** The font of large signs, which hang from their baseline. */
 /** The codes of the TeX fonts below the letters, for files that do not say what they stand for. */
 const CODES: [RegExp, string][] = [[/^(CMMI|LMMathIt)/i, '\u0393\u0394\u0398\u039b\u039e\u03a0\u03a3\u03a5\u03a6\u03a8\u03a9\u03b1\u03b2\u03b3\u03b4\u03f5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc\u03bd\u03be\u03c0\u03c1\u03c3\u03c4\u03c5\u03d5\u03c7'], [/^(CMB?SY|LMMathSy)/i, '\u2212\u22c5\u00d7\u2217\u00f7\u22c4\u00b1\u2213\u2295\u2296\u2297\u2298\u2299\u25cb\u2218\u2022\u224d\u2261\u2286\u2287\u2264\u2265\u2aaf\u2ab0\u223c\u2248\u2282\u2283\u226a\u226b\u227a\u227b']];
-const SYMBOLS = /^(CMB?SY|LMMathSy)/i, NOT = (i: TextItem) => SYMBOLS.test(faceOf(i)) && i.str.trim() === '6';
+const SYMBOLS = /^(CMB?SY|LMMathSy)/i, NOT = (i: TextItem) => SYMBOLS.test(faceOf(i)) && i.str.trim() === '6', /* the foot of "maps to", drawn before its arrow */ MAPS = (i: TextItem) => SYMBOLS.test(faceOf(i)) && i.str.trim() === '7' && i.width < 0.5;
 const HANGING = /^(CMEX|LMMathExt|MTEX|txex|pxex|euex)/i;
 const FUNCTIONS = /^(erfi|arccot|arcsec|arccsc|sech|csch|arcsinh|arccosh|arctanh|arsinh|arcosh|artanh|sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|coth|arcsin|arccos|arctan|exp|log|ln|lg|lim|max|min|sup|inf|det|dim|ker|deg|arg|gcd|Pr|erf|erfc|sgn|sign|diag|Tr|tr|Re|Im|mod|const|argmax|argmin|limsup|liminf|lim sup|lim inf|rank|div|curl|rot|grad|Var|Cov|Res|sen|tg|ctg|cotg|adj|hom|Hom|Ker|End|Aut|supp|span|vol|ess|sinc)$/;
 const RELATION = /[=<>\u2208\u2209\u220b\u221d\u223c\u2243\u2245\u2248\u224d\u2250\u2260-\u227b\u2282-\u2289\u2190-\u21ff\u22a2\u22a3\u27f5-\u27ff\u2261]/;
@@ -257,7 +257,7 @@ export function findFormulas(pt: PageText, tables: (Rect & { ruled?: boolean })[
 }
 
 /** A formula within a line of text: its zone, and the line it stands in. */
-export interface InlineFormula extends FormulaZone { base: number; size: number; like: TextItem }
+export interface InlineFormula extends FormulaZone { base: number; size: number; like: TextItem; /** signs of the lines above and below that reach into its frame */ others: TextItem[] }
 
 /**
  * Formulas within sentences that a line of letters cannot show: with a root, a fraction, a large bracket or sign,
@@ -300,7 +300,10 @@ export function findInline(pt: PageText, tables: Rect[] = []): InlineFormula[] {
     // all that stands about the line, and is nearer to it than to the next one
     const stands = (i: TextItem) => baseOf(i) + (hang(i) || root(i) ? i.fontSize * 0.7 : 0);
     const past = (i: TextItem) => (i.x > l.x1 + body || right(i) < l.x0 - body) && lines.some((q) => q !== l && i.x > q.x0 - body && right(i) < q.x1 + body && Math.abs(stands(i) - q.base) < Math.abs(stands(i) - l.base));
-    const near = items.filter((i) => !used.has(i) && !past(i) && right(i) > l.x0 - body * 2 && i.x < l.x1 + body * 6 && (full(i) ? Math.abs(baseOf(i) - l.base) < 0.8 || low(i, l.base) : hang(i) || root(i) ? baseOf(i) > l.base - body * 1.7 && baseOf(i) + reach(i)[1] * i.fontSize > l.base - body * 0.3 && baseOf(i) < l.base + body * 0.2 : Math.abs(baseOf(i) - l.base) < body * 0.95));
+    // a small sign at the shoulder or foot of a letter of the line above or below, and nearer to that line, is that letter's index
+    const theirs = (i: TextItem) => { const d = Math.abs(baseOf(i) - l.base); return d > body * 0.5 && !full(i) && !hang(i) && !root(i) && !mark(i) && !bars.some((r) => mid(i) > r.x1 - 1 && mid(i) < r.x2 + 1 && Math.abs(r.y1 - l.base) < body * 0.5)
+      && lines.some((q) => q !== l && Math.abs(baseOf(i) - q.base) < Math.min(d, body * 0.62) && q.items.some((k) => k.str.trim() && Math.abs(i.x - right(k)) < body * 0.25)); };
+    const near = items.filter((i) => !used.has(i) && !past(i) && !theirs(i) && right(i) > l.x0 - body * 2 && i.x < l.x1 + body * 6 && (full(i) ? Math.abs(baseOf(i) - l.base) < 0.8 || low(i, l.base) : hang(i) || root(i) ? baseOf(i) > l.base - body * 1.7 && baseOf(i) + reach(i)[1] * i.fontSize > l.base - body * 0.3 && baseOf(i) < l.base + body * 0.2 : Math.abs(baseOf(i) - l.base) < body * 0.95 && /* a mark stands over its letter: under the line it is the next one's */ !(mark(i) && baseOf(i) > l.base + body * 0.35)));
     const own = bars.filter((r) => r.x2 > l.x0 - body * 2 && r.x1 < l.x1 + body * 6 && r.y1 > l.base - body * 1.7 && r.y1 < l.base + body * 0.35);
     const seeds: { x0: number; x1: number }[] = [];
     for (const i of near) if (root(i) || hang(i) || (full(i) && low(i, l.base) && Math.abs(baseOf(i) - l.base) >= 0.8)) seeds.push({ x0: i.x, x1: right(i) }); else if (mark(i) && (MATHFONT.test(faceOf(i)) || near.some((q) => q !== i && MATHFONT.test(faceOf(q)) && /^\p{L}$/u.test(q.str.trim()) && mid(i) > q.x - 0.5 && mid(i) < right(q) + body * 0.15))) seeds.push({ x0: i.x - body * 0.2, x1: right(i) + body * 0.2 });
@@ -333,7 +336,7 @@ export function findInline(pt: PageText, tables: Rect[] = []): InlineFormula[] {
       const a = Math.min(...its.map((i) => i.x), ...rs.map((r) => r.x1)), b = Math.max(...its.map(right), ...rs.map((r) => r.x2)), top = Math.min(...ends.map((q) => q[0]), ...rs.map((r) => r.y1 - 0.5)), bot = Math.max(...ends.map((q) => q[1]));
       its.forEach((i) => used.add(i));
       const like = l.items.filter(wordy).sort((p, q) => Math.abs(mid(p) - (a + b) / 2) - Math.abs(mid(q) - (a + b) / 2))[0];
-      out.push({ rect: { x: a, y: top, width: b - a, height: bot - top }, items: its, rules: rs, x0: a, x1: b, base: l.base, size: like.fontSize, like });
+      out.push({ rect: { x: a, y: top, width: b - a, height: bot - top }, items: its, rules: rs, x0: a, x1: b, base: l.base, size: like.fontSize, like, others: items.filter((i) => !mine.has(i) && right(i) > a - 1 && i.x < b + 1 && baseOf(i) > top - 1 && baseOf(i) < bot + 1 && Math.abs(baseOf(i) - l.base) > 0.8).slice(0, 200) });
     }
   }
   return out.length > 300 ? [] : out;
@@ -365,7 +368,7 @@ function signsOf(z: FormulaZone, pg: PageGlyphs): Node[] {
   const spare = new Set(pg.glyphs.filter((g) => inside(g) && !pg.shows.get(g.op)?.invisible)), order = [...spare], blank = (g: Glyph) => !!pg.shows.get(g.op)?.font.isSpace?.(g.code);
   const out: Node[] = [];
   for (const i of z.items) {
-    if (NOT(i)) continue; // (the stroke through the sign after it: below)
+    if (NOT(i) || MAPS(i)) continue; // (the stroke through the sign after it: below)
     const face = faceOf(i), base = baseOf(i), hang = HANGING.test(face), chars = [...i.str];
     const want = chars.filter((c) => c.trim()), lead = /^\s/.test(i.str) ? i.width : 0.7;
     const on = (g: Glyph) => spare.has(g) && Math.abs(g.baseline - base) < 0.7 && g.x0 > i.x - 0.7 && g.x1 < right(i) + (ACCENT[want[0]] ? i.fontSize : 0.9);
@@ -400,8 +403,11 @@ function signsOf(z: FormulaZone, pg: PageGlyphs): Node[] {
     if (blank(g)) continue;
     // the stroke that says "not", drawn over the sign that follows it
     const over = g.x1 - g.x0 < 0.01 && g.code === 54 ? out.filter((n) => Math.abs(n.base - g.baseline) < 0.7 && n.x0 > g.x0 - 0.3 && n.x0 < g.x0 + g.size * 0.3 && RELATION.test(n.c))[0] : undefined;
+    const arrow = g.x1 - g.x0 < 0.01 && g.code === 55 ? out.find((n) => n.c === '\u2192' && Math.abs(n.base - g.baseline) < 0.7 && Math.abs(n.x0 - g.x0) < g.size * 0.3) : undefined;
+    if (arrow) { arrow.c = '\u21a6'; (arrow.tree as { t: string }).t = '\u21a6'; continue; }
     if (over) { const t = (over.c + '\u0338').normalize('NFC'); over.c = t; (over.tree as { t: string }).t = t; continue; }
     if (z.number && g.x1 > z.number.rect.x - 1 && g.x0 < right(z.number.rect) + 1) continue;
+    if ('others' in z && (z as InlineFormula).others.some((i) => Math.abs(baseOf(i) - g.baseline) < 0.7 && g.x0 > i.x - 0.7 && g.x1 < right(i) + 0.9)) continue;
     no('something drawn was not read');
   }
   return out;

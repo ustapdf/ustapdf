@@ -3,7 +3,7 @@
  * Used for table extraction and for PDF → Word / Excel / Markdown / HTML.
  */
 import type { Engine, PageText, Rect, Rule, TextItem } from '../engine.js';
-import { parsePages, PdfToolError } from '../util.js';
+import { faceStyle, parsePages, PdfToolError } from '../util.js';
 import { esc, zip } from './binary.js';
 import { levelHanging } from './formula.js';
 import { levelFractions, ruledTables, type RuledTable } from './ruled.js';
@@ -16,10 +16,6 @@ export type DocBlock =
   | { type: 'paragraph'; text: string; page: number; bold?: boolean; italic?: boolean; list?: boolean }
   | { type: 'table'; rows: string[][]; page: number }
   | { type: 'pagebreak'; page: number };
-
-// (CMBX, CMSSBX: the bold faces of Computer Modern, the type of most scientific articles)
-const BOLD = /bold|black|heavy|semibold|demibold|-bd\b|,bold|cmbx|cmssbx|-demi\b|ultra/i;
-const ITALIC = /italic|oblique|-it\b|,italic/i;
 
 const baseOf = (i: TextItem) => i.baseline ?? i.y + i.height;
 
@@ -42,7 +38,7 @@ function lineOf(ln: TextItem[]): Line {
   return {
     y: Math.min(...ln.map((i) => i.y)), height: Math.max(...ln.map((i) => i.y + i.height)) - Math.min(...ln.map((i) => i.y)), fontSize,
     items: ln, x0: ln[0].x, x1: Math.max(...ln.map((i) => i.x + i.width)), text: text.replace(/ +/g, ' ').trim(),
-    bold: fonts.length > 0 && fonts.every((f) => BOLD.test(f)), italic: fonts.length > 0 && fonts.every((f) => ITALIC.test(f)), region: 0,
+    bold: fonts.length > 0 && fonts.every((f) => faceStyle(f).bold), italic: fonts.length > 0 && fonts.every((f) => faceStyle(f).italic), region: 0,
   };
 }
 

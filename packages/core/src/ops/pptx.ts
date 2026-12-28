@@ -8,7 +8,7 @@
 import { PDFName, PDFDocument, type PDFPage } from '@cantoo/pdf-lib';
 import { zipSync, strToU8 } from 'fflate';
 import type { Engine, PagePixels, PageText, TextItem } from '../engine.js';
-import { parsePages, PdfToolError } from '../util.js';
+import { faceStyle, parsePages, PdfToolError } from '../util.js';
 import { load, save } from './common.js';
 import { fillColor, pageGlyphs, type PageGlyphs, type ShowInfo } from './glyphs.js';
 import type { Operation } from './contentstream.js';
@@ -31,8 +31,7 @@ interface Line { ox: number; oy: number; angle: number; w: number; text: string;
 
 function fontOf(it: TextItem) {
   const raw = (it.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
-  const bold = /bold|black|heavy|semibold|demi/i.test(raw);
-  const italic = /italic|oblique/i.test(raw);
+  const { bold, italic } = faceStyle(raw);
   let family = raw.split(/[-,_]/)[0].replace(/(MT|PS|PSMT|Std|Pro)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
   if (!family || /^(F\d+|T\d+|TT\d+|Font\d*)$/i.test(family)) family = it.fontFamily === 'serif' ? 'Times New Roman' : it.fontFamily === 'monospace' ? 'Courier New' : 'Arial';
   if (/^Times/i.test(family)) family = 'Times New Roman';

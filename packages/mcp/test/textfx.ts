@@ -414,6 +414,33 @@ export async function inlineFormulaDoc(): Promise<Uint8Array> {
   return doc.save();
 }
 
+/**
+ * A page as TeX sets it: a slanted word in CMTI10, a "maps to" arrow made of two signs, a barred letter whose bar's
+ * neighbour on the next line reaches up to it, and a drawing that brings a date its frame cuts off.
+ */
+export async function texFacesDoc(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), p = doc.addPage([595, 842]), ctx = doc.context, times = await doc.embedFont(StandardFonts.TimesRoman);
+  const font = (name: string, more: Record<number, string> = {}, width: Record<number, number> = {}) => ctx.register(ctx.obj({
+    Type: 'Font', Subtype: 'Type1', BaseFont: name, FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, (_, k) => width[k] ?? 500),
+    Encoding: { Type: 'Encoding', BaseEncoding: 'WinAnsiEncoding', Differences: Object.entries(more).flatMap(([k, v]) => [Number(k), PDFName.of(v)]) },
+  }));
+  const names: Record<string, PDFRef> = { R: font('CMR10', { 1: 'macron' }), I: font('CMMI10'), K: font('CMTI10'), S: font('CMSY10', { 33: 'arrowright', 55: 'seven' }, { 33: 1000, 55: 0 }), T: times.ref };
+  for (const [k, ref] of Object.entries(names)) p.node.setFontDictionary(PDFName.of(k), ref);
+  const ops: string[] = [];
+  const put = (f: string, size: number, x: number, y: number, s: string) => ops.push(`BT /${f} ${size} Tf ${x} ${y} Td <${[...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}> Tj ET`);
+  ['The energy of the particles was measured in every run and is', 'given here for all of them, together with the temperature that'].forEach((t, k) => put('T', 12, 72, 760 - k * 13, t));
+  put('T', 12, 72, 734, 'was kept in the room, and we call it'); put('K', 12, 262, 734, 'slanted'); put('T', 12, 310, 734, 'from here on.');
+  put('T', 12, 72, 721, 'The rule'); put('I', 12, 120, 721, 'u'); put('S', 12, 130, 721, '7!'); put('I', 12, 146, 721, 'u'); put('R', 12, 146, 721, '\u0001'); put('T', 12, 156, 721, 'was used in all runs that were made.');
+  put('T', 12, 72, 708, 'The same'); put('I', 12, 147, 708, 'v'); put('R', 12, 147, 711, '\u0001'); put('T', 12, 158, 708, 'was not, as it was written in the spring.');
+  // the drawing: a frame, a curve and a word; the date below lies outside the frame
+  ops.push('q 100 400 300 200 re W n 1 w 110 410 280 180 re S 110 410 m 200 500 300 420 390 590 c S');
+  put('T', 12, 200, 540, 'liquid'); put('T', 4, 250, 385, 'Wednesday, January 6');
+  ops.push('Q');
+  put('T', 12, 72, 360, 'The figure above shows how the energy grows with the temperature.');
+  p.node.addContentStream(ctx.register(ctx.flateStream(ops.join('\n'))));
+  return doc.save();
+}
+
 /** A form as offices print them: a table with a smaller table standing in one of its cells. */
 export async function nestedTableDoc(): Promise<Uint8Array> {
   const doc = await PDFDocument.create(), f = await doc.embedFont(StandardFonts.Helvetica), p = doc.addPage([595, 842]);

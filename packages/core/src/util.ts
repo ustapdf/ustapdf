@@ -308,3 +308,16 @@ export function userRegex(source: string, flags: string): RegExp {
   }
   try { return new RegExp(source, flags); } catch (err: any) { throw new PdfToolError(`Invalid regular expression: ${err.message}`); }
 }
+
+/** TeX faces say their style in two or three letters: CMTI10, SFBX1200, CMMIB10. (CMSY and CMEX carry a slant in the file, but their signs stand upright.) */
+const TEX_ITALIC = /^(?:CM(?:TI|BXTI|SL|BXSL|MIB?|SSI|SSQI|ITT|SLTT|U|FI|FIB)|(?:SF|EC|TC|LA)(?:TI|BI|SL|BL|SI|SO|IT|ST))\d+$/i;
+const TEX_BOLD = /^(?:CM(?:BX|BXTI|BXSL|B|MIB|BSY|SSBX|SSDC|BXCSC)|(?:SF|EC|TC|LA)(?:BX|BI|BL|RB|XC|SX|SO))\d+$/i;
+
+/** Bold and italic as a font's name gives them away: "Arial,BoldItalic", "NimbusRomNo9L-MediItal", "CMTI10". */
+export function faceStyle(name: string | undefined): { bold: boolean; italic: boolean } {
+  const n = (name ?? '').replace(/^[A-Z]{6}\+/, '');
+  return {
+    bold: /bold|black|heavy|demi|-bd\b|,bd?\b|ultra(?!-?light)/i.test(n) || /[-a-z]Medi(?![a-z])/.test(n) || TEX_BOLD.test(n),
+    italic: /italic|oblique|slant|-it\b|,i\b/i.test(n) || /[-a-z](?:Ital|Obli)(?![a-z])/.test(n) || TEX_ITALIC.test(n),
+  };
+}

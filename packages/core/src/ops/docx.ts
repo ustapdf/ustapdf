@@ -8,8 +8,9 @@
  *  - Text that belongs to a picture (labels), runs sideways or stands beside the flow gets a text box.
  */
 import type { Engine, PagePixels, PageText, Rect, Rule, TextItem } from '../engine.js';
-import { PdfToolError } from '../util.js';
+import { faceStyle, PdfToolError } from '../util.js';
 import { zipSync, strToU8 } from 'fflate';
+import { PDFDict, PDFName, PDFNumber, type PDFDocument } from '@cantoo/pdf-lib';
 import { loadToRead } from './common.js';
 import { esc } from './binary.js';
 import { fillColor, pageGlyphs, type PageGlyphs } from './glyphs.js';
@@ -36,7 +37,7 @@ const kindOf = (it: TextItem, family: string): 'serif' | 'mono' | 'sans' => (/mo
 
 function fontOf(it: TextItem): { font: string; bold: boolean; italic: boolean; /** not a font Word can be counted on to have */ other?: string } {
   const raw = (it.fontName ?? '').replace(/^[A-Z]{6}\+/, '');
-  const bold = /bold|black|heavy|demi|cmbx|,bd|-bd\b/i.test(raw), italic = /italic|oblique|-it\b/i.test(raw);
+  const { bold, italic } = faceStyle(raw);
   const kind = kindOf(it, raw.split(/[-,]/)[0]), plain = { serif: 'Times New Roman', mono: 'Courier New', sans: 'Arial' }[kind];
   const bare = raw.replace(/[\s_]/g, '');
   for (const [re, name] of KNOWN) if (re.test(bare)) return { font: name || plain, bold, italic };
@@ -46,6 +47,21 @@ function fontOf(it: TextItem): { font: string; bold: boolean; italic: boolean; /
   const key = family.replace(/ /g, '').toLowerCase();
   const own = OFFICE.get(key) ?? OFFICE.get(`${key}ms`) ?? OFFICE.get(`${key}mt`);
   return own ? { font: own, bold, italic } : { font: plain, bold, italic, other: family };
+}
+
+/** Names of the fonts that lean by their own account though the name does not show it. (The signs of TeX's symbol faces stand upright whatever the file says.) */
+function slantedFonts(doc: PDFDocument): Set<string> {
+  const out = new Set<string>();
+  for (const [, o] of doc.context.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFDict)) continue;
+    try {
+      const name = o.get(PDFName.of('FontName')), angle = o.get(PDFName.of('ItalicAngle'));
+      if (!(name instanceof PDFName) || !(angle instanceof PDFNumber) || Math.abs(angle.asNumber()) < 4 || Math.abs(angle.asNumber()) > 45) continue;
+      const n = name.decodeText(), bare = n.replace(/^[A-Z]{6}\+/, '');
+      if (!faceStyle(bare).italic && !/^(CM|MS|LM|EU)[A-Z]*(SY|EX|AM|BM)|sym|math/i.test(bare)) out.add(n);
+    } catch { /* not a font */ }
+  }
+  return out;
 }
 
 /** Signs that many fonts do not have: Word takes them from another one, whose lines are higher. */
@@ -133,6 +149,13 @@ function seenColor(full: PagePixels, bare: PagePixels, it: Rect): string | undef
   }
   // (thin strokes never reach their full colour in the picture: nearly black is black)
   return at && (Math.max(...at) < 90 ? '000000' : hex(at[0], at[1], at[2]));
+}
+
+/** Is there anything of this text on the page? What a picture's frame cuts off, or what is under something else, leaves no trace. */
+function leavesInk(full: PagePixels, bare: PagePixels, it: Rect): boolean {
+  const b = box(full, { x: it.x - 1, y: it.y - 1, width: it.width + 2, height: it.height + 2 });
+  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (apart(rgbAt(full, x, y), rgbAt(bare, x, y)) > 10) return true;
+  return false;
 }
 
 /** Nothing but fields of one colour, one over the other: the shading of rows. */
@@ -819,7 +842,16 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     const bare = pt.items.length ? await barePage(pt.page) : undefined;
     if (bare) {
       if (bares.size < 40) bares.set(pt.page, bare);
-      const own = findFigures(pt, bare, inkAreas(bare, []), () => detectTables(pt, buildLines(pt)).filter((t) => t.bands).map((t) => t.rect));
+      const ink = inkAreas(bare, []);
+      // drawings bring lettering that their frame cuts off (the date a program put under a chart): it is not on the page
+      if (ink.some((a) => a.width > 40 && a.height > 40)) {
+        const all = await engine.renderPixels?.(bytes, pt.page, { dpi: 110, annotations: false }).catch(() => undefined);
+        const area = new Limit(3e7), said = pt.items.filter((i) => i.str.trim() && !HELD_IN.test(i.str));
+        const gone = all ? new Set(said.filter((i) => area.take(i.width * i.height * all.scale * all.scale + 50) && !leavesInk(all, bare, i))) : new Set<TextItem>();
+        // (many: a scan with its words laid under it)
+        if (gone.size && gone.size < said.length * 0.4) pt = { ...pt, items: pt.items.filter((i) => !gone.has(i)) };
+      }
+      const own = findFigures(pt, bare, ink, () => detectTables(pt, buildLines(pt)).filter((t) => t.bands).map((t) => t.rect));
       if (own.length) {
         figures.set(pt.page, own);
         const taken = new Set(own.flatMap((f) => f.items));
@@ -842,7 +874,11 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   const doc = await loadToRead(bytes).catch(() => undefined);
 
   // (lines hold copies of the pieces that were cut)
-  takeFonts([...new Set(pts.flatMap((p) => [...p.pt.items, ...p.lines.flatMap((l) => l.items)]))]);
+  const pieces = [...new Set(pts.flatMap((p) => [...p.pt.items, ...p.lines.flatMap((l) => l.items)]))];
+  // a face whose name says nothing may still say in the file that it is slanted
+  const slanted = doc ? slantedFonts(doc) : undefined;
+  if (slanted?.size) for (const i of pieces) if (i.fontName && slanted.has(i.fontName)) i.fontName += '-Italic';
+  takeFonts(pieces);
 
   // the type most of the text is set in, which is the document's own
   const count = new Map<string, { font: string; size: number; n: number }>();

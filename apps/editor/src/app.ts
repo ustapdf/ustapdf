@@ -87,7 +87,7 @@ export interface DesktopApi {
   /** the user's time-stamp server; the password stays in the main process */
   tsaGet?(): Promise<TsaInfo | null>;
   /** Claude Desktop installed? extension bundled with this app? */
-  claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean }>;
+  claudeStatus?(): Promise<{ claudeDesktop: boolean; bundled: boolean; /** this version's server is laid out for the installed extension */ serverReady?: boolean }>;
   /** is UstaPDF the program that opens PDF files? make: sets it (Linux) or opens the system's page for it (Windows) */
   defaultStatus?(): Promise<{ kind: string; supported: boolean; isDefault: boolean | null; how: 'settings' | 'direct' }>;
   defaultMake?(): Promise<{ done: boolean; opened: boolean }>;

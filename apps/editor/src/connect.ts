@@ -13,6 +13,7 @@ const L = lang === 'tr' ? {
   oldH: 'Güncelleme gerekiyor',
   oldP: (c: string) => `${c} eski bir UstaPDF sunucusu kullanıyor.`,
   oldDesktop: 'Claude Desktop kullanıyorsanız aşağıdaki "Claude eklentisini güncelle" düğmesi yeni eklentiyi kurar; ardından gerekirse Claude Desktop’ı yeniden başlatın.',
+  oldReady: 'Claude Desktop’taki UstaPDF eklentisi 0.6.11 ya da daha yeniyse yapmanız gereken tek şey Claude Desktop’ı yeniden başlatmak: yeni sunucu hazır. Eklenti daha eskiyse aşağıdaki düğmeyle bir kez güncelleyin; sonrakiler kendiliğinden olur.',
   // no suffix on the app's name: Turkish suffixes depend on how the name is pronounced
   oldNpx: (c?: string) => `${c ? `${c} uygulamasını` : 'Yapay zekâ uygulamanızı'} yeniden başlatın. Ayarınızda komut npx ise "@ustapdf/mcp@latest" yazdığından emin olun: o zaman her yeniden başlatmada en yeni sürüm iner.`,
   update: 'Claude eklentisini güncelle',
@@ -37,6 +38,7 @@ const L = lang === 'tr' ? {
   intro: 'UstaPDF gives PDF editing tools to AI apps that support MCP, such as Claude, Codex or Cursor. Once connected, their changes appear live in this window.',
   oldH: 'Update needed',
   oldP: (c: string) => `${c} is using an older UstaPDF server.`,
+  oldReady: 'If the UstaPDF extension in Claude Desktop is 0.6.11 or newer, just restart Claude Desktop: the new server is ready. If it is older, update it once with the button below; later updates come by themselves.',
   oldDesktop: 'With Claude Desktop, the "Update the Claude extension" button below installs the new extension; restart Claude Desktop afterwards if needed.',
   oldNpx: (c?: string) => `Restart ${c ?? 'your AI app'}. If its setup runs npx, make sure the command says "@ustapdf/mcp@latest": then every restart gets the newest version.`,
   update: 'Update the Claude extension',
@@ -91,7 +93,7 @@ export async function connectDialog() {
   const claudeDesktop = !versions?.client || isClaudeDesktop(versions.client);
   const oldPart = old
     ? [h('div', { class: 'warnbox' }, h('strong', {}, L.oldH), h('p', {}, L.oldP(client)),
-        desktop?.claudeInstall && claudeDesktop ? h('p', {}, L.oldDesktop) : '',
+        desktop?.claudeInstall && claudeDesktop ? h('p', {}, status?.serverReady ? L.oldReady : L.oldDesktop) : '',
         h('p', {}, L.oldNpx(clientDisplayName(versions?.client))))]
     : [];
   const desktopPart = desktop?.claudeInstall

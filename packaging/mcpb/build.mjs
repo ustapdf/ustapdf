@@ -38,7 +38,7 @@ run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'
 // The server only needs node_modules; the lockfile and tarball references are build-time only.
 rmSync(path.join(stage, 'server', 'package-lock.json'), { force: true });
 writeFileSync(path.join(stage, 'server', 'package.json'), JSON.stringify({ name: 'ustapdf-mcpb-server', private: true, type: 'module' }, null, 2));
-const entry = 'server/node_modules/@ustapdf/mcp/dist/cli.js';
+const entry = 'server/node_modules/@ustapdf/mcp/dist/launch.js';
 if (!existsSync(path.join(stage, entry))) throw new Error('server entry point missing after install');
 
 // Drop what the server never loads, to keep the download small.

@@ -32,8 +32,8 @@ export function textOfFile(kind: string | undefined, bytes: Uint8Array): string 
         // runs of one paragraph belong together (a word can be split over runs); paragraphs are apart
         for (const para of text(data).split(new RegExp(`</${p}:p>`))) {
           // (the signs of an equation, and what a picture of part of the page says)
-          const more = kind === 'docx' ? [...para.matchAll(/<m:t(?:\s[^>]*)?>([^<]*)<\/m:t>|<wp:docPr [^>]*?descr="([^"]*)"/g)].map((m) => unxml(m[1] ?? m[2])).join(' ') : '';
-          const runs = para.replace(new RegExp(`<${p}:(tab|br)\\b[^>]*/>`, 'g'), `<${p}:t> </${p}:t>`).matchAll(new RegExp(`<${p}:t(?:\\s[^>]*)?>([^<]*)</${p}:t>`, 'g'));
+          const more = kind === 'docx' ? [...para.matchAll(/<m:t(?:\s[^<>]*)?>([^<]*)<\/m:t>|<wp:docPr [^<>]*?descr="([^"<]*)"/g)].map((m) => unxml(m[1] ?? m[2])).join(' ') : '';
+          const runs = para.replace(new RegExp(`<${p}:(tab|br)\\b[^<>]*/>`, 'g'), `<${p}:t> </${p}:t>`).matchAll(new RegExp(`<${p}:t(?:\\s[^<>]*)?>([^<]*)</${p}:t>`, 'g'));
           parts.push(`${[...runs].map((m) => unxml(m[1])).join('')}${more ? ` ${more}` : ''}`);
         }
       }

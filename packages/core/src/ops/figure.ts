@@ -53,6 +53,7 @@ export function findFigures(pt: PageText, bare: PagePixels, areas: Rect[], keep:
     push();
     k = e;
   }
+  if (lines.length > 2500) return out;
   const mid = (r: Rect) => [r.x + r.width / 2, r.y + r.height / 2], within = (o: Rect, r: Rect, by = 1) => { const [x, y] = mid(r); return x > o.x - by && x < right(o) + by && y > o.y - by && y < bottom(o) + by; };
   for (const a of [...areas].sort((p, q) => q.width * q.height - p.width * p.height).slice(0, 40)) {
     if (a.width < 45 || a.height < 40 || a.width * a.height > pt.width * pt.height * 0.8) continue;

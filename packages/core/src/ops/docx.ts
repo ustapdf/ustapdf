@@ -664,7 +664,7 @@ function tableXml(cx: Cx, pt: PageText, lines: Line[], t: Table, bare: PagePixel
       const text = r === r0 ? row[c] ?? '' : '';
       let content = '', valign = 'top', turn = '';
       const its = r === r0 ? own.get(r * nc + c) ?? [] : [];
-      const mine = r === r0 ? within.filter((q) => holds(area, q.rect)) : [];
+      const mine = r === r0 ? within.filter((q) => holds(area, q.rect, 0)) : [];
       if (mine.length) {
         // a table of its own in the cell: the words over it, the table, the words under it, each where it stands
         const free = cellLines(its.filter((i) => !mine.some((q) => holds(q.rect, i, 2)))).filter((l) => l.text.trim());
@@ -799,6 +799,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
   });
   const words = vocabulary(pts.flatMap((p) => p.lines.map((l) => l.text)));
   const found = { headings: 0, paragraphs: 0, listItems: 0, tables: 0, pictures: 0, equations: 0, drawnFormulas: 0 }, notes: string[] = [];
+  // the time spent on reading formulas: a file made to keep the program busy with them gets pictures from then on
+  let reading = 0;
   const doc = await loadToRead(bytes).catch(() => undefined);
 
   // (lines hold copies of the pieces that were cut)
@@ -905,7 +907,8 @@ export async function pdfToDocx(engine: Engine | undefined, bytes: Uint8Array, o
     }
     // formulas, each line of them by itself, among what stands in the same column
     for (const z of zones) {
-      const rows = o.fixed || !signs ? undefined : readFormula(z, signs, color(z.items[0])), made: Placed[] = [];
+      const began = Date.now(), rows = o.fixed || !signs || reading > 20000 ? undefined : readFormula(z, signs, color(z.items[0])), made: Placed[] = [];
+      reading += Date.now() - began;
       if (rows) {
         found.equations++;
         const at = z.number && baseOf(z.number.items[0]), near = at === undefined ? undefined : [...rows].sort((a, b) => Math.abs(a.base - at) - Math.abs(b.base - at))[0];

@@ -9,6 +9,9 @@ const CLI = path.resolve(import.meta.dirname, '../dist/cli.js');
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'ustapdf-api-'));
 const env = { ...process.env, USTAPDF_API_KEYS_FILE: path.join(tmp, "keys.json"), USTAPDF_OFFLINE: '1', USTAPDF_CACHE: tmp };
 const check = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); if (!c) process.exitCode = 1; };
+// "npx -y @ustapdf/mcp", as every AI app starts the server: npx itself has to find the command to run
+const npx = execFileSync('npx', ['-y', JSON.stringify(path.resolve(import.meta.dirname, '..')), '--help'], { cwd: tmp, env, shell: true }).toString();
+check(/^UstaPDF MCP server/.test(npx), 'npx starts the server by the name of the package');
 // refuses a public address without keys
 const pub = spawn(process.execPath, [CLI, '--api', '--host', '0.0.0.0', '--port', '7833'], { env: { ...env, USTAPDF_API_KEYS_FILE: path.join(tmp, 'none.json') } });
 const code = await new Promise((r) => pub.on('exit', r));

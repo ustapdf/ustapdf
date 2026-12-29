@@ -23,7 +23,9 @@ const L = lang === 'tr' ? {
   noClaude: 'Claude Desktop bu bilgisayarda bulunamadı. Önce claude.ai/download adresinden kurun.',
   askDownload: 'Eklenti bu kurulumda yok. GitHub sürüm sayfasından indirilsin mi (yaklaşık 45 MB)?',
   download: 'İndir ve kur',
-  opened: 'Claude Desktop’ta kurulum penceresi açıldı.',
+  opened: 'Eklenti Claude Desktop’a verildi. Açılan pencerede "Yükle"ye basın.',
+  openedNot: 'Pencere çıkmazsa Claude Desktop’ta Ayarlar → Uzantılar bölümünden şu dosyayı seçin:',
+  manual: 'Claude Desktop kendiliğinden açılamadı. Eklentinin klasörü açıldı: Claude Desktop’ta Ayarlar → Uzantılar bölümünden şu dosyayı seçin:',
   codeH: 'Claude Code',
   codexH: 'OpenAI Codex',
   codexP: '~/.codex/config.toml dosyasına ekleyin:',
@@ -48,7 +50,9 @@ const L = lang === 'tr' ? {
   noClaude: 'Claude Desktop was not found on this computer. Install it first from claude.ai/download.',
   askDownload: 'This installation does not include the extension. Download it from the GitHub releases page (about 45 MB)?',
   download: 'Download and install',
-  opened: 'Claude Desktop opened its install dialog.',
+  opened: 'The extension was handed to Claude Desktop. Press Install in the window it opens.',
+  openedNot: 'If no window appears, choose this file in Claude Desktop under Settings → Extensions:',
+  manual: 'Claude Desktop could not be opened. The folder of the extension is open: choose this file in Claude Desktop under Settings → Extensions:',
   codeH: 'Claude Code',
   codexH: 'OpenAI Codex',
   codexP: 'Add to ~/.codex/config.toml:',
@@ -74,7 +78,7 @@ function copyRow(text: string) {
 
 export async function connectDialog() {
   const status = await desktop?.claudeStatus?.().catch(() => undefined);
-  const msg = h('p', { class: 'muted', style: { minHeight: '1em' } });
+  const msg = h('div', { class: 'muted', style: { minHeight: '1em' } });
   const install = async (allowDownload: boolean) => {
     try {
       const r = await desktop!.claudeInstall!(allowDownload);
@@ -82,8 +86,9 @@ export async function connectDialog() {
         msg.replaceChildren(L.askDownload, ' ', h('button', { class: 'primary', onclick: () => install(true) }, L.download));
         return;
       }
-      msg.textContent = L.opened;
-      toast(`✓ ${L.opened}`);
+      const byHand = r.how === 'manual';
+      msg.replaceChildren(...(byHand ? [L.manual] : [L.opened, h('br'), L.openedNot]), r.file ? copyRow(r.file) : '');
+      if (!byHand) toast(`✓ ${L.opened}`);
     } catch (e: any) { msg.textContent = e?.message ?? String(e); }
   };
   // the connected AI app runs an older UstaPDF server: say how to update it

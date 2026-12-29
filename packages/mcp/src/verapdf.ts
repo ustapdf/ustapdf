@@ -15,7 +15,7 @@ import { promises as fsp, existsSync, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { inTempFolder, runProgram } from './leftovers.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { binary, validation, ValidationProfile, PdfValidator } from '@ustapdf/core';
@@ -40,14 +40,7 @@ function vendorDirs(): string[] {
   return [process.env.USTAPDF_VENDOR_DIR, path.resolve(here, '../vendor'), cacheDir()].filter(Boolean) as string[];
 }
 
-function run(file: string, args: string[], o: { timeout?: number; cwd?: string } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout: o.timeout ?? 300_000, maxBuffer: 256 * 1024 * 1024, windowsHide: true, cwd: o.cwd }, (err: any, stdout, stderr) => {
-      if (err && (err.code === 'ENOENT' || err.killed || err.signal)) reject(err.killed || err.signal ? new Error(`${path.basename(file)} timed out`) : err);
-      else resolve({ code: err ? Number(err.code) || 1 : 0, stdout: String(stdout), stderr: String(stderr) });
-    });
-  });
-}
+const run = (file: string, args: string[], o: { timeout?: number; cwd?: string } = {}) => runProgram(file, args, { timeout: o.timeout ?? 300_000, cwd: o.cwd });
 
 /** Major Java version of an executable, or 0 when it is not runnable. */
 async function javaVersion(java: string): Promise<number> {
@@ -143,8 +136,7 @@ export async function installJre(dir: string, log: Log, platform: string = proce
   const list: any[] = await res.json();
   const pkg = list.find((x) => x.binary?.package?.link)?.binary.package;
   if (!pkg) throw new Error(`no Temurin JRE for ${platform}/${arch}`);
-  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-jre-'));
-  try {
+  return inTempFolder('jre', async (tmp) => {
     if (!/^https:\/\/(github\.com|objects\.githubusercontent\.com|api\.adoptium\.net)\//.test(String(pkg.link))) throw new Error('unexpected Java download address');
     if (!/^[0-9a-f]{64}$/i.test(String(pkg.checksum ?? ''))) throw new Error('the Java download has no checksum to verify it with');
     const file = path.join(tmp, path.basename(String(pkg.name)));
@@ -156,15 +148,12 @@ export async function installJre(dir: string, log: Log, platform: string = proce
     const java = await findJavaIn(target);
     if (platform === process.platform && (!java || (await javaVersion(java)) < 17)) throw new Error('the downloaded Java does not run');
     return java ?? target;
-  } finally {
-    fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
-  }
+  });
 }
 
 /** Download the official veraPDF release and install its CLI as <dir>/verapdf/cli.jar. */
 export async function installVeraPdf(dir: string, java: string, log: Log): Promise<string> {
-  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-verapdf-'));
-  try {
+  return inTempFolder('verapdf', async (tmp) => {
     const zip = path.join(tmp, 'verapdf.zip');
     const sum = await download(VERAPDF_URL, zip, log);
     if (sum !== VERAPDF_SHA256) throw new Error('veraPDF download is corrupt (checksum mismatch)');
@@ -198,9 +187,7 @@ export async function installVeraPdf(dir: string, java: string, log: Log): Promi
     await fsp.copyFile(path.join(target, 'bin', cli), path.join(out, 'cli.jar'));
     await fsp.writeFile(path.join(out, 'VERSION'), `veraPDF ${VERAPDF_VERSION}\n${VERAPDF_URL}\nsha256 ${VERAPDF_SHA256}\n`);
     return path.join(out, 'cli.jar');
-  } finally {
-    fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
-  }
+  });
 }
 
 /* ------------------------------------------------------------------ validator */
@@ -255,8 +242,7 @@ export function veraPdfValidator(o: VeraPdfOptions = {}): PdfValidator & { locat
     validate(bytes: Uint8Array, profile: ValidationProfile) {
       const job = async () => {
         const rt = await ensure();
-        const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-vera-'));
-        try {
+        return inTempFolder('vera', async (dir) => {
           const file = path.join(dir, 'document.pdf');
           await fsp.writeFile(file, bytes);
           const flavour = profile === 'auto' ? '0' : profile;
@@ -267,9 +253,7 @@ export function veraPdfValidator(o: VeraPdfOptions = {}): PdfValidator & { locat
           const start = r.stdout.indexOf('{');
           if (start < 0) throw new Error(`veraPDF failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ').slice(0, 400)}`);
           return validation.parseVeraPdfReport(r.stdout.slice(start));
-        } finally {
-          fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-        }
+        });
       };
       // one JVM at a time keeps memory bounded
       const p = queue.then(job, job);

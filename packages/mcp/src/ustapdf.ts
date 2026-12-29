@@ -4,9 +4,11 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { callTool, parseWorkflowFile, resolveParams, runBatch, serializeWorkflows, substitute, toolJsonSchema, toolMap, tools, type ToolContext, type ToolResult } from '@ustapdf/core';
 import { createNodeContext, surviveDamagedFiles, terminateOcr, workflowsPath } from './host.js';
+import { endPrograms, sweepTemp } from './leftovers.js';
 import { createFolderWatcher } from './watch.js';
 
 surviveDamagedFiles();
+process.on('exit', endPrograms);
 
 const HELP = `UstaPDF command line
 
@@ -280,6 +282,7 @@ async function main() {
   if (cmd === '--version' || cmd === '-v') { out(JSON.parse(await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8')).version); return true; }
   if (cmd === 'tools') { cmdTools(); return true; }
   if (cmd === 'help') { cmdHelpTool(p.positional[0]); return true; }
+  void sweepTemp();
   const ctx = await createNodeContext({ root: process.cwd(), origin: 'cli' });
   switch (cmd) {
     case 'run': return cmdRun(ctx, p);

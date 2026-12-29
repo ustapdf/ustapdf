@@ -256,6 +256,7 @@ const TASKS: Record<TaskName, () => Promise<void>> = {
       files.add(name, f.data);
     }
     await run('merge_documents', { sources: names.map((doc) => ({ doc })) });
+    for (const n of names) files.drop(n);
   },
   async ocr() {
     const data = await openOne();
@@ -343,6 +344,7 @@ export async function convertFile(name: string, bytes: Uint8Array) {
   const r = await run(c.tool, c.args, { quiet: true });
   document.querySelector('.toast')?.remove();
   if (r.isError) toast(said(c.tool, r), true, 8000);
+  else files.drop(name, bytes);
 }
 
 /* ------------------------------------------------------------------ scanning from a scanner (desktop, Windows) */
@@ -365,6 +367,7 @@ export async function scanDialog() {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
     const names = pages.map((p, i) => { const n = `scan-${stamp}-${String(i + 1).padStart(3, '0')}.png`; files.add(n, new Uint8Array(p.data)); return n; });
     await run('images_to_pdf', { paths: names, name: `${tr ? 'Tarama' : 'Scan'} ${stamp}.pdf` }, { quiet: true });
+    for (const n of names) files.drop(n);
   };
   await modal(tr ? 'Tarayıcıdan tara' : 'Scan from a scanner', h('div', { class: 'field-form' },
     h('label', {}, tr ? 'Tarayıcı' : 'Scanner', device),

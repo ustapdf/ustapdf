@@ -61,9 +61,9 @@ export class Workspace {
   activeId?: string;
   maxHistory = 40;
   /**
-   * Undo memory limit per document, in bytes (default 512 MB, or USTAPDF_UNDO_MB). Every undo step
-   * is a full copy of the file, so on large files the oldest steps are dropped first; the most
-   * recent step is always kept.
+   * Undo memory limit of all open documents together, in bytes (default 512 MB, or USTAPDF_UNDO_MB). Every
+   * undo step is a full copy of the file, so on large files the oldest steps are dropped first, whichever
+   * document they belong to; the most recent step of each document is always kept.
    */
   maxHistoryBytes = defaultUndoBytes();
   private listeners = new Set<(e: WorkspaceEvent) => void>();
@@ -158,8 +158,8 @@ export class Workspace {
     if (was && !o.unlock && JSON.stringify(now) !== JSON.stringify(was)) throw new PdfToolError(`"${d.name}" is restricted and this change would have taken its protection off; nothing was changed`, { code: 'restricted', next: 'unlock it with its owner password first (decrypt_pdf)' });
     d.history.push({ label, at: Date.now(), bytes: d.bytes, pageCount: d.pageCount });
     if (d.history.length > this.maxHistory) d.history.shift();
-    d.trimmedForSize = this.trimHistory(d);
     d.future = [];
+    this.trimHistory();
     d.bytes = next;
     d.pageCount = await countPages(next);
     d.version++;
@@ -177,16 +177,18 @@ export class Workspace {
     return n;
   }
 
-  /** Drop the oldest undo steps while they hold more than maxHistoryBytes (keeps at least one). */
-  private trimHistory(d: DocEntry): number {
+  /** Drop the oldest undo steps while all documents together hold more than maxHistoryBytes (keeps the last one of each). */
+  private trimHistory() {
+    const docs = [...this.docs.values()];
     let total = 0;
-    for (const h of d.history) total += h.bytes.byteLength;
-    let dropped = 0;
-    while (d.history.length > 1 && total > this.maxHistoryBytes) {
-      total -= d.history.shift()!.bytes.byteLength;
-      dropped++;
+    for (const d of docs) total += this.historyBytes(d);
+    while (total > this.maxHistoryBytes) {
+      let oldest: DocEntry | undefined;
+      for (const d of docs) if (d.history.length > 1 && (!oldest || d.history[0].at < oldest.history[0].at)) oldest = d;
+      if (!oldest) return;
+      total -= oldest.history.shift()!.bytes.byteLength;
+      oldest.trimmedForSize = (oldest.trimmedForSize ?? 0) + 1;
     }
-    return dropped;
   }
 
   undo(ref?: string, steps = 1, origin?: string): { doc: DocEntry; undone: string[] } {

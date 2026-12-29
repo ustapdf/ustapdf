@@ -868,7 +868,7 @@ async function main() {
     }
     const held = doc.history.reduce((n, h) => n + h.bytes.byteLength, 0);
     check(doc.history.length >= 1 && doc.history.length < 5 && held <= ctx.ws.maxHistoryBytes, `undo history capped by size (${doc.history.length} steps, ${held} bytes)`);
-    check(/Undo history of "uzun\.pdf" is over its/.test(trimmedMsg), 'the result says when undo steps were dropped for size');
+    check(/Undo history of "uzun\.pdf" was shortened/.test(trimmedMsg), 'the result says when undo steps were dropped for size');
     ctx.ws.maxHistoryBytes = 1;
     await call('rotate_pages', { pages: '1', angle: 90 });
     check(doc.history.length === 1, 'the most recent undo step is always kept');

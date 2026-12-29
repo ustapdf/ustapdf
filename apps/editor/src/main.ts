@@ -211,10 +211,13 @@ function scheduleRefresh() {
 }
 
 ws.on((e) => {
-  if (e.type === 'closed') dropPdf(e.id);
+  if (e.type === 'closed') { dropPdf(e.id); const f = openedAs.get(e.id); openedAs.delete(e.id); if (f) files.drop(f.name, f.bytes); }
   if ((e.type === 'opened' && e.doc.id === ws.activeId) || e.type === 'activated') { app.page = 1; app.selPages.clear(); app.selection = undefined; clearMarks(); }
   scheduleRefresh();
 });
+
+/** the file each document was opened from, as tools may name it: kept while the document is open */
+const openedAs = new Map<string, { name: string; bytes: Uint8Array }>();
 
 function closeDoc(id: string) {
   const d = ws.get(id);
@@ -234,11 +237,13 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
     return undefined;
   }
   files.add(name, bytes);
-  let r = await callTool('open_pdf', { base64: toBase64(bytes), name }, ctx);
+  // the tool gets the bytes themselves, not a copy written out as text
+  const given: typeof ctx = { ...ctx, files: Object.assign(Object.create(files) as typeof files, { read: async () => bytes, resolve: () => path as string }) };
+  let r = await callTool('open_pdf', { path: name, name }, given);
   for (let title = t.password; r.isError && /password/i.test(r.text); title = t.wrongPassword) {
     const pw = await ask(`${name}: ${title}`, '', '', false, true);
     if (pw === null) return undefined;
-    r = await callTool('open_pdf', { base64: toBase64(bytes), name, password: pw }, ctx);
+    r = await callTool('open_pdf', { path: name, name, password: pw }, given);
   }
   if (r.isError) { toast(said('open_pdf', r), true, 5000); return undefined; }
   if ((r.data as { damaged?: unknown } | undefined)?.damaged) void modal(t.damagedTitle, h('p', { style: { maxWidth: '460px' } }, t.damagedText), [{ label: 'OK', primary: true }]);
@@ -246,7 +251,12 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
   if (sigs) toast(`🔏 ${t.signedOpen.replace('{n}', String(sigs))}`, false, 7000);
   // opening a file is not a change: only edits make a document "unsaved"
   const d = activeDoc();
-  if (d) { if (path) d.path = path; d.dirty = !!o.unsaved; renderTabs(); }
+  if (d) {
+    if (path) d.path = path;
+    d.dirty = !!o.unsaved;
+    openedAs.set(d.id, { name, bytes });
+    renderTabs();
+  }
   noteRecent(name, path);
   const lim = (r.data as { restricted?: Record<string, boolean> } | undefined)?.restricted;
   if (lim) {

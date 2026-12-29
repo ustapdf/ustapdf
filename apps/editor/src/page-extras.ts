@@ -17,6 +17,7 @@ const L = (tr: string, en: string) => (lang === 'tr' ? tr : en);
 /* ------------------------------------------------------------------ redaction: mark, look over, apply */
 
 const marks = new Map<string, Mark[]>();
+ws.on((e) => { if (e.type === 'closed') marks.delete(e.id); });
 const mine = () => { const d = activeDoc(); return d ? marks.get(d.id) ?? [] : []; };
 let bar: HTMLElement | undefined;
 
@@ -140,6 +141,7 @@ export async function pictureActions(page: number, x: number, y: number): Promis
       if (!f) return;
       files.add(f.name, await fileBytes(f));
       await run('edit_page_image', { ...at, action: 'replace', path: f.name }, quiet);
+      files.drop(f.name);
     } },
     { label: L('Resmi sağa döndür', 'Turn picture right'), onClick: () => run('edit_page_image', { ...at, action: 'rotate', angle: 90 }, quiet) },
     { label: L('Resmi sola döndür', 'Turn picture left'), onClick: () => run('edit_page_image', { ...at, action: 'rotate', angle: 270 }, quiet) },

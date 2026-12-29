@@ -4,13 +4,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { veraPdfValidator } from './verapdf.js';
+import { inTempFolder, runProgram } from './leftovers.js';
 import { windowsCertStore } from './certstore.js';
 import { pkcs11CertStore } from './pkcs11.js';
 import {
-  createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore,
+  createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore, whenIdle,
 } from '@ustapdf/core';
 
 const require = createRequire(import.meta.url);
@@ -192,7 +192,15 @@ export function nodeFiles(o: FileHostOptions): FileHost & { root: string } {
 /* ------------------------------------------------------------------ engine */
 
 let tesseract: any;
-const workers = new Map<string, Promise<any>>();
+/** a worker for each choice of languages; it takes 100 MB and more, so it goes a minute after its last page */
+const workers = new Map<string, { ready: Promise<any>; users: number }>();
+const endWorker = (lang: string) => {
+  const w = workers.get(lang);
+  if (!w || w.users) return;
+  workers.delete(lang);
+  void w.ready.then((x: any) => x.terminate()).catch(() => {});
+};
+const ocrUsed = whenIdle(60_000, () => { for (const lang of [...workers.keys()]) endWorker(lang); });
 
 async function nodeOcr(image: Uint8Array, lang: string): Promise<OcrWord[]> {
   if (!tesseract) {
@@ -206,29 +214,55 @@ async function nodeOcr(image: Uint8Array, lang: string): Promise<OcrWord[]> {
   // the language names a download and a file: only language codes, a few of them, in one order
   if (!/^[a-z]{3}(_[a-z]{3,8})?(\+[a-z]{3}(_[a-z]{3,8})?){0,5}$/i.test(lang)) throw new PdfToolError(`Unknown OCR language "${lang}"`, { next: 'give language codes such as tur, eng or tur+eng' });
   lang = [...new Set(lang.toLowerCase().split('+'))].sort().join('+');
-  if (!workers.has(lang) && workers.size >= 4) {
-    const [oldest, w] = workers.entries().next().value!;
-    workers.delete(oldest);
-    void w.then((x: any) => x.terminate(), () => {});
-  }
-  if (!workers.has(lang)) {
+  let w = workers.get(lang);
+  if (!w) {
+    const spare = workers.size >= 4 && [...workers].find(([, x]) => !x.users);
+    if (spare) endWorker(spare[0]);
     // USTAPDF_TESSDATA: language data shipped with the install (Docker image); else the cache
     const cachePath = process.env.USTAPDF_TESSDATA ?? path.join(process.env.USTAPDF_CACHE ?? path.join(os.homedir(), '.ustapdf'), 'tessdata');
     await fsp.mkdir(cachePath, { recursive: true });
-    workers.set(lang, T.createWorker(lang.split('+'), 1, { cachePath, logger: () => {} }));
+    w = workers.get(lang) ?? { ready: T.createWorker(lang.split('+'), 1, { cachePath, logger: () => {} }), users: 0 };
+    workers.set(lang, w);
   }
-  const worker = await workers.get(lang)!;
-  const { data } = await worker.recognize(Buffer.from(image), {}, { blocks: true, text: false });
-  const words: OcrWord[] = [];
-  const pushWord = (w: any) => words.push({ text: w.text, confidence: w.confidence, bbox: w.bbox });
-  if (Array.isArray(data.words) && data.words.length) data.words.forEach(pushWord);
-  else for (const b of data.blocks ?? []) for (const p of b.paragraphs ?? []) for (const l of p.lines ?? []) for (const w of l.words ?? []) pushWord(w);
-  return words;
+  w.users++;
+  try {
+    let worker: any;
+    try { worker = await w.ready; } catch (e) { if (workers.get(lang) === w) workers.delete(lang); throw e; } // e.g. no connection the first time: tried again at the next page
+    const { data } = await worker.recognize(Buffer.from(image), {}, { blocks: true, text: false });
+    const words: OcrWord[] = [];
+    const pushWord = (x: any) => words.push({ text: x.text, confidence: x.confidence, bbox: x.bbox });
+    if (Array.isArray(data.words) && data.words.length) data.words.forEach(pushWord);
+    else for (const b of data.blocks ?? []) for (const p of b.paragraphs ?? []) for (const l of p.lines ?? []) for (const x of l.words ?? []) pushWord(x);
+    return words;
+  } finally {
+    w.users--;
+    ocrUsed();
+  }
 }
 
 export async function terminateOcr() {
-  for (const w of workers.values()) (await w).terminate?.();
+  const all = [...workers.values()];
   workers.clear();
+  // a worker still fetching its language data is not waited for
+  await Promise.race([Promise.allSettled(all.map(async (w) => (await w.ready).terminate())), new Promise((r) => { setTimeout(r, 2000).unref(); })]);
+}
+
+/** The engine, loaded at its first use: many servers are started by an AI app and never asked for anything. */
+export function lazyEngine(): Engine {
+  let real: Engine | undefined, loading: Promise<Engine> | undefined;
+  const load = () => (loading ??= nodeEngine().then((e) => (real = e), (e) => { loading = undefined; throw e; }));
+  return {
+    pageCount: async (...a) => (await load()).pageCount(...a),
+    renderPage: async (...a) => (await load()).renderPage(...a),
+    renderPixels: async (...a) => (await load()).renderPixels!(...a),
+    encodePixels: async (...a) => (await load()).encodePixels!(...a),
+    decodeImage: async (...a) => (await load()).decodeImage!(...a),
+    pageText: async (...a) => (await load()).pageText(...a),
+    // text is measured only after a page was read, so the engine is there by then
+    get measureText() { return real?.measureText?.bind(real); },
+    ocr: nodeOcr,
+    release: () => real?.release?.(),
+  };
 }
 
 export async function nodeEngine(): Promise<Engine> {
@@ -256,6 +290,7 @@ export async function nodeEngine(): Promise<Engine> {
       c.drawImage(img, 0, 0);
       return c.getImageData(0, 0, img.width, img.height);
     },
+    free(canvas) { try { canvas.width = canvas.height = 1; } catch { /* freed later */ } },
   }, {
     standardFontDataUrl: slash(path.join(dir, 'standard_fonts')),
     cMapUrl: slash(path.join(dir, 'cmaps')),
@@ -301,23 +336,19 @@ export function libreOfficeConverter(): OfficeConverter {
       const run = async () => {
         const soffice = locate();
         if (!soffice) throw new PdfToolError('LibreOffice is not installed (set USTAPDF_SOFFICE to soffice)');
-        const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ustapdf-office-'));
-        try {
+        return inTempFolder('office', async (dir) => {
           const safe = name.replace(/[^\w.-]+/g, '_').replace(/^\.+/, '') || 'document';
           if (!OFFICE_EXT.test(safe)) throw new PdfToolError(`LibreOffice is not used for this kind of file: ${safe}`);
           const input = path.join(dir, safe);
           await fsp.writeFile(input, bytes);
           const profile = pathToFileURL(path.join(dir, 'profile')).href;
-          await new Promise<void>((resolve, reject) => {
-            execFile(soffice, ['--headless', '--norestore', '--nologo', '--nolockcheck', `-env:UserInstallation=${profile}`, '--convert-to', 'pdf', '--outdir', dir, input],
-              { timeout: 180_000, windowsHide: true, cwd: dir, env: plainEnv() }, (err, _out, stderr) => (err ? reject(new Error(stderr?.trim() || err.message)) : resolve()));
-          });
+          const r = await runProgram(soffice, ['--headless', '--norestore', '--nologo', '--nolockcheck', `-env:UserInstallation=${profile}`, '--convert-to', 'pdf', '--outdir', dir, input],
+            { timeout: 180_000, cwd: dir, env: plainEnv() });
+          if (r.code) throw new Error(r.stderr.trim() || `LibreOffice ended with code ${r.code}`);
           const out = path.join(dir, safe.replace(/\.[^.]+$/, '') + '.pdf');
           if (!existsSync(out)) throw new Error('LibreOffice produced no PDF');
           return new Uint8Array(await fsp.readFile(out));
-        } finally {
-          fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-        }
+        });
       };
       // one conversion at a time: LibreOffice instances share state
       const p = queue.then(run, run);
@@ -362,7 +393,7 @@ export async function createNodeContext(o: NodeContextOptions = {}): Promise<Too
   return {
     ws: new Workspace(),
     fonts: nodeFonts(files),
-    engine: await nodeEngine(),
+    engine: lazyEngine(),
     files,
     office: libreOfficeConverter(),
     validator: veraPdfValidator(),

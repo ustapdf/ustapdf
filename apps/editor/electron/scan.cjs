@@ -3,6 +3,7 @@
 // environment variables, never as script text.
 const { execFile } = require('node:child_process');
 const { powershell } = require('./sysexe.cjs');
+const { track } = require('./leftovers.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -98,8 +99,8 @@ function scanError(text) {
 }
 
 const ps = (script, env, timeout) => new Promise((resolve) => {
-  execFile(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout, maxBuffer: 4e6, env: { ...process.env, ...env } },
-    (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), err: String(errOut || (err && err.message) || '') }));
+  track(execFile(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout, maxBuffer: 4e6, env: { ...process.env, ...env } },
+    (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), err: String(errOut || (err && err.message) || '') })));
 });
 
 function register(ipcMain) {

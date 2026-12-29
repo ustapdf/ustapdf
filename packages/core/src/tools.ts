@@ -2982,9 +2982,9 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
       // undo memory limit: say so when this call pushed old undo steps out
       for (const d of ctx.ws.list()) {
         const b = before.get(d.id);
-        if (!b || b.version === d.version || !d.trimmedForSize) continue;
+        if (!b || !d.trimmedForSize) continue;
         const mb = Math.round(ctx.ws.maxHistoryBytes / 1048576);
-        const warning = `Undo history of "${d.name}" is over its ${mb} MB memory limit, so the ${d.trimmedForSize} oldest step${d.trimmedForSize === 1 ? ' was' : 's were'} dropped; ${d.history.length} undo step${d.history.length === 1 ? '' : 's'} remain. Set USTAPDF_UNDO_MB to keep more.`;
+        const warning = `Undo history of "${d.name}" was shortened: the undo steps of all open documents may take ${mb} MB together, so the ${d.trimmedForSize} oldest step${d.trimmedForSize === 1 ? ' was' : 's were'} dropped; ${d.history.length} undo step${d.history.length === 1 ? '' : 's'} remain. Set USTAPDF_UNDO_MB to keep more.`;
         d.trimmedForSize = 0;
         r.text = `${r.text}\n${warning}`;
         r.warnings = [...(r.warnings ?? []), warning];

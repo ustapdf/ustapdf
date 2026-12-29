@@ -107,6 +107,7 @@ const CATS: Record<Cat, Group[]> = {
           if (!f) return;
           files.add(f.name, await fileBytes(f));
           await run('insert_pdf', { source: f.name, after: app.page });
+          files.drop(f.name);
         },
       },
       { act: 'blank', label: t.insertBlank, icon: 'plus', run: () => run('insert_blank_pages', { after: app.page }, { quiet: true }) },

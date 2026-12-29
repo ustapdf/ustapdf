@@ -4,6 +4,7 @@ const { existsSync, readdirSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const { track } = require('./leftovers.cjs');
 
 const PROFILES = new Set(['auto', '1a', '1b', '2a', '2b', '2u', '3a', '3b', '3u', '4', '4f', '4e', 'ua1', 'ua2']);
 
@@ -44,15 +45,15 @@ function register(ipcMain, app) {
         args.push(file);
         // veraPDF exits non-zero for non-compliant files: the JSON report is still on stdout
         const stdout = await new Promise((resolve, reject) => {
-          execFile(java, args, { timeout: 600000, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, out, errOut) => {
+          track(execFile(java, args, { timeout: 600000, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, out, errOut) => {
             const s = String(out);
             if (s.includes('{')) resolve(s.slice(s.indexOf('{')));
             else reject(new Error(String(errOut || (err && err.message) || 'veraPDF failed').trim().split('\n').slice(-3).join(' ')));
-          });
+          }));
         });
         return stdout;
       } finally {
-        fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        fs.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }).catch(() => {});
       }
     };
     const p = queue.then(job, job);

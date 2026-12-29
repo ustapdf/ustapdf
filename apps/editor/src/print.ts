@@ -25,7 +25,7 @@ function clear() {
 }
 window.addEventListener('afterprint', clear);
 
-export interface PrintJob { doc: DocEntry; pdf: any; sizes: PrintPage[]; /** pages after the document's own (the comment summary): numbered on from the last page */ tail?: { pdf: any; sizes: PrintPage[] } }
+export interface PrintJob { doc: DocEntry; pdf: any; sizes: PrintPage[]; /** pages after the document's own (the comment summary): numbered on from the last page */ tail?: { pdf: any; sizes: PrintPage[]; close(): void } }
 
 /** The document's comments typeset as pages of their own, to print after it; nothing when it has none. */
 export async function commentPages(job: PrintJob): Promise<PrintJob['tail']> {
@@ -33,10 +33,10 @@ export async function commentPages(job: PrintJob): Promise<PrintJob['tail']> {
   if (!rows.some((x) => x.replyTo === undefined)) return undefined;
   const md = localSummary(markup.commentSummary(rows, 'md', job.doc.name), lang === 'tr', annotationName);
   const bytes = await convert.textToPdf(fonts, md, { size: 'A4', fontSize: 11 });
-  const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+  const task = pdfjs.getDocument({ data: bytes }), pdf = await task.promise;
   const sizes: PrintPage[] = [];
   for (let p = 1; p <= pdf.numPages; p++) { const v = (await pdf.getPage(p)).getViewport({ scale: 1 }); sizes.push({ width: v.width, height: v.height }); }
-  return { pdf, sizes };
+  return { pdf, sizes, close: () => { void task.destroy().catch(() => {}); } };
 }
 /** Every page the job can print: the document's, then the summary's. */
 export const jobSizes = (job: PrintJob): PrintPage[] => (job.tail ? [...job.sizes, ...job.tail.sizes] : job.sizes);
@@ -76,6 +76,7 @@ export async function drawSheet(job: PrintJob, sheet: Sheet, scale: number, gray
     if (gray) g.filter = 'grayscale(1)';
     g.drawImage(tmp, it.x * scale, it.y * scale, it.width * scale, it.height * scale);
     g.restore();
+    page.cleanup();
     tmp.width = tmp.height = 0;
   }
   if (!upright || !sheet.turned) return canvas;

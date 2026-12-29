@@ -5,6 +5,7 @@ const os = require('node:os');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { createKnownFiles } = require('./paths.cjs');
+const { endPrograms, sweepInstallers, sweepTemp } = require('./leftovers.cjs');
 
 // Where the program was started from is where the PDF lies, often a download folder. Nothing is looked for
 // there: relative paths on the command line are settled now, then the working folder is the user's own.
@@ -68,6 +69,8 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
+  // the program ends with its window, also while a web page is being loaded in a hidden one; on a Mac it stays in the Dock
+  win.on('closed', () => { if (process.platform !== 'darwin') app.quit(); });
   win.loadFile(indexFile);
   win.webContents.on('did-finish-load', async () => {
     // once, for a version that did not keep the list yet: the files of its recent list and last session are the user's own
@@ -125,7 +128,7 @@ if (!single) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
-    if (!win) return;
+    if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.focus();
     const converts = convertArgs(argv);
@@ -153,6 +156,13 @@ if (!single) {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('will-quit', endPrograms);
+  // out of the way of starting: what an earlier run left in the temporary folder
+  setTimeout(() => {
+    void sweepTemp();
+    const { compare, currentVersion } = require('./update.cjs');
+    void sweepInstallers(path.join(app.getPath('temp'), 'UstaPDF-update'), currentVersion(app), compare);
+  }, 20000).unref?.();
 }
 
 ipcMain.handle('ustapdf:open-files', async () => {
@@ -327,7 +337,7 @@ async function saveWatches() {
   await fs.writeFile(watchesFile(), JSON.stringify({ version: 1, watches }, null, 2));
 }
 const watchesLoaded = app.whenReady().then(loadWatches);
-const sendEvent = (e) => win?.webContents.send('ustapdf:watch-event', { at: Date.now(), ...e });
+const sendEvent = (e) => { if (win && !win.isDestroyed()) win.webContents.send('ustapdf:watch-event', { at: Date.now(), ...e }); };
 
 function startWatch(w) {
   if (running.get(w.id)?.watcher.running) return;

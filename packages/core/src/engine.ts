@@ -73,6 +73,8 @@ export interface Engine {
   measureText?(s: string): number;
   /** Optional OCR (tesseract.js) on an image; bbox in image pixels */
   ocr?(image: Uint8Array, lang: string): Promise<OcrWord[]>;
+  /** Let go of the documents kept open for the next call (happens by itself a minute after the last one); those in use stay. */
+  release?(): void;
 }
 
 export interface CanvasHost {
@@ -80,6 +82,8 @@ export interface CanvasHost {
   encode(canvas: any, mime: 'image/png' | 'image/jpeg' | 'image/webp', quality?: number): Promise<Uint8Array>;
   /** decode an image file to RGBA (optional: WEBP, GIF, AVIF in images_to_pdf) */
   decode?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
+  /** the canvas is not needed any more */
+  free?(canvas: any): void;
 }
 
 export interface PdfjsEngineOptions {
@@ -90,7 +94,22 @@ export interface PdfjsEngineOptions {
   /** extra getDocument params (e.g. { isEvalSupported: false }) */
   docParams?: Record<string, unknown>;
   ocr?: Engine['ocr'];
+  /** how long an unused document stays open, ms (default a minute) */
+  idleMs?: number;
 }
+
+/** A function to call at every use: `run` happens once nothing was used for `ms`. */
+export function whenIdle(ms: number, run: () => void): () => void {
+  let timer: any;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, ms);
+    timer?.unref?.(); // never keeps a program running
+  };
+}
+
+/** What stays open for the next call: at most this many documents, and this many bytes of files. */
+const KEEP_DOCS = 6, KEEP_BYTES = 256 * 1024 * 1024;
 
 /**
  * A picture has at most 16 bits a component. pdf.js takes the file's word for it, and with "4294967295" it never
@@ -134,45 +153,72 @@ export function dropFakeSpaces<T extends { str: string; width: number; transform
 }
 
 export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngineOptions = {}): Engine {
-  const cache = new Map<Uint8Array, Promise<any>>();
-  const open = (bytes: Uint8Array): Promise<any> => {
-    let p = cache.get(bytes);
-    if (!p) {
-      p = pdfjs.getDocument({
-        data: saneDepths(bytes.slice()), // pdf.js transfers (detaches) the buffer it is given
-        standardFontDataUrl: opts.standardFontDataUrl,
-        cMapUrl: opts.cMapUrl,
-        cMapPacked: true,
-        wasmUrl: opts.wasmUrl,
-        iccUrl: opts.iccUrl,
-        isEvalSupported: false,
-        fontExtraProperties: true,
-        useSystemFonts: false,
-        maxImageSize: 400e6, // pixels: a picture that claims billions keeps pdf.js busy for ever (400 million are 1.6 GB unpacked)
-        verbosity: 0,
-        ...opts.docParams,
-      }).promise;
-      cache.set(bytes, p!);
-      if (cache.size > 6) {
-        const [oldKey, oldVal] = cache.entries().next().value!;
-        cache.delete(oldKey);
-        oldVal.then((d: any) => d.destroy()).catch(() => {});
-      }
-      p!.catch(() => cache.delete(bytes));
+  interface Held { task: any; users: number }
+  const cache = new Map<Uint8Array, Held>(); // the one used last comes last
+  const drop = (bytes: Uint8Array, held: Held) => {
+    if (cache.get(bytes) === held) cache.delete(bytes);
+    Promise.resolve(held.task.destroy()).catch(() => {});
+  };
+  /** Close what is not in use: everything, or only what is over the limits. */
+  const release = (all = true) => {
+    let n = cache.size, size = 0;
+    for (const b of cache.keys()) size += b.byteLength;
+    for (const [b, held] of [...cache]) {
+      if (!all && n <= KEEP_DOCS && (size <= KEEP_BYTES || n === 1)) break;
+      if (held.users) continue;
+      n--; size -= b.byteLength;
+      drop(b, held);
     }
-    return p!;
+  };
+  const used = whenIdle(opts.idleMs ?? 60_000, () => release());
+
+  /** Work with a document; it is not closed while the work goes on. */
+  const withDoc = async <T>(bytes: Uint8Array, fn: (doc: any) => Promise<T>): Promise<T> => {
+    let held = cache.get(bytes);
+    if (held) cache.delete(bytes);
+    else {
+      held = {
+        users: 0,
+        task: pdfjs.getDocument({
+          data: saneDepths(bytes.slice()), // pdf.js transfers (detaches) the buffer it is given
+          standardFontDataUrl: opts.standardFontDataUrl,
+          cMapUrl: opts.cMapUrl,
+          cMapPacked: true,
+          wasmUrl: opts.wasmUrl,
+          iccUrl: opts.iccUrl,
+          isEvalSupported: false,
+          fontExtraProperties: true,
+          useSystemFonts: false,
+          maxImageSize: 400e6, // pixels: a picture that claims billions keeps pdf.js busy for ever (400 million are 1.6 GB unpacked)
+          verbosity: 0,
+          ...opts.docParams,
+        }),
+      };
+    }
+    cache.set(bytes, held);
+    held.users++;
+    try {
+      let doc: any;
+      try { doc = await held.task.promise; } catch (e) { drop(bytes, held); throw e; } // a file that cannot be read leaves no worker behind
+      return await fn(doc);
+    } finally {
+      held.users--;
+      release(false);
+      used();
+    }
   };
 
-  const getPage = async (bytes: Uint8Array, n: number) => {
-    const doc = await open(bytes);
+  const withPage = <T>(bytes: Uint8Array, n: number, fn: (page: any) => Promise<T>): Promise<T> => withDoc(bytes, async (doc) => {
     if (!Number.isInteger(n) || n < 1 || n > doc.numPages) throw new Error(`Page ${n} is out of range (document has ${doc.numPages} pages)`);
-    return doc.getPage(n);
-  };
+    const page = await doc.getPage(n);
+    try { return await fn(page); } finally { page.cleanup(); }
+  });
 
   const { showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText } = pdfjs.OPS, shows = new Set<number>([showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText]);
   let measureCtx: any;
   return {
     ocr: opts.ocr,
+    release: () => release(),
 
     measureText(s: string) {
       if (!measureCtx) {
@@ -183,11 +229,11 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     },
 
     async pageCount(bytes) {
-      return (await open(bytes)).numPages;
+      return withDoc(bytes, async (doc) => doc.numPages);
     },
 
-    async renderPage(bytes, n, o = {}) {
-      const page = await getPage(bytes, n);
+    renderPage(bytes, n, o = {}) {
+      return withPage(bytes, n, async (page) => {
       const base = page.getViewport({ scale: 1 });
       const reg = o.region
         ? (() => {
@@ -246,12 +292,13 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       }
       const mimeType = o.format === 'jpeg' ? 'image/jpeg' : 'image/png';
       const data = await host.encode(canvas, mimeType, o.quality ?? 0.85);
-      page.cleanup();
+      host.free?.(canvas);
       return { data, mimeType, widthPx: w, heightPx: h, scale, pageWidth: base.width, pageHeight: base.height, region: o.region ? reg : undefined };
+      });
     },
 
-    async renderPixels(bytes, n, o = {}) {
-      const page = await getPage(bytes, n);
+    renderPixels(bytes, n, o = {}) {
+      return withPage(bytes, n, async (page) => {
       const base = page.getViewport({ scale: 1 });
       const reg = o.region
         ? { x: Math.max(0, o.region.x), y: Math.max(0, o.region.y), width: Math.min(base.width - Math.max(0, o.region.x), o.region.width), height: Math.min(base.height - Math.max(0, o.region.y), o.region.height) }
@@ -265,8 +312,9 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       context.fillRect(0, 0, w, h);
       await page.render({ canvas, canvasContext: context, viewport: vp, annotationMode: o.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE, ...(o.text === false ? { operationsFilter: (i: number, list: { fnArray: ArrayLike<number> }) => !shows.has(list.fnArray[i]) } : {}) }).promise;
       const img = context.getImageData(0, 0, w, h);
-      page.cleanup();
+      host.free?.(canvas);
       return { width: w, height: h, data: img.data as Uint8ClampedArray, scale, pageWidth: base.width, pageHeight: base.height, region: reg };
+      });
     },
 
     async encodePixels(px, mime = 'image/png', quality = 0.88) {
@@ -274,12 +322,14 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       const img = context.createImageData(px.width, px.height);
       img.data.set(px.data);
       context.putImageData(img, 0, 0);
-      return host.encode(canvas, mime, quality);
+      const data = await host.encode(canvas, mime, quality);
+      host.free?.(canvas);
+      return data;
     },
     ...(host.decode ? { decodeImage: (b: Uint8Array) => host.decode!(b) } : {}),
 
-    async pageText(bytes, n, po = {}) {
-      const page = await getPage(bytes, n);
+    pageText(bytes, n, po = {}) {
+      return withPage(bytes, n, async (page) => {
       const drawing = po.fonts || po.rules ? await page.getOperatorList().catch(() => undefined) : undefined;
       const vp = page.getViewport({ scale: 1 });
       const content = await page.getTextContent({ includeMarkedContent: false });
@@ -310,8 +360,8 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
         }
         text += it.str + (it.hasEOL ? '\n' : '');
       }
-      page.cleanup();
       return { page: n, width: vp.width, height: vp.height, text: text.replace(/[ \t]+\n/g, '\n').trim(), items, ...(po.rules && drawing ? { rules: drawnRules(pdfjs, drawing, vp.transform) } : {}) };
+      });
     },
   };
 }

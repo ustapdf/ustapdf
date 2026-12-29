@@ -194,26 +194,22 @@ export function resolvePageSize(size: string | [number, number] | undefined, fal
   return m?.[2]?.toLowerCase() === 'landscape' ? [dims[1], dims[0]] : [...dims] as [number, number];
 }
 
-const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
 export function toBase64(bytes: Uint8Array): string {
   const g = globalThis as any;
   if (g.Buffer) return g.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
-    out += B64[a >> 2] + B64[((a & 3) << 4) | ((b ?? 0) >> 4)];
-    out += b === undefined ? '=' : B64[((b & 15) << 2) | ((c ?? 0) >> 6)];
-    out += c === undefined ? '=' : B64[c & 63];
-  }
-  return out;
+  if (typeof (bytes as any).toBase64 === 'function') return (bytes as any).toBase64();
+  // in pieces that end on a whole group of 3 bytes: letter by letter, 40 MB took a gigabyte and most of a minute
+  const parts: string[] = [], step = 3 * 8192;
+  for (let i = 0; i < bytes.length; i += step) parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + step) as unknown as number[])));
+  return parts.join('');
 }
 
 export function fromBase64(s: string): Uint8Array {
-  s = s.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  s = s.replace(/^data:[^,]*,/, '');
   const g = globalThis as any;
   if (g.Buffer) return new Uint8Array(g.Buffer.from(s, 'base64'));
-  const bin = atob(s);
+  if (typeof (Uint8Array as any).fromBase64 === 'function') { try { return (Uint8Array as any).fromBase64(s); } catch { /* the older way reads a little more, or says what is wrong */ } }
+  const bin = atob(s.replace(/\s+/g, ''));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;

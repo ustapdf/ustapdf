@@ -5,7 +5,7 @@
 import { toolMap, type ToolResult } from '@ustapdf/core';
 import { ctx, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
-import { h } from './ui';
+import { h, picture } from './ui';
 import { app } from './app';
 
 export type Who = 'user' | 'ai' | 'claude';
@@ -26,8 +26,8 @@ export interface ActivityEntry {
 }
 
 const MAX = 200;
-/** entries keep their before/after bytes only while they are among the newest ones */
-const KEEP_BYTES = 30;
+/** entries keep their before/after bytes only while they are among the newest ones, and up to this many bytes in all */
+const KEEP_BYTES = 30, KEEP_SIZE = 128 * 1024 * 1024;
 const entries: ActivityEntry[] = [];
 const listeners = new Set<() => void>();
 
@@ -42,9 +42,17 @@ function notify() { listeners.forEach((fn) => fn()); }
 function push(e: ActivityEntry) {
   entries.unshift(e);
   if (entries.length > MAX) entries.length = MAX;
-  for (const old of entries.slice(KEEP_BYTES)) { old.before = undefined; old.after = undefined; }
+  const held = new Set<Uint8Array>();
+  let size = 0;
+  entries.forEach((x, i) => {
+    for (const b of [x.before, x.after]) if (b && !held.has(b)) { held.add(b); size += b.byteLength; }
+    if (i >= KEEP_BYTES || (i > 0 && size > KEEP_SIZE)) { x.before = undefined; x.after = undefined; }
+  });
   notify();
 }
+
+// a closed document is not kept in memory by its log
+ws.on((e) => { if (e.type === 'closed') for (const x of entries) if (x.docId === e.id) { x.before = undefined; x.after = undefined; } });
 
 /** Record a tool call made in this window (the user or the built-in AI). */
 export async function logged(who: Who, name: string, args: Record<string, unknown>, call: () => Promise<ToolResult>): Promise<ToolResult> {
@@ -150,8 +158,7 @@ const short = (v: unknown) => { const s = typeof v === 'string' ? v : JSON.strin
 async function thumb(bytes: Uint8Array, page: number, label: string): Promise<HTMLElement> {
   try {
     const r = await ctx.engine!.renderPage(bytes, page, { dpi: 40, format: 'png' });
-    const url = URL.createObjectURL(new Blob([r.data as BlobPart], { type: r.mimeType }));
-    return h('figure', { style: { margin: '0' } }, h('img', { src: url, style: { width: '100%', border: '1px solid #ccc' } }), h('figcaption', { class: 'muted', style: { fontSize: '11px' } }, `${label} · ${t.page} ${page}`));
+    return h('figure', { style: { margin: '0' } }, picture(r, { style: { width: '100%', border: '1px solid #ccc' } }), h('figcaption', { class: 'muted', style: { fontSize: '11px' } }, `${label} · ${t.page} ${page}`));
   } catch {
     return h('div', { class: 'muted', style: { fontSize: '11px' } }, `${label}: –`);
   }

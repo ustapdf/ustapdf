@@ -28,6 +28,10 @@ export interface PageView {
   proxy: any;
   key?: string;
   textLayer?: any;
+  /** the drawing going on */
+  task?: { cancel(): void };
+  /** on the screen or close to it */
+  near?: boolean;
 }
 
 let viewerEl: HTMLElement;
@@ -252,6 +256,7 @@ function wheelPage(e: WheelEvent) {
 
 interface Spot { page: number; zoom: number; rot: number; x: number; y: number }
 const trail = new Map<string, { back: Spot[]; fwd: Spot[] }>();
+ws.on((e) => { if (e.type === 'closed') trail.delete(e.id); });
 const trailOf = (id: string) => { let r = trail.get(id); if (!r) trail.set(id, r = { back: [], fwd: [] }); return r; };
 
 function here(): Spot | undefined {
@@ -309,6 +314,7 @@ async function build(force = false) {
     views = [];
     rows = [];
     io?.disconnect();
+    painted.clear();
     viewerEl.replaceChildren(welcome());
     app.viewChanged();
     return;
@@ -336,6 +342,7 @@ async function build(force = false) {
   try {
     pdf = await getPdf(d);
   } catch (e: any) {
+    if (seq !== buildSeq) return; // about a version that is not shown any more
     viewerEl.replaceChildren(h('div', { class: 'welcome' }, h('h1', {}, t.error), String(e?.message ?? e)));
     return;
   }
@@ -343,7 +350,7 @@ async function build(force = false) {
   linkService.setDocument(pdf);
   const next: PageView[] = [];
   const container = h('div', { class: 'pages' });
-  const nextRows: HTMLElement[] = [];
+  const nextRows: HTMLElement[] = [], carried: PageView[] = [];
   for (let i = 1; i <= pdf.numPages; i++) {
     const proxy = await pdf.getPage(i);
     if (seq !== buildSeq) return;
@@ -357,6 +364,7 @@ async function build(force = false) {
     // keep the old page image visible until the new one is painted (no flicker on edits)
     const old = sameDoc && !lookChanged ? views[i - 1]?.el.querySelector('canvas.pdf') : undefined;
     if (old) el.append(old);
+    const kept = !!old;
     // and its form fields (shown, not usable) until the new layer is ready
     const oldLayer = old ? views[i - 1]?.el.querySelector<HTMLElement>('.annotationLayer') : undefined;
     if (oldLayer) { oldLayer.inert = true; el.append(oldLayer); }
@@ -364,14 +372,25 @@ async function build(force = false) {
     const v: PageView = { n: i, el, w: vp.width, h: vp.height, bw: turned ? vp.height : vp.width, bh: turned ? vp.width : vp.height, proxy };
     attachOverlay(v);
     next.push(v);
+    if (kept) carried.push(v);
     if (!nextRows[rowOf(i)]) container.append(nextRows[rowOf(i)] = h('div', { class: 'prow' }));
     nextRows[rowOf(i)].append(el);
   }
   io?.disconnect();
   io = new IntersectionObserver((entries) => {
-    for (const e of entries) if (e.isIntersecting) void paint(next[Number((e.target as HTMLElement).dataset.page) - 1], d);
+    for (const e of entries) {
+      const v = next[Number((e.target as HTMLElement).dataset.page) - 1];
+      if (!v) continue;
+      v.near = e.isIntersecting;
+      if (v.near) void paint(v, d);
+      else if (v.task) release(v); // scrolled past before it was drawn
+    }
+    releaseFar();
   }, { root: viewerEl, rootMargin: '600px 0px' });
+  for (const v of views) v.task?.cancel();
   views = next;
+  painted.clear();
+  for (const v of carried) painted.add(v);
   rows = nextRows;
   if (app.page > views.length) app.page = Math.max(1, views.length);
   showRow(sameDoc ? app.page : 1);
@@ -395,32 +414,78 @@ async function build(force = false) {
   app.viewChanged();
 }
 
+/** Drawn pages, the one drawn or seen last at the end. */
+const painted = new Set<PageView>();
+/** Pages away from the screen that stay drawn, so going back a little shows them at once: this many, and this many pixels. */
+const KEEP_PAGES = 6, KEEP_PIXELS = 40e6;
+/** One page is drawn with at most this many pixels (130 MB); beyond that it is drawn coarser and stretched. */
+const MAX_PIXELS = 32e6;
+
+/** Something of the user's is on the page (a field being typed in, a selection, a text being edited). */
+function inHand(v: PageView): boolean {
+  if (v.el.contains(document.activeElement) || pendingFocus?.page === v.n || v.el.querySelector('.edit-text')) return true;
+  const s = document.getSelection();
+  return !!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(v.el);
+}
+
+/** Give back what a page took to draw; it is drawn again when it comes near the screen. */
+function release(v: PageView) {
+  v.key = undefined;
+  v.task?.cancel();
+  v.task = undefined;
+  for (const c of v.el.querySelectorAll('canvas')) c.width = c.height = 0;
+  v.el.querySelectorAll('canvas.pdf, .textLayer, .annotationLayer').forEach((x) => x.remove());
+  v.textLayer = undefined;
+  try { v.proxy.cleanup(); } catch { /* the document is closed */ }
+  painted.delete(v);
+}
+
+function releaseFar() {
+  const far = [...painted].filter((v) => !v.near && !inHand(v)).reverse();
+  let pixels = 0;
+  far.forEach((v, i) => {
+    const c = v.el.querySelector<HTMLCanvasElement>('canvas.pdf');
+    pixels += c ? c.width * c.height : 0;
+    if (i >= KEEP_PAGES || pixels > KEEP_PIXELS) release(v);
+  });
+}
+
 async function paint(v: PageView | undefined, d: DocEntry) {
   if (!v) return;
   const key = `${d.id}:${d.version}:${look()}`;
+  painted.delete(v);
+  painted.add(v);
   if (v.key === key) return;
   v.key = key;
+  v.task?.cancel();
   const vp = viewportOf(v.proxy, app.zoom);
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(MAX_PIXELS / (vp.width * vp.height)));
   const canvas = h('canvas', { class: 'pdf' }) as HTMLCanvasElement;
   canvas.width = Math.floor(vp.width * dpr);
   canvas.height = Math.floor(vp.height * dpr);
   // check boxes and radio buttons: their on/off looks are drawn here and shown by the annotation layer
   const annotationCanvasMap = new Map<string, HTMLCanvasElement>();
+  let task: any;
+  // released, or drawn anew, while this was going on
+  const stale = () => v.key !== key || v.task !== task;
   try {
-    await v.proxy.render({
-      canvas, canvasContext: canvas.getContext('2d')!, viewport: vp,
+    task = v.task = v.proxy.render({
+      // drawn in ordinary memory, as pdf.js does by default: on the graphics card a scan takes a gigabyte that is given back late
+      canvas, canvasContext: canvas.getContext('2d', { alpha: false, willReadFrequently: true })!, viewport: vp,
       transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
       // form fields are HTML inputs on the annotation layer: the canvas leaves them out
       annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
       annotationCanvasMap,
-    }).promise;
+    });
+    await task.promise;
   } catch (e: any) {
     if (e?.name !== 'RenderingCancelledException') console.warn(e);
+    canvas.width = canvas.height = 0;
     return;
   }
-  if (v.key !== key) return;
-  v.el.querySelector('canvas.pdf')?.remove();
+  if (stale()) { canvas.width = canvas.height = 0; return; }
+  const before = v.el.querySelector<HTMLCanvasElement>('canvas.pdf');
+  if (before) { before.remove(); before.width = before.height = 0; }
   v.el.prepend(canvas);
   // selectable text
   v.el.querySelector('.textLayer')?.remove();
@@ -428,17 +493,18 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   v.el.insertBefore(tl, v.el.querySelector('.overlay'));
   try {
     const tc = await v.proxy.getTextContent();
+    if (stale()) { tl.remove(); return; }
     tc.items = dropFakeSpaces(tc.items as any[]); // no spaces inside words when copied
     const layer = new pdfjs.TextLayer({ textContentSource: tc, container: tl, viewport: vp });
     await layer.render();
     v.textLayer = layer;
   } catch { /* text layer is optional */ }
   // links, comment pop-ups and form fields (filled right on the page)
-  if (v.key !== key) return;
+  if (stale()) return;
   try {
     // replies and status notes belong to the comments list, not to the page
     const annotations = (await v.proxy.getAnnotations({ intent: 'display' })).filter((a: any) => !a.inReplyTo);
-    if (v.key !== key || !annotations.length) return;
+    if (stale() || !annotations.length) return;
     v.el.querySelector('.annotationLayer')?.remove();
     const div = h('div', { class: 'annotationLayer' });
     v.el.insertBefore(div, v.el.querySelector('.overlay'));
@@ -458,6 +524,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
       pendingFocus = undefined;
     }
   } catch (e) { console.warn('annotation layer', e); }
+  finally { if (!stale()) v.task = undefined; }
 }
 
 /** Keys typed while the page is redrawn after a field was filled (the field is briefly gone) go into that

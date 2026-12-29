@@ -4,7 +4,7 @@ import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Workspace, type ToolContext } from '@ustapdf/core';
+import { whenIdle, Workspace, type ToolContext } from '@ustapdf/core';
 import { spawn } from 'node:child_process';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -15,9 +15,11 @@ import { EditorBridge } from './bridge.js';
 import { localOrigin } from './origin.js';
 import { veraPdfValidator, VERAPDF_VERSION } from './verapdf.js';
 import { createRestApi } from './rest.js';
+import { endPrograms, giveBackMemory, sweepKeys, sweepTemp } from './leftovers.js';
 import { addKey, createAuth, keysFile, loadKeys, revokeKey } from './auth.js';
 
 surviveDamagedFiles();
+process.on('exit', endPrograms);
 
 /** Open a local http URL in the default browser (only ever our own editor address). */
 function openUrl(url: string) {
@@ -49,7 +51,7 @@ Environment: USTAPDF_ROOT, USTAPDF_PORT, USTAPDF_SANDBOX=1, USTAPDF_TOOLS,
              USTAPDF_SOFFICE (LibreOffice), USTAPDF_VERAPDF + USTAPDF_JAVA (own veraPDF),
              USTAPDF_CACHE (default ~/.ustapdf), USTAPDF_OFFLINE=1 (never download),
              USTAPDF_TSA_URL / _USER / _PASSWORD (own time-stamp server), USTAPDF_BACKUP=0,
-             USTAPDF_UNDO_MB (undo memory per document, default 512),
+             USTAPDF_UNDO_MB (undo memory of all open documents, default 512),
              USTAPDF_TRUST_DIR (trusted roots, default ~/.ustapdf/trust), USTAPDF_TRUST_SYSTEM=1,
              USTAPDF_CERTSTORE=0 (no smart-card / Windows store signing),
              USTAPDF_API=1, USTAPDF_HOST, USTAPDF_API_KEYS (comma list), USTAPDF_API_KEYS_FILE
@@ -236,7 +238,21 @@ async function main() {
     log(`ready on stdio · root ${root}`);
   }
 
+  // what starting took is given back at once, what a request took a little after the last one (the engine and OCR let go after a minute)
+  setTimeout(giveBackMemory, 3000).unref();
+  const idle = whenIdle(75_000, giveBackMemory);
+  if (!useHttp && !useApi) process.stdin.on('data', idle);
+  httpServer.on('request', idle);
+  ctx.ws.on(idle);
+  void sweepTemp();
+  void sweepKeys(path.dirname(keyFile), path.basename(keyFile));
+
+  let ending = false;
   const shutdown = async () => {
+    if (ending) return;
+    ending = true;
+    setTimeout(() => process.exit(0), 6000); // whatever hangs below: the server does not outlive its client
+    endPrograms();
     if (bridge) await fsp.readFile(keyFile, 'utf8').then((k) => (k === bridgeKey ? fsp.rm(keyFile, { force: true }) : undefined), () => {});
     bridge?.close();
     httpServer.close();

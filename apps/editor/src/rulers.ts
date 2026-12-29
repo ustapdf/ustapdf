@@ -2,6 +2,7 @@
  * grid are drawing aids only: nothing of them is written to the PDF. */
 import { app, activeDoc } from './app';
 import { t } from './i18n';
+import { ws } from './host';
 import { h, toast } from './ui';
 import { currentView, eachView, fromView, pageAtPoint, toView } from './viewer';
 import { unit } from './prefs';
@@ -19,6 +20,7 @@ export const aids: Record<Aid, boolean> = { ruler: saved('ruler', false), grid: 
 /** pos: distance in points from the page's left (axis v) or top (axis h), in the unrotated view */
 interface Guide { page: number; axis: 'h' | 'v'; pos: number }
 const guides = new Map<string, Guide[]>();
+ws.on((e) => { if (e.type === 'closed') guides.delete(e.id); });
 const ofDoc = () => { const d = activeDoc(); return (d && guides.get(d.id)) || []; };
 export const hasGuides = () => ofDoc().length > 0;
 

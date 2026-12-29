@@ -118,7 +118,7 @@ export interface DesktopApi {
   updateInstall?(): Promise<{ restart: boolean; file?: string }>;
   onUpdateProgress?(fn: (p: { received: number; total: number }) => void): void;
   /** open the UstaPDF .mcpb in Claude Desktop (downloads it from the release when not bundled and allowed) */
-  claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string }>;
+  claudeInstall?(allowDownload: boolean): Promise<{ ok?: boolean; needsDownload?: boolean; source?: string; file?: string; /** manual: Claude could not be opened, the file's folder is shown */ how?: 'opened' | 'manual' }>;
   tsaSet?(o: { url: string; username?: string; password?: string } | null): Promise<TsaInfo | null>;
   /** saved workflows file, shared with the MCP server */
   readWorkflows?(): Promise<string | null>;

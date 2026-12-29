@@ -6,6 +6,8 @@ const fs = require('node:fs/promises');
 const fss = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { spawn, execFile } = require('node:child_process');
+const { reg } = require('./sysexe.cjs');
 
 const REPO = 'ustapdf/ustapdf';
 
@@ -13,6 +15,47 @@ function claudeConfigDir() {
   if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Claude');
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'Claude');
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'Claude');
+}
+
+/**
+ * Claude Desktop's own program on Windows. The one from the Store or the MSIX installer does not register .mcpb files:
+ * Windows then asks which program to use, so the file is handed to Claude itself.
+ */
+function claudeProgram(local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')) {
+  const places = [
+    path.join(local, 'Microsoft', 'WindowsApps', 'Claude_pzs8sxrjxfjjc', 'claude-desktop.exe'), // the package's alias; the suffix stands for its publisher
+    path.join(local, 'AnthropicClaude', 'claude.exe'),
+  ];
+  // lstat: an alias is a link of its own kind that existsSync does not see
+  return places.find((p) => { try { return !fss.lstatSync(p).isDirectory(); } catch { return false; } });
+}
+
+/** Start a program that goes on by itself. */
+const start = (program, args) => new Promise((resolve, reject) => {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const c = spawn(program, args, { detached: true, stdio: 'ignore', env });
+  c.once('error', reject);
+  c.once('spawn', () => { c.unref(); resolve(); });
+});
+
+/** Does any program open .mcpb files? */
+const associated = () => new Promise((resolve) => { execFile(reg(), ['query', 'HKCR\\.mcpb'], { windowsHide: true, timeout: 5000 }, (err) => resolve(!err)); });
+
+/** Hand the extension to Claude Desktop: 'opened', or 'manual' when the user has to choose the file in Claude. */
+async function handOver(file, shell, o = {}) {
+  if ((o.platform ?? process.platform) === 'win32') {
+    const program = (o.claudeProgram ?? claudeProgram)();
+    if (program) {
+      try { await (o.start ?? start)(program, [file]); return 'opened'; } catch (e) { console.warn('claude:', e?.message ?? e); }
+    }
+    // without a program for it Windows would ask with a list in which nothing is right
+    if (!await (o.associated ?? associated)()) { shell.showItemInFolder(file); return 'manual'; }
+  }
+  const err = await shell.openPath(file);
+  if (!err) return 'opened';
+  shell.showItemInFolder(file);
+  return 'manual';
 }
 
 function bundled(app) {
@@ -71,10 +114,14 @@ function register(ipcMain, app, shell) {
       file = await download(app);
       source = 'download';
     }
-    const err = await shell.openPath(file);
-    if (err) throw new Error(`${err} (is Claude Desktop installed?)`);
-    return { ok: true, source, file };
+    if (process.windowsStore && source === 'bundled') {
+      // the Store app's own folder is closed to other programs and to the user: a copy where both reach it
+      const copy = path.join(app.getPath('downloads'), path.basename(file));
+      await fs.copyFile(file, copy);
+      file = copy;
+    }
+    return { ok: true, source, file, how: await handOver(file, shell) };
   });
 }
 
-module.exports = { register, claudeConfigDir };
+module.exports = { register, claudeConfigDir, claudeProgram, handOver };

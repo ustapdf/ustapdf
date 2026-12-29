@@ -1000,6 +1000,21 @@ async function main() {
   check(fdv['Ad Soyad'].value === 'Ayşe Yılmaz' && fdv.Onayliyorum.value === true && fdv['Adet 1'].value === '3', 'detected fields can be filled by name');
   check(/No empty boxes/.test((await call('detect_form_fields', { dryRun: true, ocr: false })).text), 'boxes that already have a field are skipped');
   await call('close_document', {});
+  // check boxes that are not four plain lines: rounded corners, box characters; letters shaped like them are not boxes
+  {
+    await call('create_pdf', { pages: 1, name: 'yuvarlak-kutular.pdf' });
+    const labels = ['Gündem', 'Davet yazısı', 'Vekâletname', 'Tutanak', 'Hazirun cetveli', 'İç yönerge'];
+    await call('add_shapes', { pages: '1', shapes: labels.map((_, i) => ({ type: 'rectangle', x: 89, y: 100 + i * 13.92, width: 8.8, height: 8.8, radius: 2, stroke: 'black', strokeWidth: 1 })) });
+    for (const [i, text] of labels.entries()) await call('add_text', { x: 107, y: 98 + i * 13.92, text, size: 10 });
+    // (the test font has no □: its text is there unseen, the character is drawn)
+    await call('add_text', { x: 70, y: 300, text: '□ Okudum, kabul ediyorum', size: 11, opacity: 0 });
+    await call('add_shapes', { pages: '1', shapes: [{ type: 'rectangle', x: 71, y: 304, width: 5, height: 5, stroke: 'black', strokeWidth: 0.6 }] });
+    await call('add_text', { x: 70, y: 340, text: 'O D 0 Q C G ODTÜ DOKU', size: 14 });
+    const sq = ((await call('detect_form_fields', { dryRun: true, ocr: false })).data as any).fields as any[];
+    check(sq.length === 7 && sq.every((f) => f.type === 'checkbox') && labels.every((l) => sq.some((f) => f.name === l)) && sq[6].name === 'Okudum, kabul ediyorum', `rounded check boxes and box characters are found, letters are not: ${sq.map((f) => f.name).join(', ')}`);
+    check(labels.every((_, i) => Math.abs(sq[i].x + sq[i].width / 2 - 93.4) < 0.5 && Math.abs(sq[i].y + sq[i].height / 2 - (104.4 + i * 13.92)) < 0.5), 'each field is centred in its printed box');
+    await call('close_document', {});
+  }
 
   // redaction covers the whole text it was asked to remove, and nothing beside it. The text is blue, so any
   // blue left where the secret was is a leak, and blue lost beside it is damage.

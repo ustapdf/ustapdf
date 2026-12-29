@@ -6,7 +6,7 @@ import { ASSET_BASE, engine, pdfjs, ws } from './host';
 import { cancelPolygon, drawShapes, polygonClick, stampDialog } from './markup-tools';
 import { addRedactMark, cropDialog } from './page-extras';
 import { areaClick, cancelMeasure, measureLine } from './measure';
-import { calloutBox } from './page-hit';
+import { boxNear, calloutBox, markShapes, type Box } from './page-hit';
 import { editSteps, FONT_CHOICES, nextTri, type TextFormat } from './text-format';
 import { app, activeDoc, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
@@ -699,6 +699,7 @@ const CLICK_TOOLS = new Set(['text', 'note', 'stamp', 'eraser', 'check', 'cross'
 export function updateOverlays() {
   // reading the page's boxes and labels takes a moment: start as soon as the field tool is picked
   if (app.tool === 'field') { const d = activeDoc(); if (d) void detectedOn(d, app.page); }
+  if (app.tool === 'check' || app.tool === 'cross' || app.tool === 'dot') { const d = activeDoc(); if (d) void printedBoxes(d, app.page); }
   if (app.tool !== 'polygon') cancelPolygon();
   if (app.tool !== 'measure' && app.tool !== 'area') cancelMeasure();
   const passive = !DRAG_TOOLS.has(app.tool) && !CLICK_TOOLS.has(app.tool);
@@ -867,6 +868,20 @@ async function dragTool(tool: string, v: PageView, r: Rect, pts: [number, number
 
 /* ------------------------------------------------------------------ form fields drawn by hand */
 
+/** The empty check boxes printed on a page (not fields), for the marks put in them. */
+let printed: { key: string; boxes: Promise<Box[]> } | undefined;
+function printedBoxes(d: DocEntry, page: number): Promise<Box[]> {
+  const key = `${d.id}:${d.version}:${page}`;
+  if (printed?.key !== key) {
+    printed = {
+      key,
+      // a field lies 1 pt inside its box
+      boxes: formdetect.detectFields(engine, d.bytes, page, { ocr: false }).then((l) => l.filter((f) => f.type === 'checkbox').map((f) => ({ x: f.x - 1, y: f.y - 1, width: f.width + 2, height: f.height + 2 })), (e) => { console.warn('printed boxes', e); return []; }),
+    };
+  }
+  return printed.boxes;
+}
+
 let detected: { key: string; fields: Promise<formdetect.DetectedField[]> } | undefined;
 
 /** The boxes and labels found on a page (cached: adding fields does not change the page's drawing). */
@@ -981,12 +996,22 @@ async function clickTool(tool: string, v: PageView, x: number, y: number) {
     case 'check':
     case 'cross':
     case 'dot': {
-      // the marks people put in the boxes of a printed form: about the size of the text, in ink colour
-      const s = Math.max(6, app.fontSize * 0.75), stroke = app.color === '#e53935' ? '#111111' : app.color, strokeWidth = Math.max(1, s / 7);
-      const shapes = tool === 'check' ? [{ type: 'polyline', points: [[x - s * 0.5, y], [x - s * 0.15, y + s * 0.4], [x + s * 0.55, y - s * 0.5]], stroke, strokeWidth }]
-        : tool === 'cross' ? [{ type: 'line', x1: x - s * 0.45, y1: y - s * 0.45, x2: x + s * 0.45, y2: y + s * 0.45, stroke, strokeWidth }, { type: 'line', x1: x - s * 0.45, y1: y + s * 0.45, x2: x + s * 0.45, y2: y - s * 0.45, stroke, strokeWidth }]
-          : [{ type: 'ellipse', x: x - s * 0.3, y: y - s * 0.3, width: s * 0.6, height: s * 0.6, stroke, fill: stroke, strokeWidth: 0.5 }];
-      await run('add_shapes', { pages: String(page), shapes }, { quiet: true });
+      const d = activeDoc();
+      if (!d) return;
+      // a fillable check box or radio button is ticked itself: a drawing on top of it would not be its value
+      const field = boxNear([...v.el.querySelectorAll<HTMLInputElement>('.annotationLayer input[type=checkbox], .annotationLayer input[type=radio]')].map((el) => {
+        const r = el.getBoundingClientRect(), p = v.el.getBoundingClientRect();
+        return { el, x: (r.left - p.left) / app.zoom, y: (r.top - p.top) / app.zoom, width: r.width / app.zoom, height: r.height / app.zoom };
+      }), x, y);
+      if (field) { if (!field.el.disabled) field.el.click(); return; }
+      // in a printed box the mark is centred and as big as the box; elsewhere it goes where the click was, text size
+      const box = boxNear(await printedBoxes(d, page), x, y);
+      const stroke = app.color === '#e53935' ? '#111111' : app.color;
+      const shapes = box ? markShapes(tool, box.x + box.width / 2, box.y + box.height / 2, Math.min(box.width, box.height) * 0.8, stroke) : markShapes(tool, x, y, Math.max(6, app.fontSize * 0.75), stroke);
+      const r = await run('add_shapes', { doc: d.id, pages: String(page), shapes }, { quiet: true });
+      // the page's boxes are still where they were: no need to look for them again
+      const now = activeDoc();
+      if (!r.isError && now?.id === d.id && printed?.key === `${d.id}:${d.version}:${page}`) printed.key = `${now.id}:${now.version}:${page}`;
       return;
     }
     case 'text':

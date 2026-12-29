@@ -102,6 +102,22 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
         boxes.push({ x: L.x, y: a.y, w: R.x - L.x, h: b.y - a.y });
     }
   }
+  /* ---------------------------------------------------------------- words of the text layer, and small squares */
+  const words: Word[] = [];
+  const pt = await engine.pageText(bytes, page); // a page whose text cannot be read is an error, not a page without text
+  for (const it of pt?.items ?? []) if (it.str.trim()) words.push({ text: it.str.trim(), x: it.x, y: it.y, w: it.width, h: it.height });
+  // squares that stand on their own, looked at as a whole: rounded corners and box characters ("□ I agree") have no
+  // sides long enough to be found as lines
+  for (const q of squares()) {
+    const r = { x: q.x / s, y: q.y / s, w: q.w / s, h: q.h / s };
+    if (!splitAtBox(words, r)) continue; // a letter
+    for (let i = boxes.length - 1; i >= 0; i--) {
+      const b = boxes[i];
+      if (b.w <= 24 * s && b.h <= 24 * s && overlap(b, q) > 0.5) boxes.splice(i, 1); // the same one, measured less exactly
+    }
+    boxes.push(q);
+  }
+
   const inset = Math.round(2 * s);
   const inkIn = (x0: number, y0: number, x1: number, y1: number) => {
     let n = 0, t = 0;
@@ -110,10 +126,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
   };
   const cellsPx = boxes.map((b) => ({ ...b, ink: inkIn(b.x + inset, b.y + inset, b.x + b.w - inset, b.y + b.h - inset) }));
 
-  /* ---------------------------------------------------------------- words: the text layer, or OCR */
-  const words: Word[] = [];
-  const pt = await engine.pageText(bytes, page); // a page whose text cannot be read is an error, not a page without text
-  for (const it of pt?.items ?? []) if (it.str.trim()) words.push({ text: it.str.trim(), x: it.x, y: it.y, w: it.width, h: it.height });
+  /* ---------------------------------------------------------------- no text layer: OCR */
   const labelArea = cellsPx.filter((c) => c.ink > 0.01 && c.ink < 0.5);
   const covered = (c: { x: number; y: number; w: number; h: number }) => words.some((w) => center(w, c.x / s, c.y / s, c.w / s, c.h / s));
   const wantOcr = o.ocr ?? (labelArea.length > 0 && labelArea.filter(covered).length < labelArea.length * 0.5);
@@ -206,7 +219,7 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
 
   for (const c of inner) {
     if (c.filled) continue;
-    const square = c.w >= 5 && c.w <= 24 && c.h >= 5 && c.h <= 24 && Math.abs(c.w - c.h) < Math.max(c.w, c.h) * 0.3;
+    const square = c.w >= MIN_SQUARE && c.w <= 24 && c.h >= MIN_SQUARE && c.h <= 24 && Math.abs(c.w - c.h) < Math.max(c.w, c.h) * 0.3;
     if (square && c.ink < 0.08) {
       // a check box: its label is the text on its right (or left), on the same line
       const mid = c.y + c.h / 2;
@@ -298,6 +311,47 @@ export async function detectFields(engine: Engine, bytes: Uint8Array, page: numb
     return l ? firstLine(l.words) : undefined;
   }
 
+  /** Connected ink shaped like an empty square: about as wide as high, ink along all four sides, nothing inside. */
+  function squares(): { x: number; y: number; w: number; h: number }[] {
+    const res: { x: number; y: number; w: number; h: number }[] = [];
+    const seen = new Uint8Array(W * H), stack: number[] = [];
+    const min = MIN_SQUARE * s, max = 24 * s;
+    for (let start = 0; start < W * H; start++) {
+      if (seen[start] || lum[start] >= DARK) continue;
+      let x0 = W, y0 = H, x1 = 0, y1 = 0;
+      seen[start] = 1; stack.push(start);
+      while (stack.length) {
+        const i = stack.pop()!, x = i % W, y = (i - x) / W;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const u = x + dx, v = y + dy, j = v * W + u;
+          if (u < 0 || v < 0 || u >= W || v >= H || seen[j] || lum[j] >= DARK) continue;
+          seen[j] = 1; stack.push(j);
+        }
+      }
+      const w = x1 - x0 + 1, h = y1 - y0 + 1;
+      if (w < min || h < min || w > max || h > max || Math.abs(w - h) >= Math.max(w, h) * 0.3) continue;
+      // a letter has its neighbours close by, a box stands free
+      const free = Math.max(1, Math.round(w * 0.18));
+      let close = false;
+      for (let y = y0; y <= y1 && !close; y++) for (let k = 1; k <= free; k++) if (dark(x0 - k, y) || dark(x1 + k, y)) { close = true; break; }
+      if (close) continue;
+      // round letters ("O", "D") touch the sides of their box only in the middle
+      const band = Math.max(1, Math.round(Math.min(w, h) * 0.09));
+      const side = (n: number, at: (k: number, d: number) => boolean) => {
+        let hit = 0;
+        for (let k = 0; k < n; k++) for (let d = 0; d < band; d++) if (at(k, d)) { hit++; break; }
+        return hit / n >= 0.75;
+      };
+      if (!side(w, (k, d) => dark(x0 + k, y0 + d)) || !side(w, (k, d) => dark(x0 + k, y1 - d)) || !side(h, (k, d) => dark(x0 + d, y0 + k)) || !side(h, (k, d) => dark(x1 - d, y0 + k))) continue;
+      let ink = 0, all = 0;
+      for (let y = Math.round(y0 + h * 0.27); y <= y1 - h * 0.27; y++) for (let x = Math.round(x0 + w * 0.27); x <= x1 - w * 0.27; x++) { all++; if (dark(x, y)) ink++; }
+      if (ink > all * 0.03) continue;
+      res.push({ x: x0, y: y0, w, h });
+    }
+    return res;
+  }
+
   /** Dotted rows (dots in a regular rhythm) and lone underlines with room above them. */
   function blanks(): { x1: number; x2: number; y: number; room: number; solid: boolean }[] {
     const res: { x1: number; x2: number; y: number; room: number; solid: boolean }[] = [];
@@ -354,6 +408,39 @@ function overlap(a: { x: number; y: number; w: number; h: number }, b: { x: numb
   const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
   return (ix * iy) / Math.max(1e-6, Math.min(a.w * a.h, b.w * b.h));
 }
+/** The smallest check box: the box character of 8 pt text. */
+const MIN_SQUARE = 4;
+/** Box characters, and the private-use codes symbol fonts give theirs. */
+const BOX_CHAR = /[□▢◻◽☐❏❐❑❒⬜¨\u0000-\u001F\uFFFD\uE000-\uF8FF]/u;
+const SQUARE_LETTERS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/** A square lying on a word: the word is cut there, so that the label after "□ I agree" starts behind the box.
+ *  False when the square is one of the word's letters ("口"). */
+function splitAtBox(words: Word[], q: { x: number; y: number; w: number; h: number }): boolean {
+  const at = words.findIndex((w) => center(q, w.x, w.y - w.h * 0.3, w.w, w.h * 1.6));
+  if (at < 0) return true;
+  const w = words[at], chars = [...w.text], mid = q.x + q.w / 2;
+  let best = -1, off = Infinity;
+  chars.forEach((c, i) => {
+    if (!BOX_CHAR.test(c)) return;
+    const d = Math.abs(w.x + ((i + 0.5) / chars.length) * w.w - mid);
+    if (d < off) { off = d; best = i; }
+  });
+  if (best < 0) {
+    // no such character in the text: a square letter, or a box whose font does not say what it is
+    if (SQUARE_LETTERS.test(w.text) || (chars.length > 1 && (mid > w.x + w.h || /\s/.test(chars[1])))) return false;
+    const x = q.x + q.w + 1, text = w.text.replace(/^[^\p{L}\p{N}]+/u, '');
+    if (chars.length > 1 && text) words[at] = { ...w, text, x, w: Math.max(1, w.x + w.w - x) };
+    return true;
+  }
+  if (off > w.h * 1.5 + w.w * 0.1) return false;
+  const before = chars.slice(0, best).join('').trim(), after = chars.slice(best + 1).join('').trim(), x = q.x + q.w + 1;
+  words.splice(at, 1,
+    ...(before ? [{ ...w, text: before, w: Math.max(1, q.x - 1 - w.x) }] : []),
+    ...(after ? [{ ...w, text: after, x, w: Math.max(1, w.x + w.w - x) }] : []));
+  return true;
+}
+
 const SIGN = /[iİı]mza|signature/i;
 const round1 = (n: number) => Math.round(n * 10) / 10;
 

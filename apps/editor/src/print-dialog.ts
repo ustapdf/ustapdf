@@ -56,12 +56,13 @@ export async function printDialog(job: PrintJob): Promise<void> {
   const duplex = select(s.duplex, [['simplex', t.printOneSided], ['long', t.printLongEdge], ['short', t.printShortEdge]], (v) => { s.duplex = v; });
   const color = select(s.gray ? 'gray' : 'color', [['color', t.printColorOn], ['gray', t.printGray]], (v) => { s.gray = v === 'gray'; });
   // the comment summary is typeset the first time it is asked for
-  let tailAsked = false;
+  let tailAsked = false, closed = false;
   const summary = tick(t.printSummary, false, (v) => {
     s.summary = v;
     if (!v || tailAsked) return;
     tailAsked = true;
     void commentPages(job).then((tail) => {
+      if (closed) return tail?.close();
       job.tail = tail;
       if (!tail) { s.summary = false; (summary.firstChild as HTMLInputElement).checked = false; (summary.firstChild as HTMLInputElement).disabled = true; summary.title = t.printNoComments; toast(t.printNoComments); }
       changed();
@@ -77,7 +78,7 @@ export async function printDialog(job: PrintJob): Promise<void> {
   const go = h('button', { class: 'primary', onclick: () => { void send('printer'); } }, t.print);
   const system = h('button', { onclick: () => { void send('system'); } }, t.printSystem);
 
-  const close = () => { token++; clearTimeout(timer); window.removeEventListener('keydown', keys, true); bg.remove(); };
+  const close = () => { token++; clearTimeout(timer); window.removeEventListener('keydown', keys, true); bg.remove(); closed = true; job.tail?.close(); };
   const keys = (e: KeyboardEvent) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!sending) close(); }
     else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !go.disabled) { e.preventDefault(); e.stopPropagation(); void send('printer'); }

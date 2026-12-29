@@ -10,13 +10,13 @@ const inDir = path.join(tmp, 'gelen'); fs.mkdirSync(inDir);
 const handlers = new Map(); const sent = [];
 let onSend = () => {};
 const fake = {
-  app: { getPath: (k) => path.join(tmp, k), whenReady: () => Promise.resolve(), requestSingleInstanceLock: () => true, on() {}, quit() {}, getLocale: () => 'en' },
+  app: { getPath: (k) => path.join(tmp, k), whenReady: () => Promise.resolve(), requestSingleInstanceLock: () => true, on() {}, quit() {}, getLocale: () => 'en', getVersion: () => '0.0.0' },
   session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
   ipcMain: { handle: (n, fn) => handlers.set(n, fn), on() {} },
   dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [inDir] }), showSaveDialog: async () => ({ canceled: true }), showErrorBox() {} },
   shell: { openPath: async () => '', openExternal() {} },
   Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({}) },
-  BrowserWindow: class { constructor() { fake.window = this; this.webContents = { mainFrame: {}, executeJavaScript: async () => [null, null], send: (ch, m) => { sent.push(ch); onSend(ch, m); }, on() {}, setWindowOpenHandler() {}, isLoading: () => false }; } loadFile() {} isDestroyed() { return false; } static getAllWindows() { return [1]; } },
+  BrowserWindow: class { on() {} constructor() { fake.window = this; this.webContents = { mainFrame: {}, executeJavaScript: async () => [null, null], send: (ch, m) => { sent.push(ch); onSend(ch, m); }, on() {}, setWindowOpenHandler() {}, isLoading: () => false }; } loadFile() {} isDestroyed() { return false; } static getAllWindows() { return [1]; } },
 };
 const orig = Module._load;
 Module._load = function (req, ...rest) { return req === 'electron' ? fake : orig.call(this, req, ...rest); };

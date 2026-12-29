@@ -46,26 +46,30 @@ export function activeDoc(): DocEntry | undefined {
 }
 
 /** pdf.js documents for the viewer, one per open document, reloaded when the version changes. */
-const pdfCache = new Map<string, { version: number; doc: Promise<any> }>();
+const pdfCache = new Map<string, { version: number; doc: Promise<any>; task: any }>();
+
+/** Close it once it has finished loading (whoever waits for it gets it); one that could not be read has a worker to end too. */
+const end = (c: { doc: Promise<any>; task: any }) => { const stop = () => { void c.task.destroy().catch(() => {}); }; c.doc.then(stop, stop); };
 
 export function getPdf(d: DocEntry): Promise<any> {
   const c = pdfCache.get(d.id);
   if (c && c.version === d.version) return c.doc;
-  c?.doc.then((x) => x.destroy()).catch(() => {});
-  const doc = pdfjs.getDocument({
+  if (c) end(c);
+  const task = pdfjs.getDocument({
     data: d.bytes.slice(),
     standardFontDataUrl: `${ASSET_BASE}pdfjs/standard_fonts/`,
     cMapUrl: `${ASSET_BASE}pdfjs/cmaps/`,
     cMapPacked: true,
     wasmUrl: `${ASSET_BASE}pdfjs/wasm/`,
     iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
-  }).promise;
-  pdfCache.set(d.id, { version: d.version, doc });
-  return doc;
+  });
+  pdfCache.set(d.id, { version: d.version, doc: task.promise, task });
+  return task.promise;
 }
 
 export function dropPdf(id: string) {
-  pdfCache.get(id)?.doc.then((x) => x.destroy()).catch(() => {});
+  const c = pdfCache.get(id);
+  if (c) end(c);
   pdfCache.delete(id);
 }
 

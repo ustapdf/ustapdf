@@ -5,7 +5,7 @@ import { app, activeDoc, desktop } from './app';
 import { ctx, download, files, ws } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { toolHelp } from './toolhelp';
-import { ask, fileBytes, h, menu, pickFiles, run, said, toast, type MenuItem } from './ui';
+import { ask, fileBytes, h, menu, pickFiles, picture, run, said, toast, type MenuItem } from './ui';
 import { sayDone, saySignatures } from './say';
 import { formDataBar } from './field-edit';
 import { commentFacets, commentThreads, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
@@ -349,8 +349,7 @@ export function showResult(out: HTMLElement, r: ToolResult, tool?: string) {
   const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : plain ?? r.text);
   if (plain && tool) box.append(h('details', {}, h('summary', {}, lang === 'tr' ? 'Ayrıntılar' : 'Details'), r.text));
   for (const img of r.images ?? []) {
-    const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
-    box.append(h('img', { src: url }));
+    box.append(picture(img));
   }
   out.replaceChildren(...[fx, box, r.isError && tool ? h('button', { type: 'button', onclick: () => reportProblem({ tool, message: r.text, names: ws.list().map((d) => d.name) }) }, t.repButton) : null].filter((x): x is HTMLElement => !!x));
   out.scrollIntoView({ block: 'start' });

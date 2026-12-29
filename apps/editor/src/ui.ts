@@ -114,6 +114,14 @@ export async function ask(title: string, placeholder = '', initial = '', multili
   return value;
 }
 
+/** A picture made by a tool. Its bytes are let go of once it is shown. */
+export function picture(img: { data: Uint8Array; mimeType: string }, attrs: Record<string, any> = {}): HTMLImageElement {
+  const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType }));
+  const el = h('img', { ...attrs, src: url }) as HTMLImageElement;
+  el.onload = el.onerror = () => URL.revokeObjectURL(url);
+  return el;
+}
+
 export function pickFiles(accept: string, multiple = false): Promise<File[]> {
   return new Promise((resolve) => {
     const input = h('input', { type: 'file', accept, multiple, style: { display: 'none' } }) as HTMLInputElement;

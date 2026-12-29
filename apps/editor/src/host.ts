@@ -1,7 +1,7 @@
 /* Browser host: the same Workspace / tools / engine as the MCP server, running locally in the page. */
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { createPdfjsEngine, Engine, FileHost, FontProvider, PdfToolError, ToolContext, UnicodeFontKey, Workspace } from '@ustapdf/core';
+import { createPdfjsEngine, whenIdle, Engine, FileHost, FontProvider, PdfToolError, ToolContext, UnicodeFontKey, Workspace } from '@ustapdf/core';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
@@ -43,6 +43,10 @@ export class BrowserFiles implements FileHost {
   add(name: string, bytes: Uint8Array) {
     this.files.set(name, bytes);
   }
+  /** Files a tool needed once are not kept after it (only while they are still the same bytes). */
+  drop(name: string, bytes?: Uint8Array) {
+    if (!bytes || this.files.get(name) === bytes) this.files.delete(name);
+  }
   basename(p: string) {
     return p.split(/[\\/]/).pop() ?? p;
   }
@@ -82,19 +86,28 @@ export const fonts: FontProvider = {
   standard: (f) => fetchBytes(`${ASSET_BASE}pdfjs/standard_fonts/${f}`),
 };
 
-let tesseractWorker: Promise<any> | undefined;
-let tesseractLang = '';
+// text recognition takes 100 MB and more: its worker goes a minute after the last page, or when another language is asked for
+interface Ocr { lang: string; ready: Promise<any>; users: number }
+let ocr: Ocr | undefined;
+const endOcr = (w: Ocr | undefined) => {
+  if (!w || w.users) return;
+  if (ocr === w) ocr = undefined;
+  void w.ready.then((x) => x.terminate()).catch(() => {});
+};
+const ocrUsed = whenIdle(60_000, () => endOcr(ocr));
 
 export const engine: Engine = createPdfjsEngine(pdfjs, {
   create(w, h) {
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    return { canvas, context: canvas.getContext('2d')! };
+    return { canvas, context: canvas.getContext('2d', { willReadFrequently: true })! };
   },
   encode(canvas: HTMLCanvasElement, mime, quality) {
     return new Promise((resolve, reject) => canvas.toBlob(async (b) => (b && b.type === mime ? resolve(new Uint8Array(await b.arrayBuffer())) : reject(new Error(`this browser cannot write ${mime}`))), mime, quality));
   },
+  // a canvas keeps its picture until the browser gets round to it, unless it is made empty
+  free(canvas: HTMLCanvasElement) { canvas.width = canvas.height = 0; },
   async decode(bytes) {
     const bmp = await createImageBitmap(new Blob([bytes as BlobPart]));
     const canvas = document.createElement('canvas');
@@ -103,7 +116,9 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
     const c = canvas.getContext('2d')!;
     c.drawImage(bmp, 0, 0);
     bmp.close();
-    return c.getImageData(0, 0, canvas.width, canvas.height);
+    const data = c.getImageData(0, 0, canvas.width, canvas.height);
+    canvas.width = canvas.height = 0;
+    return data;
   },
 }, {
   standardFontDataUrl: `${ASSET_BASE}pdfjs/standard_fonts/`,
@@ -112,20 +127,29 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
   iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
   async ocr(image, lang) {
     // tesseract.js is loaded only when the user runs OCR (it fetches its language data once; data, not code)
-    if (!tesseractWorker || tesseractLang !== lang) {
+    if (ocr?.lang !== lang) {
       const mod: any = await import('tesseract.js');
       const T = mod.default ?? mod;
-      tesseractLang = lang;
+      const old = ocr;
       // the worker and the core are the app's own files (public/ocr); 1 = the LSTM engine, the only core shipped
-      tesseractWorker = T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false });
+      const mine: Ocr = { lang, users: 0, ready: T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false }) };
+      ocr = mine;
+      endOcr(old);
       // no connection the first time: try again at the next page, not only after a restart
-      tesseractWorker!.catch(() => { tesseractWorker = undefined; });
+      mine.ready.catch(() => { if (ocr === mine) ocr = undefined; });
     }
-    const w = await tesseractWorker;
+    const held = ocr!;
+    held.users++;
+    try {
+    const w = await held.ready;
     const { data } = await w.recognize(new Blob([image as BlobPart]), {}, { blocks: true });
     const words: any[] = [];
     for (const b of data.blocks ?? []) for (const p of b.paragraphs ?? []) for (const l of p.lines ?? []) for (const wd of l.words ?? []) words.push({ text: wd.text, confidence: wd.confidence, bbox: wd.bbox });
     return words;
+    } finally {
+      held.users--;
+      if (ocr === held) ocrUsed(); else endOcr(held);
+    }
   },
 });
 

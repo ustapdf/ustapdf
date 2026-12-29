@@ -11,9 +11,9 @@
 import { execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import type { CertStore, StoreCertificate } from '@ustapdf/core';
+import { inTempFolder } from './leftovers.js';
 
 export interface Pkcs11Options {
   /** the card's PKCS#11 library, e.g. /usr/lib/libakisp11.so or opensc-pkcs11.so */
@@ -53,10 +53,7 @@ function run(tool: string, args: string[], env: Record<string, string>, timeout:
   });
 }
 
-async function inTemp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ustapdf-p11-'));
-  try { return await fn(dir); } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
-}
+const inTemp = <T>(fn: (dir: string) => Promise<T>) => inTempFolder('p11', fn);
 
 export function pkcs11CertStore(o: Pkcs11Options): CertStore {
   const tool = o.tool || defaultTool();

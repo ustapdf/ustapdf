@@ -26,6 +26,7 @@ export function mountThumbs(el: HTMLElement) {
         const { files } = await import('./host');
         files.add(f.name, await fileBytes(f));
         await run('insert_pdf', { source: f.name, after: app.page });
+        files.drop(f.name);
       },
     }, icon('insert'), t.insertPdf));
   list = h('div', {});
@@ -63,11 +64,19 @@ export async function renderThumbs(force = false) {
   const pdf = await getPdf(d);
   if (shown !== key) return;
   io?.disconnect();
+  drawn.clear();
   io = new IntersectionObserver((entries) => {
     for (const e of entries) {
-      if (!e.isIntersecting) continue;
-      io!.unobserve(e.target);
-      void paintThumb(pdf, e.target as HTMLElement, key);
+      const item = e.target as HTMLElement;
+      item.classList.toggle('near', e.isIntersecting);
+      if (e.isIntersecting) void paintThumb(pdf, item, key);
+      else drawn.add(item);
+    }
+    // small pictures far from the list's window go, oldest first
+    for (const item of drawn) {
+      if (drawn.size <= KEEP) break;
+      drawn.delete(item);
+      if (!item.classList.contains('near')) empty(item);
     }
   }, { root, rootMargin: '400px 0px' });
   const items: HTMLElement[] = [];
@@ -113,7 +122,19 @@ export async function renderThumbs(force = false) {
   markCurrent();
 }
 
+/** Thumbnails out of sight that stay drawn. */
+const KEEP = 60;
+const drawn = new Set<HTMLElement>();
+function empty(item: HTMLElement) {
+  const c = item.querySelector('canvas');
+  if (!c) return;
+  c.width = c.height = 0;
+  c.remove();
+}
+
 async function paintThumb(pdf: any, item: HTMLElement, key: string) {
+  if (item.querySelector('canvas') || item.dataset.busy) return;
+  item.dataset.busy = '1';
   const n = Number(item.dataset.page);
   try {
     const page = await pdf.getPage(n);
@@ -124,10 +145,10 @@ async function paintThumb(pdf: any, item: HTMLElement, key: string) {
     c.width = Math.ceil(vp.width);
     c.height = Math.ceil(vp.height);
     c.style.width = `${vp.width / Math.min(2, window.devicePixelRatio || 1)}px`;
-    await page.render({ canvas: c, canvasContext: c.getContext('2d')!, viewport: vp }).promise;
+    await page.render({ canvas: c, canvasContext: c.getContext('2d', { alpha: false, willReadFrequently: true })!, viewport: vp }).promise;
     if (shown !== key) return;
     item.querySelector('.img')!.replaceChildren(c);
-  } catch { /* document replaced while rendering */ }
+  } catch { /* document replaced while rendering */ } finally { delete item.dataset.busy; }
 }
 
 function onClick(e: MouseEvent, i: number) {

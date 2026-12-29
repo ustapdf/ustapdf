@@ -46,7 +46,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "tsx test/run.ts && tsx test/start.ts && tsx test/again.ts && node test/api.mjs",
+    "test": "tsx test/run.ts && tsx test/start.ts && tsx test/again.ts && tsx test/memory.ts && node test/api.mjs",
     "bench": "tsx test/bench.ts",
     "lab": "tsx lab/run.ts",
     "lab:min": "tsx lab/minimize.ts",

@@ -202,7 +202,7 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
     disposed = true;
     ro.disconnect();
     controls.dispose();
-    renderer.dispose();
+    if (scene) freeScene(scene, renderer);
     container.replaceChildren();
     o.onClose?.();
   };
@@ -266,6 +266,16 @@ export function open3dViewer(container: HTMLElement, bytes: Uint8Array, name: st
   return { close };
 }
 
+/** A model's triangles and the drawing context (browsers give out only a few) are given back at once. */
+function freeScene(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+  scene.traverse((o: any) => {
+    o.geometry?.dispose();
+    for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.dispose(); }
+  });
+  renderer.dispose();
+  renderer.forceContextLoss();
+}
+
 /** Render a still image of a model (used as the PDF poster appearance). */
 export async function renderPoster(bytes: Uint8Array, name: string, width: number, height: number, camera: Camera = DEFAULT_CAM): Promise<Uint8Array | null> {
   try {
@@ -279,7 +289,7 @@ export async function renderPoster(bytes: Uint8Array, name: string, width: numbe
     placeCamera(cam, radius, camera);
     renderer.render(scene, cam);
     const blob: Blob = await new Promise((r) => renderer.domElement.toBlob((b) => r(b!), 'image/png'));
-    renderer.dispose();
+    freeScene(scene, renderer);
     return new Uint8Array(await blob.arrayBuffer());
   } catch (e) {
     toast(String((e as any)?.message ?? e), true);

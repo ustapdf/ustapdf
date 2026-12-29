@@ -8,7 +8,7 @@ import { fitTools } from './ai-tools';
 import { app, activeDoc } from './app';
 import { ctx, files, ws } from './host';
 import { lang, t, toolTitle } from './i18n';
-import { fileBytes, h, pickFiles } from './ui';
+import { fileBytes, h, pickFiles, picture } from './ui';
 import { askedCalls, PLAN_PROMPT, PLAN_SPEC, PLAN_TOOL, readPlan, refusal, type AskedCall, type PlanStep } from './ai-plan';
 
 interface Provider {
@@ -414,7 +414,7 @@ export function mountAi(): HTMLElement {
           }
           tb.textContent = `${r.isError ? '✗' : '✓'} ${toolTitle(block.name, block.name)} — ${r.text.split('\n')[0].slice(0, 160)}`;
           tb.classList.toggle('err', !!r.isError);
-          for (const img of r.images ?? []) tb.append(h('img', { src: URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mimeType })) }));
+          for (const img of r.images ?? []) tb.append(picture(img));
           results.push({ call: block, result: r });
         }
         conv.results(results);

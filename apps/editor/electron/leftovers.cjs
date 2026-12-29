@@ -33,6 +33,8 @@ async function sweepTemp(dir = os.tmpdir(), now = Date.now(), age = 24 * 3600e3)
     const p = path.join(dir, e.name);
     const s = await fs.promises.lstat(p).catch(() => undefined);
     if (!s || !s.isDirectory() || now - s.mtimeMs < age) continue;
+    // in a temporary folder shared by several users, only what is ours: another one could swap a folder for a link while it is emptied
+    if (process.getuid && s.uid !== process.getuid()) continue;
     await fs.promises.rm(p, { recursive: true, force: true }).then(() => gone.push(e.name), () => {});
   }
   return gone;

@@ -165,9 +165,17 @@ body.panning .viewer, body.panning .viewer * { cursor: grabbing !important; user
 .prow { display: flex; align-items: center; justify-content: center; gap: 14px; }
 .prow[hidden] { display: none; }
 .page { position: relative; background: #fff; box-shadow: var(--shadow); flex: none; }
+/* paper stays white in the dark theme, so everything lying on it (text being typed, bars, buttons) keeps the light
+   colours; the dark theme's pale ink could not be read there */
+.page { --panel: #ffffff; --ink: #202b3c; --muted: #566579; --line: #d6dee8; --accent: #2458c6; --accent-ink: #ffffff; --accent-soft: #e8efff; }
+.page { color: var(--ink); color-scheme: light; }
 .page canvas.pdf { position: absolute; inset: 0; width: 100%; height: 100%; }
 .page .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; opacity: 1; }
 .page .annotationLayer { z-index: 2; }
+/* a form field is as big as the document says and lets the page show through: the editor's own look for inputs
+   (padding, white ground, least height) made small check boxes two or three times too big and hid what is under them */
+.page .annotationLayer :is(input, select, textarea) { padding: 0 2px; border-radius: 0; min-height: 0; min-width: 0; background-color: transparent; }
+.page .annotationLayer :is(input[type=checkbox], input[type=radio], input.comb) { padding: 0; }
 /* links are followed with the Select tool; editing text keeps the click for the text under it */
 body.mode-edittext .page .annotationLayer { pointer-events: none; }
 body.mode-edittext .page .annotationLayer * { pointer-events: none !important; }
@@ -179,7 +187,7 @@ body.mode-edittext .page .annotationLayer * { pointer-events: none !important; }
 .page .rubber { position: absolute; border: 1.5px dashed var(--accent); background: rgba(30, 99, 214, .08); pointer-events: none; }
 body.mode-edittext .page .textLayer { cursor: text; }
 body.mode-edittext .page .textLayer span:hover { outline: 1px dashed var(--accent); outline-offset: 1px; }
-.page .inline-text.edit-text { resize: none; min-width: 60px; white-space: pre; overflow: hidden; box-shadow: 0 0 0 3px rgba(30, 99, 214, .15); }
+.page .inline-text.edit-text { background: #fff; resize: none; min-width: 60px; white-space: pre; overflow: hidden; box-shadow: 0 0 0 3px rgba(30, 99, 214, .15); }
 .page .inline-text { position: absolute; z-index: 5; min-width: 120px; background: rgba(255, 255, 255, .9); border: 1px dashed var(--accent); outline: none; padding: 0; line-height: 1.2; resize: both; overflow: hidden; font-family: "Noto Sans", sans-serif; }
 .page .model3d { position: absolute; z-index: 4; border: 1px solid var(--accent); background: #f4f6fa; }
 .page .model3d .bar { position: absolute; top: 4px; right: 4px; display: flex; gap: 4px; z-index: 2; }
@@ -664,8 +672,8 @@ ul.tree.comments { padding-left: 0; }
 
 /* the format bar of the in-place text editor */
 .page .fmtbar { position: absolute; z-index: 6; display: flex; gap: 3px; align-items: center; padding: 3px 4px; border-radius: 7px; background: var(--panel, #fff); border: 1px solid var(--accent); box-shadow: 0 3px 12px rgba(0, 0, 0, .18); font-size: 12px; white-space: nowrap; }
-.page .fmtbar select, .page .fmtbar input[type=number] { height: 24px; font-size: 12px; }
-.page .fmtbar input[type=number] { width: 54px; }
+.page .fmtbar select, .page .fmtbar input[type=number] { height: 24px; min-height: 0; padding: 0 5px; font-size: 12px; }
+.page .fmtbar input[type=number] { width: 60px; }
 .page .fmtbar input[type=color] { width: 26px; height: 24px; padding: 0; border: 1px solid var(--line, #ccc); background: none; opacity: .45; }
 .page .fmtbar input[type=color].set { opacity: 1; }
 .page .fmtbar button { min-width: 24px; height: 24px; padding: 0 5px; border-radius: 5px; border: 1px solid transparent; background: none; color: inherit; cursor: pointer; }

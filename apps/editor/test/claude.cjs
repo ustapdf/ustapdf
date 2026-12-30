@@ -1,6 +1,6 @@
 // "Install in Claude Desktop" gives the extension to Claude itself; Windows is not left to ask which program to use.
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const { claudeProgram, handOver } = require('../electron/claude.cjs');
+const { claudeProgram, handOver, configured } = require('../electron/claude.cjs');
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} claude: ${what}`); if (!ok) failed++; };
 (async () => {
@@ -26,6 +26,13 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} claude: ${wha
   check(await run({ associated: async () => true }) === 'opened: open x.mcpb', 'a program that registered the files opens it');
   check(await run({ claudeProgram: () => 'C', start: fails }) === 'manual: show x.mcpb', 'Claude cannot be started: by hand');
   check(await run({ platform: 'darwin' }) === 'opened: open x.mcpb' && await run({ platform: 'linux' }, 'no program') === 'manual: open x.mcpb, show x.mcpb', 'other systems open it as before');
+
+  const cfg = async (text) => { fs.writeFileSync(path.join(dir, 'claude_desktop_config.json'), typeof text === 'string' ? text : JSON.stringify({ mcpServers: text })); return configured(dir); };
+  check(await configured(path.join(dir, 'none')) === undefined && await cfg('{ not json') === undefined && await cfg('null') === undefined && await cfg('{}') === undefined, 'no settings file, or one that cannot be read: not set up');
+  check(await cfg({ files: { command: 'npx', args: ['-y', 'other@latest'] }, x: null }) === undefined, 'other servers are not taken for UstaPDF');
+  check(await cfg({ ustapdf: { command: 'cmd', args: ['/c', 'npx', '-y', '@ustapdf/mcp@latest', '--stdio'] } }) === 'latest', 'set up with the newest server');
+  check(await cfg('\uFEFF' + JSON.stringify({ mcpServers: { pdf: { command: 'npx', args: ['@ustapdf/mcp@latest'] } } })) === 'latest', 'under another name, in a file with a byte order mark');
+  check(await cfg({ ustapdf: { command: 'npx', args: ['-y', '@ustapdf/mcp@0.6.2'] } }) === 'other' && await cfg({ UstaPDF: { command: 'node', args: ['cli.js'] } }) === 'other', 'a fixed version, or a program of the user\'s own');
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(failed ? 'CLAUDE TEST FAILED' : 'CLAUDE TEST PASSED');
   process.exit(failed ? 1 : 0);

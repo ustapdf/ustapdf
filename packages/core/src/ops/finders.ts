@@ -37,6 +37,9 @@ function onLetters(text: string, exact: boolean, find: Finder): Range[] {
   return find(hay).map((r) => { let e = r.end; while (e < at.length - 1 && at[e] === at[r.end - 1]) e++; return { start: at[r.start], end: at[e] }; });
 }
 
+/** For comparing words on the screen: every form of a letter alike ("ISPARTA", "ısparta", "Isparta"). */
+export const foldText = (s: string): string => fold(s.normalize('NFC').replace(DOTTED, 'i'));
+
 /** A space in a user's pattern also stands for the end of a line: a wrapped line breaks a phrase at any space. */
 const looseSpaces = (re: string) => re.replace(/\\.|\[(?:\\.|[^\]\\])*\]| /g, (m) => (m === ' ' ? '\\s' : m));
 /** The text is searched with every dotted and dotless i as "i" (see fold): the letters of a pattern must be the same. */

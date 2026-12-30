@@ -194,7 +194,90 @@ for (const size of [9, 11, 14]) {
   check(/A1 \(p2\)/.test((await call('get_outline')).text) && /A3 \(p1\)/.test((await call('get_outline')).text) && /not taken along/.test(x.text), 'extract_pages keeps the bookmarks of its pages and says that attached files stay behind');
 }
 
-/* 9. what goes over the wire */
+/* 9. writing inside a picture, a name broken in a column, names in places no page shows */
+{
+  const { PDFDocument, StandardFonts, PDFName, PDFHexString, PDFString, PDFRawStream, decodePDFRawStream } = await import('@cantoo/pdf-lib');
+  const N = 'Ayse Yilmaz';
+  const make = async (name: string, f: (d: any, p: any, font: any) => unknown) => {
+    const d = await PDFDocument.create(), font = await d.embedFont(StandardFonts.Helvetica), p = d.addPage([595, 842]);
+    await f(d, p, font);
+    await fs.writeFile(path.join(out, `${name}.pdf`), await d.save({ useObjectStreams: false }));
+    await call('open_pdf', { path: `${name}.pdf` });
+  };
+  const raw = async () => {
+    const d = await PDFDocument.load(ctx.ws.get().bytes, { updateMetadata: false });
+    let s = '';
+    for (const [, o] of d.context.enumerateIndirectObjects()) s += o instanceof PDFRawStream ? `${o.dict}${(() => { try { return Buffer.from(decodePDFRawStream(o).decode()).toString('latin1'); } catch { return ''; } })()}` : String(o);
+    return s;
+  };
+  const leaks = async () => { const r = await raw(); return /Yilmaz/i.test(r) || r.toUpperCase().includes(Buffer.from('Yilmaz', 'utf16le').swap16().toString('hex').toUpperCase()) || r.toUpperCase().includes(Buffer.from('Yilmaz').toString('hex').toUpperCase()); };
+
+  await call('text_to_pdf', { text: 'KIMLIK KARTI\n\nAyse Yilmaz', name: 'kart.pdf' });
+  const png = (await ctx.engine!.renderPage(ctx.ws.get().bytes, 1, { dpi: 60 })).data;
+  const words = 'Kimlik fotokopisi asagidadir. ';
+  await make('resimli', async (d, p, f) => { p.drawText(words, { x: 50, y: 780, size: 12, font: f }); p.drawImage(await d.embedPng(png), { x: 50, y: 300, width: 240, height: 340 }); });
+  for (const [n, a] of [['redact', { names: [N] }], ['find_sensitive_data', {}]] as [string, Record<string, unknown>][]) { const r = await call(n, a); check(/⚠ Picture\(s\) on page\(s\) 1:.*areas: p1 \[50,202,240x340\]/.test(r.text), `${n} names the picture on a page with text, with its place`); }
+  check(/⚠ Picture/.test((await call('search_text', { query: 'Yilmaz' })).text) && !/⚠/.test((await call('search_text', { query: 'fotokopisi' })).text), 'search_text does so only when it found nothing');
+  await call('redact', { areas: [{ page: 1, rects: [{ x: 50, y: 202, width: 240, height: 340 }] }] });
+  await make('logolu', async (d, p, f) => { p.drawText(words, { x: 50, y: 780, size: 12, font: f }); p.drawImage(await d.embedPng(png), { x: 500, y: 780, width: 40, height: 50 }); });
+  check(!/⚠/.test((await call('search_text', { query: 'Yilmaz' })).text), 'a small logo is no reason to warn');
+  await make('zemin', async (d, p, f) => { p.drawImage(await d.embedPng(png), { x: 0, y: 0, width: 595, height: 842 }); for (let i = 0; i < 20; i++) p.drawText(words, { x: 50, y: 780 - i * 30, size: 12, font: f }); });
+  check(!/⚠/.test((await call('search_text', { query: 'Yilmaz' })).text), 'nor is a ground under the text');
+  await make('damgali', async (d, p, f) => { p.drawImage(await d.embedPng(png), { x: 0, y: 0, width: 595, height: 842 }); p.drawText('Sayfa 1 / 1 - Sozlesme eki, imzali nusha, arsiv kopyasi 2024', { x: 50, y: 20, size: 8, font: f }); });
+  check(/⚠ Picture/.test((await call('search_text', { query: 'Yilmaz' })).text), 'a scan with a line stamped on it is');
+
+  await make('sutun', (d, p, f) => { const t = (s: string, x: number, y: number) => p.drawText(s, { x, y, size: 11, font: f }); t('Toplantiya gelen Ayse', 50, 700); t('Sag sutunda baska', 320, 700); t('Yilmaz bugun konustu', 50, 686); t('bir yazi devam eder', 320, 686); t('ve sonra gitti.', 50, 672); t('Tel 0532 123', 320, 672); t('45 67 numara', 320, 658); });
+  let r = await call('redact', { names: [N], sensitive: ['phone'] });
+  let left = await text();
+  check(!(await leaks()) && !/0532|45 67/.test(left) && ['Toplantiya gelen', 'Sag sutunda baska', 'bugun konustu', 'bir yazi devam eder', 'numara'].every((w) => left.includes(w)), 'a name and a number broken over a line of their column are found; the other column stays');
+  await make('hucre', (d, p, f) => { for (const [s, x] of [['Ayse', 50], ['Yilmaz', 200], ['Ankara', 350]] as const) p.drawText(s, { x, y: 700, size: 11, font: f }); });
+  r = await call('redact', { names: [N] });
+  check(/redact 2 area/.test(r.text) && !/⚠|could not be measured/.test(r.text) && (await text()).includes('Ankara') && !(await leaks()), `name and surname in two table cells: both go, without a needless warning`);
+
+  await make('gizli', async (d, p, f) => {
+    p.drawText('Bos sayfa', { x: 50, y: 700, font: f });
+    const c = d.context, k = d.catalog, S = (s: string) => PDFHexString.fromText(s);
+    k.set(PDFName.of('PageLabels'), c.obj({ Nums: [0, { P: PDFString.of(`${N}-`) }] }));
+    k.set(PDFName.of('OCProperties'), c.obj({ OCGs: [c.register(c.obj({ Type: 'OCG', Name: S(`${N} imza`) }))], D: {} }));
+    k.set(PDFName.of('Names'), c.obj({ Dests: { Names: [PDFString.of('Ayse_Yilmaz'), [p.ref, 'Fit'], PDFString.of('B hedefi'), [p.ref, 'Fit']] }, JavaScript: { Names: [PDFString.of('acilis'), { S: 'JavaScript', JS: PDFString.of(`var ad = "${N}";`) }] } }));
+    k.set(PDFName.of('OpenAction'), c.obj({ S: 'JavaScript', JS: c.register(c.flateStream(`app.alert("${N}")`)) }));
+    k.set(PDFName.of('StructTreeRoot'), c.register(c.obj({ Type: 'StructTreeRoot', K: [{ S: 'Figure', Alt: S(`${N} fotografi`) }] })));
+    p.node.set(PDFName.of('Annots'), c.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [50, 600, 100, 620], Dest: PDFString.of('Ayse_Yilmaz') }]));
+    const form = d.getForm();
+    const t = form.createTextField(N); t.setText('dolu'); t.addToPage(p, { x: 50, y: 500, width: 100, height: 20 });
+    const t2 = form.createTextField('Ayse-Yilmaz'); t2.setText('ikinci'); t2.addToPage(p, { x: 50, y: 470, width: 100, height: 20 });
+    const s = form.createDropdown('sec'); s.addOptions([N, 'Ali Kaya']); s.addToPage(p, { x: 50, y: 440, width: 100, height: 20 });
+    const l = form.createOptionList('liste'); l.addOptions([N, 'Ali Kaya']); l.addToPage(p, { x: 50, y: 380, width: 100, height: 40 });
+    form.createButton('dugme').addToPage(N, p, { x: 50, y: 340, width: 100, height: 20 });
+  });
+  const v = ctx.ws.get().version, look = await call('redact', { names: [N], preview: true });
+  for (const w of ['layer', 'page label', 'link target', 'script', 'alternate text', 'field name', 'field option']) check(look.text.includes(`  ${w}: `), `the preview names the ${w}`);
+  check(ctx.ws.get().version === v && /script: [^\n]*Yilmaz/.test((await call('find_sensitive_data')).text) === false, 'and changes nothing');
+  r = await call('redact', { names: [N] });
+  check(!(await leaks()), 'after redact the name is in none of these places, nor in what a list or button shows');
+  const doc = await PDFDocument.load(ctx.ws.get().bytes, { updateMetadata: false });
+  const fields = doc.getForm().getFields().map((x) => x.getName());
+  check(fields.length === 5 && new Set(fields).size === 5 && doc.getForm().getTextField(fields[0]).getText() === 'dolu' && JSON.stringify(doc.getForm().getDropdown('sec').getOptions()).includes('Ali Kaya'), `the form still works: ${fields.join(', ')}`);
+  check(((await call('list_annotations')).text.match(/Link/g) ?? []).length === 1 && /B hedefi/.test(await raw()), 'links and the other link targets stay');
+  const dest = doc.getPage(0).node.Annots()!.asArray().map((x) => doc.context.lookup(x) as any).find((x) => x.has(PDFName.of('Dest')))?.lookup(PDFName.of('Dest'));
+  const tree = String((doc.catalog.lookup(PDFName.of('Names')) as any).lookup(PDFName.of('Dests')));
+  check(dest && tree.includes(String(dest)), 'a renamed link target is still reached by its link');
+  const again = await call('redact', { names: [N], preview: false });
+  check(/Nothing matched/.test(again.text), 'a second run finds nothing more');
+}
+
+/* 10. long answers are shortened, and say so */
+{
+  await call('create_pdf', { pages: 1, name: 'yorumlu.pdf' });
+  for (let i = 0; i < 60; i++) await call('add_note', { page: 1, x: 40 + i * 8, y: 50, text: `not ${i} ${'uzun '.repeat(60)}` });
+  const s = (await call('list_annotations')).text, w = (await call('list_annotations', { full: true })).text;
+  check(s.length < 9000 && /full=true/.test(s) && /#0 /.test(s) && w.length > 18000 && !/shortened/.test(w), `60 long comments: ${s.length} characters, with full=true ${w.length}`);
+  await call('text_to_pdf', { text: Array.from({ length: 900 }, (_, i) => `Satir ${i} rakam ${i * 7}`).join('\n\n'), name: 'uzun.pdf' });
+  const c = (await call('compare_documents', { a: 'uzun.pdf', b: 'yorumlu.pdf' })).text;
+  check(c.length < 9000 && /more, and long texts are shortened/.test(c), `a long comparison: ${c.length} characters`);
+}
+
+/* 11. what goes over the wire */
 const server = async (port: number, args: string[]) => {
   const p = spawn(process.execPath, [path.resolve(import.meta.dirname, '../dist/cli.js'), '--stdio', '--port', String(port), '--root', out, ...args], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   const waiting = new Map<number, (m: any) => void>();

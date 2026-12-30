@@ -24,7 +24,7 @@ import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
 import * as eng from './ops/engineOps.js';
 import { DEFAULT_KINDS, findKinds, KINDS, nameFinder, textFinder, type Range } from './ops/finders.js';
-import { clearElsewhere, findElsewhere, unseenPages, type ElsewhereResult, type Unseen } from './ops/elsewhere.js';
+import { clearElsewhere, findElsewhere, nothingUnseen, unseenPages, type ElsewhereResult, type Unseen } from './ops/elsewhere.js';
 import * as m3d from './ops/model3d.js';
 import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
@@ -216,14 +216,27 @@ async function change(ctx: ToolContext, ref: string | undefined, label: string, 
 const boxes = (rs: { x: number; y: number; width: number; height: number }[]) => rs.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('');
 const cutShort = (v: string, n = 80) => { const one = v.replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
 
+const full = z.boolean().optional().describe('Everything in full length (default: a long answer is shortened)');
+/** A list for an answer. One that would be long is shortened: first the texts in it, then its end, and it says so. */
+function shortList<T>(list: T[], line: (x: T, cut: (s: string) => string) => string, all?: boolean, room = 8000): string {
+  const whole = list.map((x) => line(x, (s) => s)).join('\n');
+  if (all || whole.length <= room) return whole;
+  const out: string[] = [];
+  let used = 0;
+  for (const x of list) { const l = line(x, (s) => cutShort(s, 100)); if (used + l.length > room) break; out.push(l); used += l.length + 1; }
+  return `${out.join('\n')}\n… ${out.length < list.length ? `${list.length - out.length} more, and ` : ''}long texts are shortened (full=true gives everything)`;
+}
+
 /** Pages that a search through the text misses: "nothing found" there says nothing. */
 async function unseen(ctx: ToolContext, bytes: Uint8Array, pages?: string): Promise<Unseen> {
   const e = needEngine(ctx);
-  try { return await unseenPages(bytes, pages, async (p) => !(await e.pageText(bytes, p)).text.trim()); } catch { return { scans: [], cropped: [] }; }
+  try { return await unseenPages(bytes, pages, async (p) => !(await e.pageText(bytes, p)).text.trim()); } catch { return nothingUnseen(); }
 }
-function unseenNote(u: Unseen, done = 'searched'): string {
+/** pictures: also name the pictures on pages with text; "where" gives their places, to redact them. */
+function unseenNote(u: Unseen, done = 'searched', pictures?: 'short' | 'where'): string {
   return (u.scans.length ? `\n⚠ Page(s) ${cutShort(scan.pageRanges(u.scans))} have no readable text (a scan or picture): NOT ${done}. Run ocr on them first, then try again.` : '')
-    + (u.cropped.length ? `\n⚠ Page(s) ${cutShort(scan.pageRanges(u.cropped))} are cropped, with text outside the visible part: it is still in the file and was NOT ${done} (crop_pages remove=true takes it out).` : '');
+    + (u.cropped.length ? `\n⚠ Page(s) ${cutShort(scan.pageRanges(u.cropped))} are cropped, with text outside the visible part: it is still in the file and was NOT ${done} (crop_pages remove=true takes it out).` : '')
+    + (pictures && u.pictures.length ? `\n⚠ Picture(s) on page(s) ${cutShort(scan.pageRanges([...new Set(u.pictures.map((p) => p.page))]))}: writing inside them (a copied identity card, a stamp) was NOT ${done}.${pictures === 'where' ? ` Look with render_page and redact what must go with areas: ${u.pictures.slice(0, 12).map((p) => `p${p.page} ${boxes([p])}`).join(', ')}${u.pictures.length > 12 ? ` and ${u.pictures.length - 12} more` : ''}` : ' Look with render_page.'}` : '');
 }
 
 const beside = async (bytes: Uint8Array, find: (t: string) => Range[], pages?: string) => {
@@ -769,7 +782,7 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
-      const none = res.some((p) => !p.text) ? await unseen(ctx, d.bytes, a.pages) : { scans: [], cropped: [] };
+      const none = res.some((p) => !p.text) ? await unseen(ctx, d.bytes, a.pages) : nothingUnseen();
       const why = (p: number) => (none.scans.includes(p) ? '[no text layer: image-only page, try ocr]' : none.cropped.includes(p) ? '[no text in the visible part; the page is cropped and has text outside it, still in the file]' : '[empty page]');
       const joined = res.map((p) => `--- page ${p.page} ---\n${p.text || why(p.page)}`).join('\n\n');
       return { text: clip(joined, a.maxChars ?? 60000), data: { pages: res.map((p) => ({ page: p.page, chars: p.text.length })) } };
@@ -805,7 +818,7 @@ export const tools: ToolDef[] = [
       return {
         text: (hits.length
           ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more (give pages to see them)` : '') + (hits.truncated ? `\n⚠ Stopped at ${limit} matches: there are more. Raise limit or narrow pages to see them.` : '')
-          : 'No matches.') + unseenNote(skipped),
+          : 'No matches.') + unseenNote(skipped, 'searched', hits.length ? undefined : 'short'),
         data: { count: hits.length, truncated: !!hits.truncated, unseen: skipped, hits: hits.map(({ runs, baselines, start, end, ...h }) => h) },
       };
     },
@@ -844,7 +857,7 @@ export const tools: ToolDef[] = [
       const skipped = await unseen(ctx, d.bytes, a.pages);
       const other = await beside(d.bytes, (t) => findKinds(t, kinds), a.pages);
       const text = (hits.length ? `${hits.length} item(s):\n` + hits.slice(0, 200).map((h) => `p${h.page} ${h.kind}: ${cutShort(h.text)} @${boxes(h.rects)}`).join('\n') + (hits.length > 200 ? `\n… ${hits.length - 200} more (give pages to see them; redact sensitive=[…] takes them all)` : '') : 'No personal data of these kinds in the text of the pages.')
-        + elsewhereNote(other, 'Also beside the text (redact clears these too)') + unseenNote(skipped)
+        + elsewhereNote(other, 'Also beside the text (redact clears these too)') + unseenNote(skipped, 'searched', 'where')
         + (kinds.includes('name') ? '\nNames and addresses in running text are not in this list: read it with get_text.' : '');
       return { text, data: { hits: hits.map(({ runs, baselines, start, end, ...h }) => h), elsewhere: other.found, files: other.files, unseen: skipped } };
     },
@@ -852,7 +865,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'compare_documents', title: 'Compare documents', category: 'inspect', needsEngine: true,
     description: 'Text diff between two PDFs (open documents or file paths): added / removed lines with page numbers.',
-    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)') }),
+    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)'), full }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const A = await pdfSource(ctx, a.a), B = await pdfSource(ctx, a.b);
@@ -860,7 +873,7 @@ export const tools: ToolDef[] = [
       const r = await eng.compareText(ctx.engine, A.bytes, B.bytes);
       const blind = await Promise.all([A, B].map(async (s) => ({ name: s.name, note: unseenNote(await unseen(ctx, s.bytes), 'compared') })));
       const notes = blind.filter((x) => x.note).map((x) => `\n${x.name}:${x.note}`).join('') && `${blind.filter((x) => x.note).map((x) => `\n${x.name}:${x.note}`).join('')}\ncompare_visual compares such pages by their picture.`;
-      return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + r.changes.slice(0, 150).map((c) => `${c.op} [${c.page}] ${c.text}`).join('\n') + (r.changes.length > 150 ? `\n… ${r.changes.length - 150} more` : '') + notes, data: r };
+      return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + shortList(r.changes, (c, cut) => `${c.op} [${c.page}] ${cut(c.text)}`, a.full) + notes, data: r };
     },
   }),
 
@@ -1376,12 +1389,12 @@ export const tools: ToolDef[] = [
   tool({
     name: 'list_annotations', title: 'List annotations', category: 'annotate',
     description: 'List comments, highlights, drawings, stamps, links etc. with page, index, type, rect, text, author, date and colour; a reply or a review status names the comment it belongs to (replyTo, state).',
-    input: z.object({ doc, pages: pagesSel() }),
+    input: z.object({ doc, pages: pagesSel(), full }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const list = await annots.listAnnotations(ctx.ws.get(a.doc).bytes, a.pages);
       const visible = list.filter((x) => x.type !== 'Widget' && x.type !== 'Popup');
-      return { text: visible.length ? visible.map((x) => `p${x.page} #${x.index} ${x.replyTo !== undefined ? (x.state ? `status ${x.state} on #${x.replyTo}` : `reply to #${x.replyTo}`) : x.type}${x.author ? ` by ${x.author}` : ''}${x.contents && !x.state ? `: ${x.contents}` : ''}${x.url ? ` → ${x.url}` : ''} @${boxes([x.rect])}`).join('\n') : 'No annotations (form widgets excluded).', data: { annotations: list } };
+      return { text: visible.length ? shortList(visible, (x, cut) => `p${x.page} #${x.index} ${x.replyTo !== undefined ? (x.state ? `status ${x.state} on #${x.replyTo}` : `reply to #${x.replyTo}`) : x.type}${x.author ? ` by ${x.author}` : ''}${x.contents && !x.state ? `: ${cut(x.contents)}` : ''}${x.url ? ` → ${cut(x.url)}` : ''} @${boxes([x.rect])}`, a.full) : 'No annotations (form widgets excluded).', data: { annotations: list } };
     },
   }),
   tool({
@@ -1626,7 +1639,7 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- security */
   tool({
     name: 'redact', title: 'Redact (permanently remove)', category: 'security', needsEngine: true,
-    description: 'TRUE redaction: blacks out content AND removes it from the file. Say what goes: names (people, found in every spelling: surname first, middle names, without Turkish letters), queries (texts or patterns), sensitive (kinds of personal data) and/or areas, all in one call. Comments, form fields, bookmarks and links that hold the same words are cleared too, and the title/author/keywords unless metadata=false. Text around it stays text; where a picture or drawing lies in an area the page becomes an image of itself (the result names those pages). Scanned pages need ocr first: the result says which pages could not be searched. Read the ⚠ lines, then verify with get_text / render_page.',
+    description: 'TRUE redaction: blacks out content AND removes it from the file. Say what goes: names (people, found in every spelling: surname first, middle names, without Turkish letters), queries (texts or patterns), sensitive (kinds of personal data) and/or areas, all in one call. The same words are cleared from comments, form fields, bookmarks, links, layer and field names, scripts too, and the title/author/keywords unless metadata=false. Text around it stays text; where a picture or drawing lies in an area the page becomes an image of itself (the result names those pages). Scanned pages need ocr first: the result says which pages, and which pictures on other pages, could not be searched. Read the ⚠ lines, then verify with get_text / render_page.',
     input: z.object({
       doc, names: z.array(z.string()).max(500).optional().describe('People, as "Ayşe Yılmaz"'), queries: z.array(z.string()).max(500).optional().describe('Texts to remove (patterns with regex=true)'),
       query: z.string().optional().describe('One text; same as queries with one entry'), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
@@ -1659,8 +1672,8 @@ export const tools: ToolDef[] = [
       const byText = wanted.length > 0 || !!a.sensitive?.length;
       if (!byText && !areas.length) throw new PdfToolError('Nothing to redact was named', { next: 'give names, queries, sensitive and/or areas' });
       const other: ElsewhereResult = byText && a.elsewhere !== false ? await beside(d.bytes, find, a.pages) : { found: [], files: [], attachments: 0 };
-      const blind: Unseen = byText ? await unseen(ctx, d.bytes, a.pages) : { scans: [], cropped: [] };
-      const skipped = unseenNote(blind);
+      const blind: Unseen = byText ? await unseen(ctx, d.bytes, a.pages) : nothingUnseen();
+      const skipped = unseenNote(blind, 'searched', 'where');
       const notFound = missed.length ? `\nNot found in the text of the pages: ${missed.slice(0, 20).map((m) => `"${cutShort(m, 40)}"`).join(', ')}${missed.length > 20 ? ` and ${missed.length - 20} more` : ''}.` : '';
       const warnings = [skipped.trim(), ...(missed.length ? [notFound.trim()] : [])].filter(Boolean);
       if (!areas.length && !other.found.length) return { text: `Nothing matched — no changes made.${notFound}${elsewhereNote(other, '')}${skipped}`, warnings: ['Nothing matched: nothing was redacted', ...warnings], data: { redacted: 0, pages: [], missed, unseen: blind } };
@@ -2080,7 +2093,7 @@ export const tools: ToolDef[] = [
       }
       const max = a.maxRows ?? 40;
       return {
-        text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : `No tables found.${unseenNote(await unseen(ctx, d.bytes, a.pages), 'read')}`,
+        text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : `No tables found.${unseenNote(await unseen(ctx, d.bytes, a.pages), 'read', 'short')}`,
         data: { tables: tables.map(({ lineIndexes, bands, ...t }) => t) },
       };
     },

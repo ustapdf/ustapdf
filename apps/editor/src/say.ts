@@ -142,10 +142,12 @@ export function sayDone(tool: string, r: Said, tr: boolean): string | undefined 
   }
   if (tool === 'redact' && s) {
     const list = (v: unknown) => (Array.isArray(v) ? v as number[] : []).slice(0, 12).join(', ');
-    if (!d.preview && !d.redacted && d.elsewhere?.length) s = L('Yazı sayfalarda yok; yorum, form alanı, yer imi ve bağlantılardan silindi.', 'The text is not on the pages; it was removed from comments, form fields, bookmarks and links.');
-    else if (!d.preview && d.elsewhere?.length) s += L(` ${d.elsewhere.length} yorum, form alanı, yer imi ya da bağlantıdan da silindi.`, ` It was also removed from ${d.elsewhere.length} comment(s), form field(s), bookmark(s) or link(s).`);
+    if (!d.preview && !d.redacted && d.elsewhere?.length) s = L('Yazı sayfalarda yok; yorum, form alanı, yer imi gibi sayfa dışındaki yerlerden silindi.', 'The text is not on the pages; it was removed from places beside them: comments, form fields, bookmarks and the like.');
+    else if (!d.preview && d.elsewhere?.length) s += L(` Sayfa dışındaki ${d.elsewhere.length} yerden de silindi (yorum, form alanı, yer imi gibi).`, ` It was also removed from ${d.elsewhere.length} place(s) beside the pages (comments, form fields, bookmarks and the like).`);
     if (list(d.unseen?.scans)) s += L(` ⚠ Sayfa ${list(d.unseen.scans)} taranmış, yazısı okunamadığı için aranmadı: önce metin tanıma çalıştırın.`, ` ⚠ Page(s) ${list(d.unseen.scans)} are scans whose text could not be searched: run text recognition first.`);
     if (list(d.unseen?.cropped)) s += L(` ⚠ Sayfa ${list(d.unseen.cropped)} kırpılmış; görünmeyen bölümünde yazı var ve aranmadı.`, ` ⚠ Page(s) ${list(d.unseen.cropped)} are cropped; there is text in the hidden part, and it was not searched.`);
+    const pics = [...new Set((d.unseen?.pictures as { page: number }[] | undefined ?? []).map((p) => p.page))];
+    if (pics.length) s += L(` ⚠ Sayfa ${list(pics)} üzerinde resim var; içindeki yazı (örneğin kimlik fotokopisi) aranmadı. Gerekirse Karart aracıyla üzerini çizin.`, ` ⚠ There are pictures on page(s) ${list(pics)}; writing inside them (such as a copied identity card) was not searched. Draw over them with the Redact tool if needed.`);
   }
   if (tool === 'sanitize' && Array.isArray(d.removed)) s = d.removed.length ? L('Gizli veriler temizlendi.', 'Hidden data was removed.') : L('Temizlenecek gizli veri bulunamadı.', 'There was no hidden data to remove.');
   return s;

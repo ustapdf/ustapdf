@@ -1,6 +1,6 @@
 /* Right-hand panel: AI assistant, every tool as a form, document properties, form filling. */
 import { choiceName } from './choices';
-import { availableTools, document as docOps, forms, annotations, model3d as m3d, restrictionsOf, toolJsonSchema, type DocEntry, ToolDef, ToolResult } from '@ustapdf/core';
+import { availableTools, finders, document as docOps, forms, annotations, model3d as m3d, restrictionsOf, toolJsonSchema, type DocEntry, ToolDef, ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, download, files, ws } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
@@ -101,7 +101,7 @@ function toolForms(): HTMLElement {
     wrap.append(sec);
   }
   filter.addEventListener('input', () => {
-    const q = filter.value.trim().toLocaleLowerCase(lang);
+    const q = finders.foldText(filter.value.trim());
     wrap.querySelectorAll<HTMLElement>('details.tool').forEach((d) => {
       d.style.display = !q || d.dataset.search!.includes(q) ? '' : 'none';
     });
@@ -114,7 +114,7 @@ function toolForms(): HTMLElement {
 
 function toolForm(tl: ToolDef): HTMLElement {
   const title = toolTitle(tl.name, tl.title);
-  const det = h('details', { class: 'tool', 'data-search': `${title} ${tl.title} ${tl.name} ${toolDescription(tl.name, tl.description)} ${tl.description}`.toLocaleLowerCase(lang) }) as HTMLDetailsElement;
+  const det = h('details', { class: 'tool', 'data-search': finders.foldText(`${title} ${tl.title} ${tl.name} ${toolDescription(tl.name, tl.description)} ${tl.description}`) }) as HTMLDetailsElement;
   det.append(h('summary', {}, title));
   det.addEventListener('toggle', () => {
     if (!det.open || det.querySelector('.tform')) return;

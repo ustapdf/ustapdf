@@ -696,6 +696,7 @@ Text diff between two PDFs (open documents or file paths): added / removed lines
 |---|---|---|---|
 | `a` | string | yes | First document (id/name/path) |
 | `b` | string | yes | Second document (id/name/path) |
+| `full` | boolean |  | Everything in full length (default: a long answer is shortened) |
 
 ### list_page_images
 
@@ -790,7 +791,7 @@ Find personal data: e-mail, phone, T.C. Kimlik No and tax number (checksum), IBA
 
 **Redact (permanently remove)** · _destructive, needs the rendering engine_
 
-TRUE redaction: blacks out content AND removes it from the file. Say what goes: names (people, found in every spelling: surname first, middle names, without Turkish letters), queries (texts or patterns), sensitive (kinds of personal data) and/or areas, all in one call. Comments, form fields, bookmarks and links that hold the same words are cleared too, and the title/author/keywords unless metadata=false. Text around it stays text; where a picture or drawing lies in an area the page becomes an image of itself (the result names those pages). Scanned pages need ocr first: the result says which pages could not be searched. Read the ⚠ lines, then verify with get_text / render_page. IRREVERSIBLE once saved: the removed text and images are destroyed, not hidden. Until save_pdf, undo restores the document; ask the user before saving over the original.
+TRUE redaction: blacks out content AND removes it from the file. Say what goes: names (people, found in every spelling: surname first, middle names, without Turkish letters), queries (texts or patterns), sensitive (kinds of personal data) and/or areas, all in one call. The same words are cleared from comments, form fields, bookmarks, links, layer and field names, scripts too, and the title/author/keywords unless metadata=false. Text around it stays text; where a picture or drawing lies in an area the page becomes an image of itself (the result names those pages). Scanned pages need ocr first: the result says which pages, and which pictures on other pages, could not be searched. Read the ⚠ lines, then verify with get_text / render_page. IRREVERSIBLE once saved: the removed text and images are destroyed, not hidden. Until save_pdf, undo restores the document; ask the user before saving over the original.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1648,6 +1649,7 @@ List comments, highlights, drawings, stamps, links etc. with page, index, type, 
 |---|---|---|---|
 | `doc` | string |  | Document id or name (default: the active one) |
 | `pages` | string |  | e.g. "1-3,7", "5-", "odd", "last", "all" (default all) |
+| `full` | boolean |  | Everything in full length (default: a long answer is shortened) |
 
 ### remove_annotations
 

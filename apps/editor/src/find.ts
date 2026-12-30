@@ -3,7 +3,7 @@
  * expression), the number of matches, a list of them with the text around each, and replacing one
  * match or all of them (Ctrl+F, Ctrl+H, Enter / Shift+Enter or F3 for the next and the previous).
  */
-import { callTool } from '@ustapdf/core';
+import { callTool, finders } from '@ustapdf/core';
 import { activeDoc, app } from './app';
 import { ctx, ws } from './host';
 import { t } from './i18n';
@@ -15,12 +15,14 @@ const OPT = 'ustapdf.find';
 const opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean } = (() => { try { const o = JSON.parse(localStorage.getItem(OPT) ?? '{}'); return { caseSensitive: o.caseSensitive === true, wholeWord: o.wholeWord === true, regex: o.regex === true }; } catch { return { caseSensitive: false, wholeWord: false, regex: false }; } })();
 
 let input: HTMLInputElement, bar: HTMLElement, list: HTMLElement, count: HTMLElement, replaceRow: HTMLElement, replaceInput: HTMLInputElement;
+/** what the search could not read: pages that are scans, and pictures on the others */
+let blind: { scans?: number[]; pictures?: { page: number }[] } = {};
 let hits: Hit[] = [], at = -1, done = '', pending = '', token = 0;
 const signature = () => `${input.value.trim()}\u0000${opts.caseSensitive}${opts.wholeWord}${opts.regex}\u0000${activeDoc()?.id}:${activeDoc()?.version}`;
 
 /** The text around a match with the match itself marked. */
 function snippet(x: Hit): HTMLElement {
-  const c = x.context.replace(/\s+/g, ' '), i = c.toLowerCase().indexOf(x.text.replace(/\s+/g, ' ').toLowerCase());
+  const c = x.context.replace(/\s+/g, ' '), i = finders.fold(c).indexOf(finders.fold(x.text.replace(/\s+/g, ' ')));
   if (i < 0) return h('span', {}, c);
   return h('span', {}, c.slice(0, i), h('mark', {}, c.slice(i, i + x.text.length)), c.slice(i + x.text.length));
 }
@@ -29,8 +31,11 @@ function show() {
   count.textContent = !done ? '' : hits.length ? `${at + 1} / ${hits.length}` : t.findNone;
   list.replaceChildren(...hits.slice(0, 500).map((x, i) => h('button', { class: `findhit${i === at ? ' on' : ''}`, onclick: () => go(i) }, h('small', {}, `${t.page} ${x.page}`), snippet(x))));
   if (hits.length > 500) list.append(h('div', { class: 'desc' }, t.findMore.replace('{n}', String(hits.length - 500))));
+  const some = (n: number[]) => `${[...new Set(n)].slice(0, 12).join(', ')}${new Set(n).size > 12 ? '…' : ''}`;
+  if (done && blind.scans?.length) list.append(h('div', { class: 'desc' }, t.findScans.replace('{pages}', some(blind.scans))));
+  if (done && !hits.length && blind.pictures?.length) list.append(h('div', { class: 'desc' }, t.findPictures.replace('{pages}', some(blind.pictures.map((p) => p.page)))));
   list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
-  bar.classList.toggle('has-hits', hits.length > 0);
+  bar.classList.toggle('has-hits', list.childElementCount > 0);
 }
 
 function go(i: number) {
@@ -53,6 +58,7 @@ async function find(step: 1 | -1 | 0) {
     if (mine !== token) return;
     done = sig; pending = ''; clearMarks();
     hits = r.isError ? [] : (((r.data as { hits?: Hit[] } | undefined)?.hits) ?? []);
+    blind = r.isError ? {} : (r.data as { unseen?: typeof blind } | undefined)?.unseen ?? {};
     at = -1;
     if (r.isError) { count.textContent = said('search_text', r); list.replaceChildren(); return; }
     if (!hits.length) return show();

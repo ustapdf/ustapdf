@@ -29,11 +29,11 @@ export async function extractText(engine: Engine | undefined, bytes: Uint8Array,
 interface Indexed { full: string; map: { item: number; offset: number }[] }
 
 /** Join text items into one searchable string, remembering where each character came from. */
-function indexPage(pt: PageText): Indexed {
+function indexPage(pt: PageText, order: number[] = pt.items.map((_, k) => k)): Indexed {
   let full = '';
   const map: Indexed['map'] = [];
-  pt.items.forEach((it, k) => {
-    const prev = pt.items[k - 1];
+  order.forEach((k, at) => {
+    const it = pt.items[k], prev = pt.items[order[at - 1]];
     if (prev) {
       const newLine = Math.abs(it.y - prev.y) > Math.max(it.height, prev.height) * 0.5;
       const gap = it.x - (prev.x + prev.width);
@@ -45,9 +45,53 @@ function indexPage(pt: PageText): Indexed {
   return { full, map };
 }
 
+/**
+ * The text of each column by itself, for a page that sets text side by side: read across the page, a phrase that
+ * goes on in the next line of its column is cut by the words of the column beside it.
+ */
+function columnsOf(pt: PageText): Indexed[] {
+  interface Seg { items: number[]; x0: number; x1: number; y: number; size: number; next?: Seg; follows?: boolean }
+  const lines: { y: number; size: number; items: number[] }[] = [];
+  const upright = pt.items.map((it, k) => ({ it, k })).filter(({ it }) => it.baseline !== undefined && it.str.trim()).sort((a, b) => a.it.baseline! - b.it.baseline!);
+  for (const { it, k } of upright) {
+    const l = lines[lines.length - 1];
+    if (l && Math.abs(it.baseline! - l.y) < Math.min(it.fontSize, l.size) * 0.4) l.items.push(k); else lines.push({ y: it.baseline!, size: it.fontSize, items: [k] });
+  }
+  const segs = lines.map((l) => {
+    const out: Seg[] = [];
+    for (const k of l.items.sort((a, b) => pt.items[a].x - pt.items[b].x)) {
+      const it = pt.items[k], s = out[out.length - 1];
+      if (s && it.x - s.x1 < Math.max(s.size, it.fontSize) * 1.5) { s.items.push(k); s.x1 = Math.max(s.x1, it.x + it.width); } else out.push({ items: [k], x0: it.x, x1: it.x + it.width, y: l.y, size: it.fontSize });
+    }
+    return out;
+  });
+  if (!segs.some((l) => l.length > 1)) return [];
+  segs.forEach((line, i) => {
+    for (const s of line) for (let j = i + 1; j < segs.length && !s.next; j++) {
+      const gap = segs[j][0].y - s.y;
+      if (gap > s.size * 2.2) break;
+      if (gap < s.size * 0.5) continue;
+      let best = 0;
+      for (const t of segs[j]) {
+        const over = (Math.min(s.x1, t.x1) - Math.max(s.x0, t.x0)) / Math.max(1, Math.min(s.x1 - s.x0, t.x1 - t.x0));
+        if (over > 0.3 && over > best && Math.max(s.size, t.size) / Math.min(s.size, t.size) < 1.3) { best = over; s.next = t; }
+      }
+      if (s.next) s.next.follows = true;
+    }
+  });
+  const out: Indexed[] = [];
+  for (const s of segs.flat()) {
+    if (s.follows) continue;
+    const order: number[] = [];
+    for (let t: Seg | undefined = s; t; t = t.next) order.push(...t.items);
+    out.push(indexPage(pt, order));
+  }
+  return out;
+}
+
 /** The parts of a match: one per text run it touches, with the characters of that run it covers. */
 interface Part { item: number; a: number; b: number }
-function partsFor(idx: Indexed, start: number, end: number): Part[] {
+function partsFor(pt: PageText, idx: Indexed, start: number, end: number): Part[] {
   const byItem = new Map<number, Part>();
   for (let i = start; i < end; i++) {
     const m = idx.map[i];
@@ -55,7 +99,9 @@ function partsFor(idx: Indexed, start: number, end: number): Part[] {
     const p = byItem.get(m.item);
     if (p) p.b = m.offset + 1; else byItem.set(m.item, { item: m.item, a: m.offset, b: m.offset + 1 });
   }
-  return [...byItem.values()];
+  // the blank between two table cells can be a run of its own: there is nothing to take there
+  const all = [...byItem.values()], words = all.filter((p) => pt.items[p.item].str.slice(p.a, p.b).trim());
+  return words.length ? words : all;
 }
 
 /** Where a part lies when only the run's box is known: an estimate (the real font's widths are not known here). */
@@ -121,14 +167,14 @@ export interface SearchHit {
   start: number; end: number;
 }
 
-export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number }
+export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** false: only as the page reads across, not each column by itself */ columns?: boolean }
 
 export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: SearchOptions = {}): Promise<SearchHit[] & { truncated?: boolean }> {
   return findOnPages(engine, bytes, textFinder(query, o), o);
 }
 
 /** Everything a finder finds in the text of the pages, with the place of each match on its page. */
-export async function findOnPages<R extends Range>(engine: Engine | undefined, bytes: Uint8Array, find: (text: string) => R[], o: { pages?: string; limit?: number } = {}): Promise<(SearchHit & Omit<R, 'start' | 'end'>)[] & { truncated?: boolean }> {
+export async function findOnPages<R extends Range>(engine: Engine | undefined, bytes: Uint8Array, find: (text: string) => R[], o: { pages?: string; limit?: number; columns?: boolean } = {}): Promise<(SearchHit & Omit<R, 'start' | 'end'>)[] & { truncated?: boolean }> {
   const e = needEngine(engine);
   const count = await e.pageCount(bytes);
   const hits: (SearchHit & Omit<R, 'start' | 'end'>)[] & { truncated?: boolean } = [];
@@ -143,11 +189,16 @@ export async function findOnPages<R extends Range>(engine: Engine | undefined, b
     const pt = await e.pageText(bytes, i + 1);
     const idx = indexPage(pt);
     let pg: PageGlyphs | undefined | null = null;
-    for (const { start: s, end, ...more } of find(idx.full)) {
-      const text = idx.full.slice(s, end);
+    const found = find(idx.full).map((r) => ({ r, idx, parts: partsFor(pt, idx, r.start, r.end), from: r.start }));
+    if (o.columns !== false) for (const col of columnsOf(pt)) for (const r of find(col.full)) {
+      const parts = partsFor(pt, col, r.start, r.end);
+      const known = parts.every((p) => found.some((f) => f.parts.some((q) => q.item === p.item && q.a <= p.a && q.b >= p.b)));
+      if (!known && parts.length) found.push({ r, idx: col, parts, from: idx.map.findIndex((m) => m.item === parts[0].item && m.offset === parts[0].a) });
+    }
+    for (const { r: { start: a, end: b, ...more }, idx: src, parts, from: s } of found.sort((x, y) => x.from - y.from)) {
+      const text = src.full.slice(a, b), end = s + b - a;
       if (o.limit !== undefined && hits.length >= o.limit) { hits.truncated = true; break pages; }
       if (pg === null) pg = await glyphsOf(i + 1);
-      const parts = partsFor(idx, s, end);
       let exact = parts.length > 0;
       const rects = parts.map((p) => {
         const est = estimate(pt, p, e.measureText?.bind(e));
@@ -158,7 +209,7 @@ export async function findOnPages<R extends Range>(engine: Engine | undefined, b
       hits.push({
         ...more,
         page: i + 1, text,
-        context: idx.full.slice(Math.max(0, s - 40), Math.min(idx.full.length, end + 40)).replace(/\s+/g, ' '),
+        context: src.full.slice(Math.max(0, a - 40), Math.min(src.full.length, b + 40)).replace(/\s+/g, ' '),
         rects, exact,
         runs: parts.map((p) => { const it = pt.items[p.item]; return { x: it.x, y: it.y, width: it.width, height: it.height }; }),
         baselines: parts.map((p) => pt.items[p.item].baseline),

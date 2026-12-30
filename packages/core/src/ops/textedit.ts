@@ -257,7 +257,7 @@ export async function replaceText(engine: Engine | undefined, fonts: FontProvide
       if (!o.regex && !o.wholeWord) placed = await placedHit(bytes, list[0], o.area, o.find);
     }
   }
-  let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, limit: o.area ? undefined : o.limit });
+  let hits = await searchText(e, bytes, o.find, { pages: o.pages, regex: o.regex, caseSensitive: o.caseSensitive, wholeWord: o.wholeWord, columns: false, limit: o.area ? undefined : o.limit });
   if (o.area) {
     const a = o.area;
     const overlap = (r: Rect) => r.x < a.x + a.width && r.x + r.width > a.x && r.y < a.y + a.height && r.y + r.height > a.y;

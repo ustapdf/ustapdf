@@ -244,7 +244,7 @@ async function main() {
       ['create_form_field', { type: 'text', name: 'soyad', page: 1, x: 20, y: 150, width: 100, height: 20 }], ['fill_form', { values: { soyad: 'Öz' } }],
       ['add_text', { page: 1, x: 50, y: 50, text: 'EKLENEN' }], ['add_image', { page: 1, path: 'page1.png', x: 10, y: 10, width: 30 }], ['add_shapes', { page: 1, shapes: [{ type: 'rectangle', x: 5, y: 5, width: 20, height: 20 }] }], ['add_stamp', { text: 'ONAY' }], ['add_watermark', { text: 'TASLAK' }],
       ['add_header_footer', { header: { center: 'Üst' } }], ['add_page_numbers', {}], ['add_qr_code', { page: 1, text: 'https://example.com', x: 200, y: 200, size: 50 }], ['add_link', { page: 1, x: 10, y: 10, width: 50, height: 10, url: 'https://example.com' }],
-      ['remove_annotations', {}], ['crop_pages', { margins: 5 }], ['resize_pages', { size: 'A4' }], ['set_metadata', { title: 'Yeni başlık' }], ['add_attachment', { path: 'ek.txt' }], ['remove_attachments', {}],
+      ['remove_annotations', {}], ['crop_pages', { top: 5 }], ['resize_pages', { size: 'A4' }], ['set_metadata', { title: 'Yeni başlık' }], ['add_attachment', { path: 'ek.txt' }], ['remove_attachments', {}],
     ];
     let kept = true;
     for (const [n, a] of steps) {
@@ -312,7 +312,7 @@ async function main() {
   const sw = await call('save_workflow', {
     name: 'Taslak hazırla', description: 'numara + filigran',
     params: [{ name: 'etiket', default: 'TASLAK' }, { name: 'boyut', default: 40 }],
-    steps: [{ tool: 'add_page_numbers', args: { doc: 'ignored' } }, { tool: 'add_watermark', args: { text: '{{etiket}} — İç', fontSize: '{{boyut}}' } }],
+    steps: [{ tool: 'add_page_numbers', args: { doc: 'ignored' } }, { tool: 'add_watermark', args: { text: '{{etiket}} — İç', size: '{{boyut}}' } }],
   });
   check(!sw.isError && !JSON.stringify((sw.data as any)?.steps).includes('ignored'), 'workflow saved without the doc argument');
   await call('save_workflow', { name: 'taslak HAZIRLA', steps: [{ tool: 'add_page_numbers' }] }, true);

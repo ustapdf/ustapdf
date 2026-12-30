@@ -39,7 +39,7 @@ export interface RestOptions {
 
 export function createRestApi(base: ToolContext, o: RestOptions) {
   const apiCertStore = /^(1|true|yes)$/i.test(process.env.USTAPDF_API_CERTSTORE ?? '');
-  const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
+  const cats = o.toolset && o.toolset !== 'all' && o.toolset !== 'core' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const list = availableTools({ files: true, engine: !!base.engine, ocr: !!base.engine?.ocr })
     .filter((t) => !cats || cats.has(t.category) || t.category === 'document')
     // tools about the server's own state make no sense per request

@@ -38,7 +38,8 @@ Usage: ustapdf-mcp [options]
   --no-bridge        Do not start the live editor bridge / web editor
   --root <dir>       Working folder for relative paths (default: current folder)
   --sandbox          Refuse file paths outside --root
-  --tools <list>     "all" or categories: document,inspect,pages,content,annotate,forms,security,convert,model3d,automation
+  --tools <list>     "all", "core" (the most used tools, others on demand: for AI apps that read the whole
+                     list with every message) or categories: document,inspect,pages,content,annotate,forms,security,convert,model3d,automation
   --api              Serve the REST API at http://<host>:<port>/api/v1/ (OpenAPI at /api/v1/openapi.json)
   --host <addr>      Address to listen on (default 127.0.0.1). Anything else needs API keys.
   --new-api-key <name> [--key-tools a,b] [--key-rate <per minute>]

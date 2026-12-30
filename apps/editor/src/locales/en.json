@@ -132,6 +132,8 @@
     "markNone": "No bookmarks yet. Add one for the page in view.",
     "more": "More",
     "findNone": "No matches",
+    "findScans": "Page(s) {pages} are scans: their writing could not be searched. Run text recognition (OCR) first.",
+    "findPictures": "There are pictures on page(s) {pages}; writing inside them is not searched.",
     "findMore": "…and {n} more",
     "findCase": "Match case",
     "findWord": "Whole words only",

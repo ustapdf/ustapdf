@@ -41,12 +41,17 @@ A form without fields (a scanned or "flat" form): find the positions with `get_t
 
 ```
 open_pdf             { "path": "dilekce.pdf" }
-find_sensitive_data  {}                                          // e-mail, phone, TCKN, IBAN, card numbers…
-redact               { "sensitive": ["tckn", "iban", "phone"], "query": "Ayşe Yılmaz", "preview": true }
-redact               { "sensitive": ["tckn", "iban", "phone"], "query": "Ayşe Yılmaz" }
+find_sensitive_data  {}                                          // TCKN, tax and passport numbers, IBAN, phone, labelled names…
+get_text             {}                                          // names and addresses in running text: only a reader finds these
+redact               { "names": ["Ayşe Yılmaz"], "sensitive": ["tckn", "iban", "phone"], "preview": true }
+redact               { "names": ["Ayşe Yılmaz"], "sensitive": ["tckn", "iban", "phone"] }
 search_text          { "query": "Ayşe" }                         // must find nothing
 save_pdf             { "path": "dilekce-karartilmis.pdf" }
 ```
+
+`names` finds a person in every spelling ("AYŞE YILMAZ", "Yılmaz, Ayşe", "Ayse Nur Yilmaz"); initials and a surname alone
+are not taken. The same words are cleared from comments, form fields, bookmarks and links. ⚠ lines name what could
+not be searched: scanned pages (run `ocr` first), attached files, text outside cropped pages.
 
 `preview` shows what would go without changing anything. `redact` removes the text from the file. Where only
 text lies in the areas the rest of the page stays as it was; a page with a picture or drawing in an area
@@ -112,4 +117,4 @@ the AI app fetches the newest server; the editor warns when the app still runs a
 
 On Windows some clients cannot start `npx` directly: use `"command": "cmd", "args": ["/c", "npx", "-y", "@ustapdf/mcp@latest"]`.
 Useful options: `--root <folder>` (where relative paths start), `--sandbox` (no files outside it),
-`--tools pages,content` (load fewer tools). See the README for all of them.
+`--tools pages,content` (load fewer tools), `--tools core` (23 everyday tools, the rest on demand). See the README for all of them.

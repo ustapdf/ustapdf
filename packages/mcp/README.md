@@ -46,7 +46,7 @@ While the server runs, the web editor is served at `http://127.0.0.1:7801/`. Edi
 | `--port <n>` | `USTAPDF_PORT` | Editor and live-bridge port (default 7801) |
 | `--no-bridge` | | No live editor |
 | `--http` | | Serve MCP over Streamable HTTP at `/mcp` instead of stdio |
-| `--tools <list>` | `USTAPDF_TOOLS` | Load only some tool categories |
+| `--tools <list>` | `USTAPDF_TOOLS` | Load only some tool categories. `core`: 23 everyday tools, the rest reached through `more_tools` and `run_tool` (about a sixth of the list an AI reads in every conversation) |
 | `--setup` | | Install veraPDF (and Java if needed) now, then exit |
 | | `USTAPDF_OFFLINE=1` | Never download anything |
 

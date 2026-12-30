@@ -1,14 +1,15 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
-import { pageFrame, parsePages, PdfToolError, uniqueSorted, userRegex } from '../util.js';
-import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
+import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
+import { checkPages, collectGarbage, contentRefs, dropContent, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
 import { BlankFont, canDraw, RTL } from './blankfont.js';
 import { DEFAULT_LANG, layoutWords, ocrLanguage, wellRead, type LaidWord } from './ocrlayout.js';
 import { chooseFamily, slantOf, strokeOf, type Family, type Unit } from './ocrfont.js';
 import { writtenOnScan } from './scan.js';
+import { DEFAULT_KINDS, findKinds, textFinder, type Range } from './finders.js';
 
 function needEngine(engine?: Engine): Engine {
   if (!engine) throw new PdfToolError('This operation needs the rendering engine, which is not available here', { next: 'use the UstaPDF MCP server or the editor, which include it' });
@@ -28,11 +29,11 @@ export async function extractText(engine: Engine | undefined, bytes: Uint8Array,
 interface Indexed { full: string; map: { item: number; offset: number }[] }
 
 /** Join text items into one searchable string, remembering where each character came from. */
-function indexPage(pt: PageText): Indexed {
+function indexPage(pt: PageText, order: number[] = pt.items.map((_, k) => k)): Indexed {
   let full = '';
   const map: Indexed['map'] = [];
-  pt.items.forEach((it, k) => {
-    const prev = pt.items[k - 1];
+  order.forEach((k, at) => {
+    const it = pt.items[k], prev = pt.items[order[at - 1]];
     if (prev) {
       const newLine = Math.abs(it.y - prev.y) > Math.max(it.height, prev.height) * 0.5;
       const gap = it.x - (prev.x + prev.width);
@@ -44,14 +45,54 @@ function indexPage(pt: PageText): Indexed {
   return { full, map };
 }
 
-function fold(s: string): string {
-  // case-insensitive and tolerant to Turkish dotted/dotless i
-  return s.replace(/[İIı]/g, 'i').toLowerCase();
+/**
+ * The text of each column by itself, for a page that sets text side by side: read across the page, a phrase that
+ * goes on in the next line of its column is cut by the words of the column beside it.
+ */
+function columnsOf(pt: PageText): Indexed[] {
+  interface Seg { items: number[]; x0: number; x1: number; y: number; size: number; next?: Seg; follows?: boolean }
+  const lines: { y: number; size: number; items: number[] }[] = [];
+  const upright = pt.items.map((it, k) => ({ it, k })).filter(({ it }) => it.baseline !== undefined && it.str.trim()).sort((a, b) => a.it.baseline! - b.it.baseline!);
+  for (const { it, k } of upright) {
+    const l = lines[lines.length - 1];
+    if (l && Math.abs(it.baseline! - l.y) < Math.min(it.fontSize, l.size) * 0.4) l.items.push(k); else lines.push({ y: it.baseline!, size: it.fontSize, items: [k] });
+  }
+  const segs = lines.map((l) => {
+    const out: Seg[] = [];
+    for (const k of l.items.sort((a, b) => pt.items[a].x - pt.items[b].x)) {
+      const it = pt.items[k], s = out[out.length - 1];
+      if (s && it.x - s.x1 < Math.max(s.size, it.fontSize) * 1.5) { s.items.push(k); s.x1 = Math.max(s.x1, it.x + it.width); } else out.push({ items: [k], x0: it.x, x1: it.x + it.width, y: l.y, size: it.fontSize });
+    }
+    return out;
+  });
+  // (hundreds of pieces side by side are a drawing, not columns)
+  if (!segs.some((l) => l.length > 1) || segs.some((l) => l.length > 100)) return [];
+  segs.forEach((line, i) => {
+    for (const s of line) for (let j = i + 1; j < segs.length && !s.next; j++) {
+      const gap = segs[j][0].y - s.y;
+      if (gap > s.size * 2.2) break;
+      if (gap < s.size * 0.5) continue;
+      let best = 0;
+      for (const t of segs[j]) {
+        const over = (Math.min(s.x1, t.x1) - Math.max(s.x0, t.x0)) / Math.max(1, Math.min(s.x1 - s.x0, t.x1 - t.x0));
+        if (over > 0.3 && over > best && Math.max(s.size, t.size) / Math.min(s.size, t.size) < 1.3) { best = over; s.next = t; }
+      }
+      if (s.next) s.next.follows = true;
+    }
+  });
+  const out: Indexed[] = [];
+  for (const s of segs.flat()) {
+    if (s.follows) continue;
+    const order: number[] = [];
+    for (let t: Seg | undefined = s; t; t = t.next) order.push(...t.items);
+    out.push(indexPage(pt, order));
+  }
+  return out;
 }
 
 /** The parts of a match: one per text run it touches, with the characters of that run it covers. */
 interface Part { item: number; a: number; b: number }
-function partsFor(idx: Indexed, start: number, end: number): Part[] {
+function partsFor(pt: PageText, idx: Indexed, start: number, end: number): Part[] {
   const byItem = new Map<number, Part>();
   for (let i = start; i < end; i++) {
     const m = idx.map[i];
@@ -59,7 +100,9 @@ function partsFor(idx: Indexed, start: number, end: number): Part[] {
     const p = byItem.get(m.item);
     if (p) p.b = m.offset + 1; else byItem.set(m.item, { item: m.item, a: m.offset, b: m.offset + 1 });
   }
-  return [...byItem.values()];
+  // the blank between two table cells can be a run of its own: there is nothing to take there
+  const all = [...byItem.values()], words = all.filter((p) => pt.items[p.item].str.slice(p.a, p.b).trim());
+  return words.length ? words : all;
 }
 
 /** Where a part lies when only the run's box is known: an estimate (the real font's widths are not known here). */
@@ -125,17 +168,17 @@ export interface SearchHit {
   start: number; end: number;
 }
 
-export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** finds the matches in a page's text instead of the query */ matcher?: (text: string) => { start: number; end: number }[] }
+export interface SearchOptions { /** the pattern is one of UstaPDF's own, not written by a user or a model: not checked for runaway repetition */ builtIn?: boolean; pages?: string; regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; /** stop after this many (no limit when left out) */ limit?: number; /** false: only as the page reads across, not each column by itself */ columns?: boolean }
 
 export async function searchText(engine: Engine | undefined, bytes: Uint8Array, query: string, o: SearchOptions = {}): Promise<SearchHit[] & { truncated?: boolean }> {
+  return findOnPages(engine, bytes, textFinder(query, o), o);
+}
+
+/** Everything a finder finds in the text of the pages, with the place of each match on its page. */
+export async function findOnPages<R extends Range>(engine: Engine | undefined, bytes: Uint8Array, find: (text: string) => R[], o: { pages?: string; limit?: number; columns?: boolean } = {}): Promise<(SearchHit & Omit<R, 'start' | 'end'>)[] & { truncated?: boolean }> {
   const e = needEngine(engine);
-  if (!query) throw new PdfToolError('Empty search query');
   const count = await e.pageCount(bytes);
-  const hits: SearchHit[] & { truncated?: boolean } = [];
-  const q = o.regex || o.caseSensitive ? query : fold(query);
-  let source = o.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  if (o.wholeWord) source = `(?<![\\p{L}\\p{N}])(?:${source})(?![\\p{L}\\p{N}])`;
-  const re = o.regex && !o.builtIn ? userRegex(source, o.caseSensitive ? 'gu' : 'giu') : new RegExp(source, o.caseSensitive ? 'gu' : 'giu');
+  const hits: (SearchHit & Omit<R, 'start' | 'end'>)[] & { truncated?: boolean } = [];
   // the page content is read only for pages that have a match
   let doc: Awaited<ReturnType<typeof load>> | undefined | null;
   const glyphsOf = async (page: number): Promise<PageGlyphs | undefined> => {
@@ -146,14 +189,20 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
   pages: for (const i of parsePages(o.pages, count)) {
     const pt = await e.pageText(bytes, i + 1);
     const idx = indexPage(pt);
-    const hay = o.caseSensitive ? idx.full : fold(idx.full);
     let pg: PageGlyphs | undefined | null = null;
-    const found = o.matcher ? o.matcher(hay) : [...hay.matchAll(re)].filter((m) => m[0]).map((m) => ({ start: m.index!, end: m.index! + m[0].length }));
-    for (const { start: s, end } of found) {
-      const text = idx.full.slice(s, end);
+    const found = find(idx.full).map((r) => ({ r, idx, parts: partsFor(pt, idx, r.start, r.end), from: r.start }));
+    const taken = new Map<number, { a: number; b: number }[]>();
+    const cols = o.columns !== false ? columnsOf(pt) : [];
+    if (cols.length) for (const f of found) for (const p of f.parts) taken.set(p.item, [...taken.get(p.item) ?? [], p]);
+    for (const col of cols) for (const r of find(col.full)) {
+      const parts = partsFor(pt, col, r.start, r.end);
+      const known = parts.every((p) => taken.get(p.item)?.some((q) => q.a <= p.a && q.b >= p.b));
+      if (!known && parts.length) found.push({ r, idx: col, parts, from: idx.map.findIndex((m) => m.item === parts[0].item && m.offset === parts[0].a) });
+    }
+    for (const { r: { start: a, end: b, ...more }, idx: src, parts, from: s } of found.sort((x, y) => x.from - y.from)) {
+      const text = src.full.slice(a, b), end = s + b - a;
       if (o.limit !== undefined && hits.length >= o.limit) { hits.truncated = true; break pages; }
       if (pg === null) pg = await glyphsOf(i + 1);
-      const parts = partsFor(idx, s, end);
       let exact = parts.length > 0;
       const rects = parts.map((p) => {
         const est = estimate(pt, p, e.measureText?.bind(e));
@@ -162,8 +211,9 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
         return { x: Math.round(g.x0 * 10) / 10, y: est.y, width: Math.round((g.x1 - g.x0) * 10) / 10, height: est.height };
       });
       hits.push({
+        ...more,
         page: i + 1, text,
-        context: idx.full.slice(Math.max(0, s - 40), Math.min(idx.full.length, end + 40)).replace(/\s+/g, ' '),
+        context: src.full.slice(Math.max(0, a - 40), Math.min(src.full.length, b + 40)).replace(/\s+/g, ' '),
         rects, exact,
         runs: parts.map((p) => { const it = pt.items[p.item]; return { x: it.x, y: it.y, width: it.width, height: it.height }; }),
         baselines: parts.map((p) => pt.items[p.item].baseline),
@@ -176,81 +226,9 @@ export async function searchText(engine: Engine | undefined, bytes: Uint8Array, 
 
 /* ------------------------------------------------------------------ sensitive data */
 
-const luhn = (digits: string) => {
-  let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    let d = Number(digits[digits.length - 1 - i]);
-    if (i % 2) { d *= 2; if (d > 9) d -= 9; }
-    sum += d;
-  }
-  return sum % 10 === 0;
-};
-const tckn = (s: string) => {
-  if (!/^[1-9]\d{10}$/.test(s)) return false;
-  const d = s.split('').map(Number);
-  const d10 = ((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10;
-  const d11 = d.slice(0, 10).reduce((a, b) => a + b, 0) % 10;
-  return ((d10 + 10) % 10) === d[9] && d11 === d[10];
-};
-const iban = (s: string) => {
-  const t = s.replace(/\s+/g, '').toUpperCase();
-  if (t.length < 15 || t.length > 34) return false;
-  const r = (t.slice(4) + t.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
-  let mod = 0;
-  for (const ch of r) mod = (mod * 10 + Number(ch)) % 97;
-  return mod === 1;
-};
-
-export const SENSITIVE_PATTERNS: Record<string, { regex: string; validate?: (s: string) => boolean; label: string }> = {
-  email: { regex: '(?<![\\p{L}\\p{N}._%+-])[\\p{L}\\p{N}._%+-]{1,64}@[\\p{L}\\p{N}.-]{1,253}\\.[a-z]{2,24}', label: 'E-mail address' },
-  phone: { regex: '(?<!\\d)(?:\\+\\d{1,3}[ \\t.-]?)?(?:\\(?\\d{2,4}\\)?[ \\t.-]?){2,4}\\d{2,4}(?!\\d)', validate: (s) => s.replace(/\D/g, '').length >= 10 && s.replace(/\D/g, '').length <= 13, label: 'Phone number' },
-  tckn: { regex: '(?<!\\d)[1-9]\\d{10}(?!\\d)', validate: tckn, label: 'T.C. Kimlik No' },
-  iban: { regex: '\\b[a-z]{2}\\d{2}(?:[ \\t]?[a-z0-9]{4}){2,7}(?:[ \\t]?[a-z0-9]{1,4})?\\b', validate: iban, label: 'IBAN' },
-  creditCard: { regex: '(?<!\\d)(?:\\d[ -]?){13,19}(?!\\d)', validate: (s) => luhn(s.replace(/\D/g, '')), label: 'Payment card number' },
-  ipAddress: { regex: '\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\b', label: 'IP address' },
-  date: { regex: '\\b\\d{1,2}[./-]\\d{1,2}[./-](?:19|20)\\d{2}\\b', label: 'Date' },
-};
-
-/**
- * Every valid value in a text, for a pattern that has a check (checksum, digit count). A pattern alone takes as
- * much as it can, so two numbers written one after the other come out as one invalid match and neither is found.
- * Here each place a value can begin is tried with every place it can end, longest first, and the first that
- * passes the check is taken.
- */
-function validMatches(hay: string, pattern: string, validate: (s: string) => boolean): { start: number; end: number }[] {
-  const whole = new RegExp(`^(?:${pattern})$`, 'iu');
-  const alnum = /[\p{L}\p{N}]/u;
-  const starts: number[] = [], ends: number[] = [];
-  for (let i = 0; i < hay.length; i++) {
-    const c = hay[i], prev = hay[i - 1] ?? ' ', next = hay[i + 1] ?? ' ';
-    if ((alnum.test(c) || c === '(' || c === '+') && !alnum.test(prev)) starts.push(i);
-    if ((alnum.test(c) || c === ')') && !alnum.test(next)) ends.push(i + 1);
-  }
-  const out: { start: number; end: number }[] = [];
-  let from = 0, lo = 0;
-  for (const s of starts) {
-    if (s < from) continue;
-    while (lo < ends.length && ends[lo] <= s) lo++;
-    let hi = lo;
-    while (hi < ends.length && ends[hi] - s <= 64 && !hay.slice(s, ends[hi]).includes('\n')) hi++;
-    for (let k = hi - 1; k >= lo; k--) {
-      const t = hay.slice(s, ends[k]);
-      if (whole.test(t) && validate(t)) { out.push({ start: s, end: ends[k] }); from = ends[k]; break; }
-    }
-  }
-  return out;
-}
-
-export async function findSensitive(engine: Engine | undefined, bytes: Uint8Array, kinds: string[] = ['email', 'phone', 'tckn', 'iban', 'creditCard'], pages?: string): Promise<(SearchHit & { kind: string })[]> {
-  const out: (SearchHit & { kind: string })[] = [];
-  for (const k of kinds) {
-    const p = SENSITIVE_PATTERNS[k];
-    if (!p) throw new PdfToolError(`Unknown kind "${k}". Known: ${Object.keys(SENSITIVE_PATTERNS).join(', ')}`);
-    const v = p.validate;
-    for (const h of await searchText(engine, bytes, p.regex, { regex: true, builtIn: true, pages, matcher: v ? (hay) => validMatches(hay, p.regex, v) : undefined })) out.push({ ...h, kind: k });
-  }
-  // drop a hit that lies inside a longer hit of another kind (a phone number inside an IBAN): same place, not same text
-  return out.filter((h, i) => !out.some((o, j) => j !== i && o.page === h.page && o.start <= h.start && o.end >= h.end && o.end - o.start > h.end - h.start));
+export async function findSensitive(engine: Engine | undefined, bytes: Uint8Array, kinds: readonly string[] = DEFAULT_KINDS, pages?: string): Promise<(SearchHit & { kind: string })[]> {
+  findKinds('', kinds); // an unknown kind is an error, also in a document without text
+  return findOnPages(engine, bytes, (t) => findKinds(t, kinds), { pages });
 }
 
 /* ------------------------------------------------------------------ raster replacement (redaction, compression) */
@@ -291,6 +269,7 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
   const doc = await load(bytes);
   const ctx = doc.context;
   const done = new Set<string>();
+  const old = [...pages.keys()].flatMap((i) => contentRefs(doc, doc.getPage(i).node));
   for (const [i, ro] of pages) {
     let img;
     if (ro.adjust && engine.renderPixels && engine.encodePixels) {
@@ -323,6 +302,7 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
     doc.catalog.delete(PDFName.of('Metadata'));
   }
   // the old page streams, fonts and images are now unreferenced: drop them from the file
+  dropContent(doc, old);
   collectGarbage(doc);
   return save(doc);
 }
@@ -468,9 +448,10 @@ function applyRemoval(doc: Awaited<ReturnType<typeof load>>, pageIndex: number, 
 /**
  * Has the removal done what it must, and nothing else? Looked at in the picture of the page before the
  * areas are painted: every area is one flat colour (nothing is left to read under the paint), and outside
- * the areas and the removed letters the page looks as it did.
+ * the areas and the removed letters the page looks as it did. beside: where strokes of the next lines
+ * reach into an area (their letters stay in the page, so what is seen there is theirs).
  */
-function removalHolds(before: PagePixels, after: PagePixels, rects: Rect[], cleared: Rect[]): string | undefined {
+function removalHolds(before: PagePixels, after: PagePixels, rects: Rect[], cleared: Rect[], beside: Rect[] = []): string | undefined {
   if (before.width !== after.width || before.height !== after.height) return 'the page changed size';
   const { width: W, height: H, scale } = after;
   const span = (r: Rect, grow: number) => ({
@@ -484,8 +465,10 @@ function removalHolds(before: PagePixels, after: PagePixels, rects: Rect[], clea
     let bk = 0, best = -1;
     for (const [k, n] of counts) if (n > best) { best = n; bk = k; }
     const bg = [((bk >> 10) & 31) * 8 + 4, ((bk >> 5) & 31) * 8 + 4, (bk & 31) * 8 + 4];
+    const theirs = beside.filter((b) => touches(b, r.x, r.y, r.x + r.width, r.y + r.height)).map((b) => span(b, 0.5));
     for (let y = s.y0; y < s.y1; y++) for (let x = s.x0; x < s.x1; x++) {
       const i = (y * W + x) * 4;
+      if (theirs.some((b) => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1)) continue;
       if (Math.abs(after.data[i] - bg[0]) + Math.abs(after.data[i + 1] - bg[1]) + Math.abs(after.data[i + 2] - bg[2]) > 36) return 'something is still drawn in the area';
     }
   }
@@ -524,15 +507,18 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
   }
   if (!byPage.size) throw new PdfToolError('Nothing to redact');
   let grown = 0, open = 0;
-  const all = new Map<number, Rect[]>();
+  const all = new Map<number, Rect[]>(), beside = new Map<number, Rect[]>();
   for (const [i, p] of byPage) {
     const rects = [...p.given];
     if (p.text.length) {
       // text: the box is fitted to what is drawn there, so that no stroke of it stays outside
       if (!e.renderPixels) throw new PdfToolError('Redacting text needs pixel rendering, which is not available here', { next: 'give the areas to remove as rects (areas) instead' });
       const px = await e.renderPixels(bytes, i + 1, { dpi, annotations: true, maxPixels: 6000 });
+      const lines = (await e.pageText(bytes, i + 1)).items;
       for (const r of p.text) {
-        const g = fitToInk(px, r);
+        const room = roomFor(r, lines);
+        if (room.beside.length) beside.set(i, [...(beside.get(i) ?? []), ...room.beside]);
+        const g = fitToInk(px, r, room);
         if (g.grew) grown++;
         if (g.open) open++;
         rects.push(g.rect);
@@ -560,7 +546,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
         try {
           const before = await e.renderPixels(bytes, i + 1, { dpi: 110, annotations: true, maxPixels: 6000 });
           const after = await e.renderPixels(trialBytes, i + 1, { dpi: 110, annotations: true, maxPixels: 6000 });
-          bad = removalHolds(before, after, all.get(i)!, plan.cleared);
+          bad = removalHolds(before, after, all.get(i)!, plan.cleared, beside.get(i));
         } catch { bad = 'the result could not be checked'; }
         if (bad) { why.set(i, bad); plans.delete(i); }
       }
@@ -568,6 +554,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
     if (plans.size) {
       const doc = await load(bytes);
       const done = new Set<string>();
+      const old = [...plans.keys()].flatMap((i) => contentRefs(doc, doc.getPage(i).node));
       for (const [i, plan] of plans) { applyRemoval(doc, i, plan, all.get(i)!); done.add(doc.getPage(i).ref.toString()); }
       pruneOrphanFields(doc);
       scrubStructure(doc, done);
@@ -576,6 +563,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
         for (const k of ['Title', 'Author', 'Subject', 'Keywords']) info.delete(PDFName.of(k));
         doc.catalog.delete(PDFName.of('Metadata'));
       }
+      dropContent(doc, old);
       collectGarbage(doc);
       out = await save(doc);
     }
@@ -585,22 +573,83 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
   return { bytes: out, pages: sorted(all.keys()), grown, open, pictures: sorted(why.keys()).map((page) => ({ page, why: why.get(page - 1)! })) };
 }
 
+/** Take what lies outside the visible part out of cropped pages. pages: those where something was there. */
+export async function dropOutside(engine: Engine | undefined, bytes: Uint8Array, pages?: string): Promise<{ bytes: Uint8Array; pages: number[] }> {
+  const e = needEngine(engine);
+  const doc = await load(bytes);
+  // the whole sheet is looked at, with the strips around the visible part as the areas
+  const crops = new Map<number, { crop: [number, number, number, number]; seen: Rect; height: number }>(), areas: RedactArea[] = [];
+  for (const i of uniqueSorted(parsePages(pages, doc.getPageCount()))) {
+    const page = doc.getPage(i), c = page.getCropBox(), m = page.getMediaBox();
+    if (c.x <= m.x + 0.01 && c.y <= m.y + 0.01 && c.x + c.width >= m.x + m.width - 0.01 && c.y + c.height >= m.y + m.height - 0.01) continue;
+    page.setCropBox(m.x, m.y, m.width, m.height);
+    const f = pageFrame(page), a = f.toVisual(c.x, c.y), b = f.toVisual(c.x + c.width, c.y + c.height);
+    const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    crops.set(i, { crop: [c.x, c.y, c.width, c.height], seen: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, height: f.height });
+    const strips = [{ x: 0, y: 0, width: f.width, height: y0 }, { x: 0, y: y1, width: f.width, height: f.height - y1 }, { x: 0, y: y0, width: x0, height: y1 - y0 }, { x: x1, y: y0, width: f.width - x1, height: y1 - y0 }];
+    areas.push({ page: i + 1, rects: strips.filter((r) => r.width > 0.5 && r.height > 0.5) });
+  }
+  const real = areas.filter((a) => a.rects.length);
+  if (!real.length) return { bytes, pages: [] };
+  const r = await redact(e, await save(doc), real, 200, { metadata: false });
+  const done = await load(r.bytes);
+  const pictures = new Set(r.pictures.map((p) => p.page - 1));
+  for (const [i, { crop, seen, height }] of crops) {
+    // a page that became a picture is laid out anew: upright, from its lower left corner
+    if (pictures.has(i)) done.getPage(i).setCropBox(seen.x, height - seen.y - seen.height, seen.width, seen.height);
+    else done.getPage(i).setCropBox(...crop);
+  }
+  return { bytes: await save(done), pages: r.pages };
+}
+
 /** An area to redact. text: the rects are boxes of text found by search; they are fitted to the ink before painting. */
 export interface RedactArea { page: number; rects: Rect[]; text?: boolean }
 
+/** Refuses a document of which a page cannot be read for writing. */
+export async function checkRedactable(engine: Engine | undefined, bytes: Uint8Array) {
+  checkPages(await loadToRead(bytes), engine ? await engine.pageCount(bytes) : undefined);
+}
+
 /** What to remove for a search hit: its measured boxes, or the whole runs it lies in when it could not be measured. */
 export const redactRects = (h: SearchHit): Rect[] => (h.exact ? h.rects : h.runs);
+
+/**
+ * How far the box of a text may reach up and down without taking letters of the lines beside it. A "ğ" of the
+ * line above comes down to the capitals of this one, so following the ink alone runs on into that line.
+ * The box may cover the strokes that hang in between, not the letters themselves.
+ */
+function roomFor(r: Rect, items: PageText['items']): { top?: number; bottom?: number; beside: Rect[] } {
+  const near = items.filter((t) => t.baseline !== undefined && t.str.trim() && t.x < r.x + r.width && t.x + t.width > r.x);
+  const mid = r.y + r.height / 2;
+  const off = (t: (typeof near)[number]) => Math.abs(t.y + t.height / 2 - mid);
+  const own = near.slice().sort((a, b) => off(a) - off(b))[0];
+  if (!own || off(own) > own.height * 0.6) return { beside: [] };
+  let top: number | undefined, bottom: number | undefined;
+  const beside: Rect[] = [];
+  for (const t of near) {
+    const d = t.baseline! - own.baseline!, s = t.fontSize;
+    if (Math.abs(d) < own.fontSize * 0.5) continue; // the same line (an index or exponent moves with it)
+    if (d < 0) { top = Math.max(top ?? -Infinity, t.baseline! + s * 0.06); beside.push({ x: t.x - 1, y: t.baseline!, width: t.width + 2, height: s * 0.34 }); }
+    else { bottom = Math.min(bottom ?? Infinity, t.baseline! - s * 0.57); beside.push({ x: t.x - 1, y: t.baseline! - s * 1.1, width: t.width + 2, height: s * 0.55 }); }
+  }
+  // lines set over each other: the text itself comes first
+  if (top !== undefined) top = Math.min(top, own.baseline! - own.fontSize * 0.6);
+  if (bottom !== undefined) bottom = Math.max(bottom, own.baseline! + own.fontSize * 0.05);
+  return { top, bottom, beside };
+}
 
 /**
  * Grow a text box until no ink touches its edges: descenders, accents and strokes that reach past the
  * box the text extraction reports. Each side stops at the first clear row or column, or after one box
  * height (text set so tight that the lines touch); `open` says ink was still there when it stopped.
  */
-export function fitToInk(px: PagePixels, r: Rect): { rect: Rect; grew: boolean; open: boolean } {
+export function fitToInk(px: PagePixels, r: Rect, room: { top?: number; bottom?: number; beside?: Rect[] } = {}): { rect: Rect; grew: boolean; open: boolean } {
   const { width: W, height: H, data, scale, region } = px;
   const clampX = (v: number) => Math.min(W, Math.max(0, v)), clampY = (v: number) => Math.min(H, Math.max(0, v));
   let x0 = clampX(Math.floor((r.x - region.x) * scale)), x1 = clampX(Math.ceil((r.x + r.width - region.x) * scale));
   let y0 = clampY(Math.floor((r.y - region.y) * scale)), y1 = clampY(Math.ceil((r.y + r.height - region.y) * scale));
+  const minY = room.top === undefined ? 0 : clampY(Math.ceil((room.top - region.y) * scale)), maxY = room.bottom === undefined ? H : clampY(Math.floor((room.bottom - region.y) * scale));
+  if (minY < maxY) { y0 = Math.max(y0, minY); y1 = Math.min(y1, maxY); }
   if (x1 <= x0 || y1 <= y0) return { rect: r, grew: false, open: false };
   // background: the most frequent colour in and just around the box
   const counts = new Map<number, number>();
@@ -614,21 +663,23 @@ export function fitToInk(px: PagePixels, r: Rect): { rect: Rect; grew: boolean; 
   const bg = [((bk >> 10) & 31) * 8 + 4, ((bk >> 5) & 31) * 8 + 4, (bk & 31) * 8 + 4];
   const ink = (x: number, y: number) => { const i = (y * W + x) * 4; return Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) > 30; };
   const row = (y: number) => { for (let x = x0; x < x1; x++) if (ink(x, y)) return true; return false; };
-  const col = (x: number) => { for (let y = y0; y < y1; y++) if (ink(x, y)) return true; return false; };
+  // strokes of the lines above and below say nothing about where this text ends sideways
+  const others = (room.beside ?? []).map((b) => ({ x0: (b.x - region.x) * scale, x1: (b.x + b.width - region.x) * scale, y0: (b.y - region.y) * scale - 1, y1: (b.y + b.height - region.y) * scale + 1 })).filter((b) => b.y1 > y0 - 1 && b.y0 < y1 + 1);
+  const col = (x: number) => { for (let y = y0; y < y1; y++) if (ink(x, y) && !others.some((b) => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1)) return true; return false; };
   const capV = Math.max(Math.round((y1 - y0) * 1.0), Math.round(4 * scale)), capH = Math.max(2, Math.round((y1 - y0) * 0.15));
   const start = [x0, y0, x1, y1];
   let open = false;
   for (let again = true; again;) {
     again = false;
-    if (y0 > 0 && row(y0 - 1)) { if (start[1] - y0 < capV) { y0--; again = true; } else open = true; }
-    if (y1 < H && row(y1)) { if (y1 - start[3] < capV) { y1++; again = true; } else open = true; }
+    if (y0 > minY && row(y0 - 1)) { if (start[1] - y0 < capV) { y0--; again = true; } else open = true; }
+    if (y1 < maxY && row(y1)) { if (y1 - start[3] < capV) { y1++; again = true; } else open = true; }
     if (x0 > 0 && col(x0 - 1)) { if (start[0] - x0 < capH) { x0--; again = true; } else open = true; }
     if (x1 < W && col(x1)) { if (x1 - start[2] < capH) { x1++; again = true; } else open = true; }
     if (open && !again) break;
   }
   const grew = x0 < start[0] || y0 < start[1] || x1 > start[2] || y1 > start[3];
   // one pixel more: the faint edge of a stroke is lighter than what counts as ink above
-  x0 = clampX(x0 - 1); y0 = clampY(y0 - 1); x1 = clampX(x1 + 1); y1 = clampY(y1 + 1);
+  x0 = clampX(x0 - 1); y0 = Math.max(Math.min(minY, y0), y0 - 1); x1 = clampX(x1 + 1); y1 = Math.min(Math.max(maxY, y1), y1 + 1);
   return { rect: { x: x0 / scale + region.x, y: y0 / scale + region.y, width: (x1 - x0) / scale, height: (y1 - y0) / scale }, grew, open };
 }
 

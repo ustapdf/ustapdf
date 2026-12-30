@@ -334,6 +334,11 @@ const fails = async (p: Promise<unknown>) => { try { await p; return undefined; 
 {
   const { hitAnnotation, resizeBox, polygonCloses, movable, resizable } = await import('../src/annot-hit');
   const { commentThreads, commentView, DEFAULT_VIEW } = await import('../src/comment-list');
+  {
+    const at = { page: 1, type: 'Text', rect: { x: 0, y: 0, width: 1, height: 1 } }, forms = ['ISPARTA ŞUBE', 'ısparta şube', 'Isparta s\u0327ube', 'İSPARTA ŞUBE'];
+    const list = forms.map((contents, index) => ({ ...at, index, contents }));
+    for (const text of forms) check(commentView(list, { ...DEFAULT_VIEW, text }, 'tr').length === 4, `the comment filter finds every form of ı, I, i and İ for “${text}”`);
+  }
   const box = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
   const spots = [
     { page: 1, index: 0, type: 'Square', rect: box(100, 100, 200, 100) },

@@ -2,6 +2,7 @@ import { allowsEverything, findRestrictions, restrictionsOf, type Restrictions }
 import { restrictedError } from './ops/common.js';
 import { withPermission } from './ops/seal.js';
 import { z } from 'zod';
+import { describeUnknown, editDistance, unknownArgs } from './argcheck.js';
 import { zipSync } from 'fflate';
 import type { Engine, Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
@@ -22,6 +23,8 @@ import * as forms from './ops/forms.js';
 import * as document from './ops/document.js';
 import * as convert from './ops/convert.js';
 import * as eng from './ops/engineOps.js';
+import { DEFAULT_KINDS, findKinds, KINDS, nameFinder, textFinder, type Range } from './ops/finders.js';
+import { clearElsewhere, findElsewhere, nothingUnseen, unseenPages, type ElsewhereResult, type Unseen } from './ops/elsewhere.js';
 import * as m3d from './ops/model3d.js';
 import * as structure from './ops/structure.js';
 import * as office from './ops/office.js';
@@ -135,7 +138,7 @@ export interface ToolImage { data: Uint8Array; mimeType: string }
 export interface ToolResult {
   /** short human/AI-readable outcome */
   text: string;
-  /** structured data (also returned as MCP structuredContent) */
+  /** structured data for the editor, the REST API and pipelines. An AI gets the text only: all it needs must be there */
   data?: unknown;
   images?: ToolImage[];
   isError?: boolean;
@@ -178,8 +181,8 @@ function tool<S extends z.ZodObject<any>>(def: ToolDef<S>): ToolDef<S> {
 
 const COORDS = 'Coordinates are PDF points (1/72 in) on the page as displayed: origin at the TOP-LEFT, y grows downward (same as render_page images; A4 is 595x842). Use render_page with grid=true, get_text_layout or search_text to find positions.';
 
-const doc = z.string().optional().describe('Document id (e.g. "d1") or file name. Default: the active document');
-const pagesSel = (d = 'all') => z.string().optional().describe(`Pages, 1-based: "all", "3", "1-3,7", "5-", "odd", "even", "last". Default: ${d}`);
+const doc = z.string().optional().describe('Document id or name (default: the active one)');
+const pagesSel = (d = 'all') => z.string().optional().describe(`e.g. "1-3,7", "5-", "odd", "last", "all" (default ${d})`);
 const pageNum = z.number().int().min(1).describe('1-based page number');
 const rect = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
 const color = z.string().optional().describe('Colour: "#rrggbb", "rgb(r,g,b)" or a name (red, blue, yellow, gray...)');
@@ -208,6 +211,68 @@ async function change(ctx: ToolContext, ref: string | undefined, label: string, 
   const d = await ctx.ws.mutate(ref, label, fn, ctx.origin);
   if (d.bytes === was) return { text: `✓ ${label} — nothing to do, the document is unchanged\n${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
   return { text: `✓ ${label}${extra ? ` — ${extra}` : ''}\n${describeDoc(ctx, d)} (undo available)`, data: ctx.ws.summary(d) };
+}
+
+const boxes = (rs: { x: number; y: number; width: number; height: number }[]) => rs.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('');
+const cutShort = (v: string, n = 80) => { const one = v.replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n)}…` : one; };
+
+const full = z.boolean().optional().describe('Everything in full length (default: a long answer is shortened)');
+/** A list for an answer. One that would be long is shortened: first the texts in it, then its end, and it says so. */
+function shortList<T>(list: T[], line: (x: T, cut: (s: string) => string) => string, all?: boolean, room = 8000): string {
+  const whole = list.map((x) => line(x, (s) => s)).join('\n');
+  if (all || whole.length <= room) return whole;
+  const out: string[] = [];
+  let used = 0;
+  for (const x of list) { const l = line(x, (s) => cutShort(s, 100)); if (used + l.length > room) break; out.push(l); used += l.length + 1; }
+  return `${out.join('\n')}\n… ${out.length < list.length ? `${list.length - out.length} more, and ` : ''}long texts are shortened (full=true gives everything)`;
+}
+
+/** Pages that a search through the text misses: "nothing found" there says nothing. */
+async function unseen(ctx: ToolContext, bytes: Uint8Array, pages?: string): Promise<Unseen> {
+  const e = needEngine(ctx);
+  try { return await unseenPages(bytes, pages, async (p) => !(await e.pageText(bytes, p)).text.trim()); } catch { return nothingUnseen(); }
+}
+/** pictures: also name the pictures on pages with text; "where" gives their places, to redact them. */
+function unseenNote(u: Unseen, done = 'searched', pictures?: 'short' | 'where'): string {
+  return (u.scans.length ? `\n⚠ Page(s) ${cutShort(scan.pageRanges(u.scans))} have no readable text (a scan or picture): NOT ${done}. Run ocr on them first, then try again.` : '')
+    + (u.cropped.length ? `\n⚠ Page(s) ${cutShort(scan.pageRanges(u.cropped))} are cropped, with text outside the visible part: it is still in the file and was NOT ${done} (crop_pages remove=true takes it out).` : '')
+    + (pictures && u.pictures.length ? `\n⚠ Picture(s) on page(s) ${cutShort(scan.pageRanges([...new Set(u.pictures.map((p) => p.page))]))}: writing inside them (a copied identity card, a stamp) was NOT ${done}.${pictures === 'where' ? ` Look with render_page and redact what must go with areas: ${u.pictures.slice(0, 12).map((p) => `p${p.page} ${boxes([p])}`).join(', ')}${u.pictures.length > 12 ? ` and ${u.pictures.length - 12} more` : ''}` : ' Look with render_page.'}` : '');
+}
+
+const beside = async (bytes: Uint8Array, find: (t: string) => Range[], pages?: string) => {
+  const files = await document.listAttachments(bytes).catch(() => []);
+  return findElsewhere(bytes, find, pages, files.map((x) => x.name));
+};
+function elsewhereNote(e: ElsewhereResult, head: string): string {
+  const line = (x: ElsewhereResult['found'][number]) => `  ${x.where}${x.page ? ` p${x.page}` : ''}: ${cutShort(x.text)}`;
+  return (e.found.length ? `\n${head}:\n${e.found.slice(0, 30).map(line).join('\n')}${e.found.length > 30 ? `\n  … ${e.found.length - 30} more` : ''}` : '')
+    + (e.attachments ? `\n⚠ ${e.attachments} attached file(s) stay and are not searched${e.files.length ? ` (the name of ${e.files.slice(0, 5).map((n) => `"${n}"`).join(', ')} matches)` : ''}: remove_attachments or sanitize takes them out.` : '');
+}
+
+/** The bookmarks of a document as they are for some of its pages, put at a new place. */
+function bookmarksFor(items: document.OutlineItem[], idx: number[], offset: number): document.OutlineItem[] {
+  return items.flatMap((it) => {
+    const children = bookmarksFor(it.children ?? [], idx, offset);
+    const at = it.page === null ? -1 : idx.indexOf(it.page - 1);
+    if (at < 0 && it.page !== null) return children; // its page is not taken: what hangs below it moves up
+    return it.page === null && !children.length ? [] : [{ title: it.title, page: at < 0 ? null : offset + at + 1, ...(children.length ? { children } : {}) }];
+  });
+}
+/** Joined or extracted pages are a new document: bring along the bookmarks (and attached files) that belong to them. */
+async function carryAlong(out: Uint8Array, srcs: { name: string; bytes: Uint8Array; pages?: string }[], files: boolean): Promise<{ bytes: Uint8Array; note: string }> {
+  let offset = 0, attached = 0, left = 0;
+  const marks: document.OutlineItem[] = [];
+  const add: { name: string; bytes: Uint8Array; description?: string }[] = [];
+  for (const s of srcs) {
+    const idx = parsePages(s.pages, (await document.getInfo(s.bytes)).pageCount);
+    marks.push(...bookmarksFor(await document.getOutline(s.bytes), idx, offset));
+    offset += idx.length;
+    for (const a of await document.listAttachments(s.bytes)) { if (files) add.push({ ...a, bytes: await document.getAttachment(s.bytes, a.name) }); else left++; }
+  }
+  if (marks.length) out = await document.setOutline(out, marks);
+  for (const a of add) { out = await document.addAttachment(out, a.bytes, a.name, { description: a.description }); attached++; }
+  const notes = [marks.length && 'bookmarks kept', attached && `${attached} attached file(s) kept`, left && `${left} attached file(s) of the original not taken along`].filter(Boolean);
+  return { bytes: out, note: notes.length ? `\n${notes.join(' · ')}` : '' };
 }
 
 function needFiles(ctx: ToolContext): FileHost {
@@ -625,7 +690,7 @@ export const tools: ToolDef[] = [
       return {
         text: [
           found.length ? `"${a.query}": ${total} match(es) in ${found.length} of ${paths.length} file(s)${all.length > paths.length ? ` (${all.length - paths.length} more files not searched)` : ''}:` : `"${a.query}" was not found in ${paths.length} file(s).`,
-          ...found.slice(0, 40).map((x) => `${f.basename(x.file)} (${x.count})\n${x.hits.map((h) => `  p${h.page}: … ${h.context} …`).join('\n')}`),
+          ...found.slice(0, 40).map((x) => `${x.file} (${x.count})\n${x.hits.map((h) => `  p${h.page}: … ${h.context} …`).join('\n')}`),
           found.length > 40 ? `… and ${found.length - 40} more files` : '',
           failed.length ? `Could not be read: ${failed.slice(0, 10).map((x) => `${f.basename(x.file)} (${x.error})`).join('; ')}${failed.length > 10 ? '…' : ''}` : '',
         ].filter(Boolean).join('\n'),
@@ -717,7 +782,9 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
       const res = await eng.extractText(ctx.engine, d.bytes, a.pages);
-      const joined = res.map((p) => `--- page ${p.page} ---\n${p.text || '[no text layer: image-only page, try ocr]'}`).join('\n\n');
+      const none = res.some((p) => !p.text) ? await unseen(ctx, d.bytes, a.pages) : nothingUnseen();
+      const why = (p: number) => (none.scans.includes(p) ? '[no text layer: image-only page, try ocr]' : none.cropped.includes(p) ? '[no text in the visible part; the page is cropped and has text outside it, still in the file]' : '[empty page]');
+      const joined = res.map((p) => `--- page ${p.page} ---\n${p.text || why(p.page)}`).join('\n\n');
       return { text: clip(joined, a.maxChars ?? 60000), data: { pages: res.map((p) => ({ page: p.page, chars: p.text.length })) } };
     },
   }),
@@ -739,7 +806,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'search_text', title: 'Search text', category: 'inspect', needsEngine: true,
     description: `Find text (plain or regex, case-insensitive by default, Turkish-i tolerant). Returns page, context and rects you can pass to highlight/redact/link tools. ${COORDS}`,
-    input: z.object({ doc, query: z.string(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), pages: pagesSel(), limit: z.number().int().min(1).max(2000).optional() }),
+    input: z.object({ doc, query: z.string(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), pages: pagesSel(), limit: z.number().int().min(1).max(2000).optional().describe('Stop after this many matches') }),
     annotations: { readOnly: true, idempotent: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
@@ -747,11 +814,12 @@ export const tools: ToolDef[] = [
       const hits = await eng.searchText(ctx.engine, d.bytes, a.query, { ...a, limit });
       const byPage = new Map<number, number>();
       hits.forEach((h) => byPage.set(h.page, (byPage.get(h.page) ?? 0) + 1));
+      const skipped = await unseen(ctx, d.bytes, a.pages);
       return {
-        text: hits.length
-          ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more in data` : '') + (hits.truncated ? `\n⚠ Stopped at ${limit} matches: there are more. Raise limit or narrow pages to see them.` : '')
-          : 'No matches.',
-        data: { count: hits.length, truncated: !!hits.truncated, hits: hits.map(({ runs, baselines, start, end, ...h }) => h) },
+        text: (hits.length
+          ? `${hits.length} match(es) on page(s) ${[...byPage].map(([p, n]) => `${p}(${n})`).join(', ')}:\n` + hits.slice(0, 60).map((h, i) => `${i + 1}. p${h.page} "${h.text}" … ${h.context} … @${h.rects.map((r) => `[${r.x},${r.y},${r.width}x${r.height}]`).join('')}`).join('\n') + (hits.length > 60 ? `\n… ${hits.length - 60} more (give pages to see them)` : '') + (hits.truncated ? `\n⚠ Stopped at ${limit} matches: there are more. Raise limit or narrow pages to see them.` : '')
+          : 'No matches.') + unseenNote(skipped, 'searched', hits.length ? undefined : 'short'),
+        data: { count: hits.length, truncated: !!hits.truncated, unseen: skipped, hits: hits.map(({ runs, baselines, start, end, ...h }) => h) },
       };
     },
   }),
@@ -780,25 +848,32 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'find_sensitive_data', title: 'Find personal data', category: 'security', needsEngine: true,
-    description: 'Detect personal/sensitive data (validated): e-mail, phone, T.C. Kimlik No (checksum), IBAN (mod-97), payment cards (Luhn), IP addresses, dates. Returns rects ready for redact.',
-    input: z.object({ doc, kinds: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional().describe('Default: email, phone, tckn, iban, creditCard'), pages: pagesSel() }),
+    description: 'Find personal data: e-mail, phone, T.C. Kimlik No and tax number (checksum), IBAN, payment cards, passport and identity card numbers, and names, addresses and birth dates where a label announces them ("Adı Soyadı: …"). Also in comments, form fields and bookmarks. Names inside running text are NOT found: read the page with get_text and give them to redact as names.',
+    input: z.object({ doc, kinds: z.array(z.enum(KINDS)).optional().describe('Default: all but plate, ipAddress, date'), pages: pagesSel() }),
     annotations: { readOnly: true },
     async run(a, ctx) {
-      const d = ctx.ws.get(a.doc);
-      const hits = await eng.findSensitive(ctx.engine, d.bytes, a.kinds, a.pages);
-      return { text: hits.length ? `${hits.length} item(s):\n` + hits.map((h) => `p${h.page} ${h.kind}: ${h.text}`).join('\n') : 'No sensitive data found.', data: { hits } };
+      const d = ctx.ws.get(a.doc), kinds = a.kinds ?? DEFAULT_KINDS;
+      const hits = await eng.findSensitive(ctx.engine, d.bytes, kinds, a.pages);
+      const skipped = await unseen(ctx, d.bytes, a.pages);
+      const other = await beside(d.bytes, (t) => findKinds(t, kinds), a.pages);
+      const text = (hits.length ? `${hits.length} item(s):\n` + hits.slice(0, 200).map((h) => `p${h.page} ${h.kind}: ${cutShort(h.text)} @${boxes(h.rects)}`).join('\n') + (hits.length > 200 ? `\n… ${hits.length - 200} more (give pages to see them; redact sensitive=[…] takes them all)` : '') : 'No personal data of these kinds in the text of the pages.')
+        + elsewhereNote(other, 'Also beside the text (redact clears these too)') + unseenNote(skipped, 'searched', 'where')
+        + (kinds.includes('name') ? '\nNames and addresses in running text are not in this list: read it with get_text.' : '');
+      return { text, data: { hits: hits.map(({ runs, baselines, start, end, ...h }) => h), elsewhere: other.found, files: other.files, unseen: skipped } };
     },
   }),
   tool({
     name: 'compare_documents', title: 'Compare documents', category: 'inspect', needsEngine: true,
     description: 'Text diff between two PDFs (open documents or file paths): added / removed lines with page numbers.',
-    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)') }),
+    input: z.object({ a: z.string().describe('First document (id/name/path)'), b: z.string().describe('Second document (id/name/path)'), full }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const A = await pdfSource(ctx, a.a), B = await pdfSource(ctx, a.b);
       for (const s of [A, B]) if ((await findRestrictions(s.bytes))?.copying === false) throw restrictedError(`"${s.name}" is restricted: its author does not allow copying its content`);
       const r = await eng.compareText(ctx.engine, A.bytes, B.bytes);
-      return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + r.changes.slice(0, 150).map((c) => `${c.op} [${c.page}] ${c.text}`).join('\n'), data: r };
+      const blind = await Promise.all([A, B].map(async (s) => ({ name: s.name, note: unseenNote(await unseen(ctx, s.bytes), 'compared') })));
+      const notes = blind.filter((x) => x.note).map((x) => `\n${x.name}:${x.note}`).join('') && `${blind.filter((x) => x.note).map((x) => `\n${x.name}:${x.note}`).join('')}\ncompare_visual compares such pages by their picture.`;
+      return { text: `${A.name} → ${B.name}: +${r.added} / -${r.removed} lines, ${r.unchanged} unchanged\n` + shortList(r.changes, (c, cut) => `${c.op} [${c.page}] ${cut(c.text)}`, a.full) + notes, data: r };
     },
   }),
 
@@ -806,11 +881,12 @@ export const tools: ToolDef[] = [
   tool({
     name: 'merge_documents', title: 'Merge PDFs', category: 'pages',
     description: 'Combine documents (open docs or file paths), optionally choosing pages from each, into a NEW document which becomes active.',
-    input: z.object({ sources: z.array(z.object({ doc: z.string().describe('id, name or path'), pages: z.string().optional() })).min(1), name: z.string().optional() }),
+    input: z.object({ sources: z.array(z.object({ doc: z.string().describe('id, name or path'), pages: z.string().optional() })).min(1), name: z.string().optional().describe('Name of the new document') }),
     async run(a, ctx) {
       const srcs = await Promise.all(a.sources.map(async (s) => ({ ...(await pdfSource(ctx, s.doc)), pages: s.pages })));
-      const d = await ctx.ws.add(await pages.merge(srcs), a.name ?? 'merged.pdf', { origin: ctx.origin });
-      return { text: `Merged ${srcs.map((s) => s.name).join(' + ')} → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+      const x = await carryAlong(await pages.merge(srcs), srcs, true);
+      const d = await ctx.ws.add(x.bytes, a.name ?? 'merged.pdf', { origin: ctx.origin });
+      return { text: `Merged ${srcs.map((s) => s.name).join(' + ')} → ${describeDoc(ctx, d)}${x.note}`, data: ctx.ws.summary(d) };
     },
   }),
   tool({
@@ -819,14 +895,15 @@ export const tools: ToolDef[] = [
     input: z.object({ doc, pages: z.string(), name: z.string().optional() }),
     async run(a, ctx) {
       const src = ctx.ws.get(a.doc);
-      const d = await ctx.ws.add(await pages.extractPages(src.bytes, a.pages), a.name ?? `${baseName(src.name)} p${a.pages.replace(/[^\w-]+/g, '_')}.pdf`, { origin: ctx.origin });
-      return { text: `Extracted → ${describeDoc(ctx, d)}`, data: ctx.ws.summary(d) };
+      const x = await carryAlong(await pages.extractPages(src.bytes, a.pages), [{ name: src.name, bytes: src.bytes, pages: a.pages }], false);
+      const d = await ctx.ws.add(x.bytes, a.name ?? `${baseName(src.name)} p${a.pages.replace(/[^\w-]+/g, '_')}.pdf`, { origin: ctx.origin });
+      return { text: `Extracted → ${describeDoc(ctx, d)}${x.note}`, data: ctx.ws.summary(d) };
     },
   }),
   tool({
     name: 'split_document', title: 'Split PDF', category: 'pages',
     description: 'Split into several NEW documents: by ranges ["1-3","4-10"], every N pages, one per page, at the bookmarks (one part per bookmark of the given level, named after it) or by file size (as many pages per part as fit under maxMb). With outputDir (and file access) the parts are also written to disk.',
-    input: z.object({ doc, mode: z.enum(['ranges', 'every', 'single', 'bookmarks', 'size']), ranges: z.array(z.string()).optional(), n: z.number().int().min(1).optional(), level: z.number().int().min(1).max(8).optional().describe('bookmarks: how deep to cut (1 = top level only, the default)'), maxMb: z.number().positive().optional().describe('size: the largest a part may be, in megabytes'), outputDir: z.string().optional() }),
+    input: z.object({ doc, mode: z.enum(['ranges', 'every', 'single', 'bookmarks', 'size']), ranges: z.array(z.string()).optional(), n: z.number().int().min(1).optional().describe('every: pages per part'), level: z.number().int().min(1).max(8).optional().describe('bookmarks: how deep to cut (1 = top level only, the default)'), maxMb: z.number().positive().optional().describe('size: the largest a part may be, in megabytes'), outputDir: z.string().optional().describe('Also write the parts there') }),
     async run(a, ctx) {
       const src = ctx.ws.get(a.doc);
       let titles: (string | undefined)[] = [], over: number[] = [];
@@ -938,7 +1015,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'move_pages', title: 'Move pages', category: 'pages',
     description: 'Move selected pages so they start at position `to` (1-based) in the result.',
-    input: z.object({ doc, pages: z.string(), to: z.number().int().min(1) }),
+    input: z.object({ doc, pages: z.string(), to: z.number().int().min(1).describe('The first moved page gets this number') }),
     run: (a, ctx) => change(ctx, a.doc, `move pages ${a.pages} to ${a.to}`, (b) => pages.movePages(b, a.pages, a.to)),
   }),
   tool({
@@ -970,9 +1047,22 @@ export const tools: ToolDef[] = [
   }),
   tool({
     name: 'crop_pages', title: 'Crop pages', category: 'pages',
-    description: `Crop pages with margins (points from each visible edge) or to an exact rect. ${COORDS}`,
-    input: z.object({ doc, pages: pagesSel(), top: z.number().optional(), right: z.number().optional(), bottom: z.number().optional(), left: z.number().optional(), rect: rect.optional() }),
-    run: (a, ctx) => change(ctx, a.doc, `crop pages ${a.pages ?? 'all'}`, (b) => pages.cropPages(b, a.pages ?? 'all', a.rect ?? { top: a.top, right: a.right, bottom: a.bottom, left: a.left })),
+    description: `Crop pages with margins (points from each visible edge) or to an exact rect. What is cut off is only hidden and can be brought back, unless remove=true. ${COORDS}`,
+    input: z.object({ doc, pages: pagesSel(), top: z.number().optional(), right: z.number().optional(), bottom: z.number().optional(), left: z.number().optional(), rect: rect.optional(), remove: z.boolean().optional().describe('Really take out what lies outside, for good (default false: it stays in the file, hidden)') }),
+    async run(a, ctx) {
+      const to = a.rect ?? { top: a.top, right: a.right, bottom: a.bottom, left: a.left };
+      let gone: number[] = [];
+      const r = await change(ctx, a.doc, `crop pages ${a.pages ?? 'all'}`, async (b) => {
+        const cropped = await pages.cropPages(b, a.pages ?? 'all', to);
+        if (!a.remove) return cropped;
+        const x = await eng.dropOutside(needEngine(ctx), cropped, a.pages);
+        gone = x.pages;
+        return x.bytes;
+      });
+      if (a.remove) r.text += gone.length ? `\nWhat lay outside was taken out of page(s) ${scan.pageRanges(gone)}.` : '\nNothing lay outside.';
+      else r.text += '\n⚠ What is cut off is only hidden: it is still in the file and can be brought back. To take it out for good use remove=true.';
+      return r;
+    },
   }),
   tool({
     name: 'resize_pages', title: 'Change page size', category: 'pages',
@@ -1030,7 +1120,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'add_image', title: 'Add image / signature', category: 'content',
     description: `Place a PNG/JPEG (logo, photo, scanned signature) on pages. Give width or height to keep aspect ratio. ${COORDS}`,
-    input: z.object({ doc, pages: pagesSel('1'), ...fileOrData('Image'), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), anchor: anchor.optional(), margin: z.number().optional(), opacity: z.number().min(0).max(1).optional(), rotate: z.number().optional() }),
+    input: z.object({ doc, pages: pagesSel('1'), ...fileOrData('Image'), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), anchor: anchor.optional(), margin: z.number().optional(), opacity: z.number().min(0).max(1).optional(), rotate: z.number().optional().describe('Degrees counter-clockwise') }),
     async run(a, ctx) {
       const image = await readInput(ctx, a, 'image');
       return change(ctx, a.doc, 'add image', (b) => content.addImage(b, { ...a, image }));
@@ -1092,7 +1182,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'add_watermark', title: 'Watermark', category: 'content',
     description: 'Add a text or image watermark (diagonal by default), centred or tiled, semi-transparent. It is marked as a watermark in the file, so remove_page_marks (or replace=true here) takes it off again.',
-    input: z.object({ doc, pages: pagesSel(), text: z.string().optional(), ...fileOrData('Watermark image'), size: z.number().optional(), color, opacity: z.number().min(0).max(1).optional(), angle: z.number().optional(), mode: z.enum(['center', 'tile']).optional(), font: font.optional(), width: z.number().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
+    input: z.object({ doc, pages: pagesSel(), text: z.string().optional(), ...fileOrData('Watermark image'), size: z.number().optional(), color, opacity: z.number().min(0).max(1).optional(), angle: z.number().optional().describe('Degrees counter-clockwise (text: default 45)'), mode: z.enum(['center', 'tile']).optional(), font: font.optional(), width: z.number().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
     async run(a, ctx) {
       const image = a.path || a.base64 ? await readInput(ctx, a, 'image') : undefined;
       return change(ctx, a.doc, `watermark "${a.text ?? 'image'}"`, async (b) => content.addWatermark(a.replace ? (await docview.removePageMarks(b, { kinds: ['watermark'], pages: a.pages })).bytes : b, ctx.fonts, { ...a, image }));
@@ -1105,15 +1195,15 @@ export const tools: ToolDef[] = [
       doc, pages: pagesSel(),
       header: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
       footer: z.object({ left: z.string().optional(), center: z.string().optional(), right: z.string().optional() }).optional(),
-      size: z.number().optional(), color, margin: z.number().optional(), font: font.optional(), startNumber: z.number().int().optional(),
-      batesPrefix: z.string().optional(), batesDigits: z.number().int().optional(), date: z.string().optional(), title: z.string().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)'),
+      size: z.number().optional(), color, margin: z.number().optional(), font: font.optional(), startNumber: z.number().int().optional().describe('Number of the first page (default 1)'),
+      batesPrefix: z.string().optional(), batesDigits: z.number().int().optional(), date: z.string().optional().describe('Text for {date} (default today)'), title: z.string().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)'),
     }),
     run: (a, ctx) => change(ctx, a.doc, 'add header/footer', async (b) => content.addHeaderFooter(a.replace ? (await docview.removePageMarks(b, { kinds: [...(a.header ? ['header' as const] : []), ...(a.footer ? ['footer' as const] : [])], pages: a.pages })).bytes : b, ctx.fonts, a)),
   }),
   tool({
     name: 'add_page_numbers', title: 'Page numbers', category: 'content',
     description: 'Number pages. format placeholders {page} {total}, e.g. "{page}", "Page {page} of {total}", "Sayfa {page}/{total}".',
-    input: z.object({ doc, pages: pagesSel(), format: z.string().optional(), position: z.enum(['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left']).optional(), size: z.number().optional(), color, margin: z.number().optional(), startNumber: z.number().int().optional(), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
+    input: z.object({ doc, pages: pagesSel(), format: z.string().optional(), position: z.enum(['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left']).optional(), size: z.number().optional(), color, margin: z.number().optional(), startNumber: z.number().int().optional().describe('Number of the first page (default 1)'), replace: z.boolean().optional().describe('First take off the ones already there (put by this program since 0.9, or by Acrobat)') }),
     run: (a, ctx) => change(ctx, a.doc, 'add page numbers', async (b) => content.addPageNumbers(a.replace ? (await docview.removePageMarks(b, { kinds: [(a.position ?? 'bottom-center').startsWith('top') ? 'header' : 'footer'], pages: a.pages })).bytes : b, ctx.fonts, a)),
   }),
   tool({
@@ -1133,7 +1223,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'add_stamp', title: 'Stamp', category: 'content',
     description: `Rubber-stamp style label. Presets: ${content.stampPresets.join(', ')}; or custom text (+ subtext such as a date/name).`,
-    input: z.object({ doc, pages: pagesSel('1'), preset: z.string().optional(), text: z.string().optional(), subtext: z.string().optional(), color, x: z.number().optional(), y: z.number().optional(), anchor: anchor.optional(), size: z.number().optional(), angle: z.number().optional(), opacity: z.number().optional() }),
+    input: z.object({ doc, pages: pagesSel('1'), preset: z.string().optional(), text: z.string().optional(), subtext: z.string().optional(), color, x: z.number().optional(), y: z.number().optional(), anchor: anchor.optional(), size: z.number().optional(), angle: z.number().optional().describe('Degrees counter-clockwise (default 12)'), opacity: z.number().optional() }),
     run: (a, ctx) => change(ctx, a.doc, `stamp ${a.preset ?? a.text}`, (b) => content.addStamp(b, ctx.fonts, a)),
   }),
 
@@ -1148,11 +1238,12 @@ export const tools: ToolDef[] = [
       if (a.query) groups = (await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, pages: a.pages })).map((h) => ({ page: h.page, rects: h.rects }));
       else if (a.page && a.rects?.length) groups = [{ page: a.page, rects: a.rects }];
       else throw new PdfToolError('Give query, or page + rects');
-      if (!groups.length) return { text: `No matches for "${a.query}" — nothing highlighted.` };
+      const skipped = a.query ? unseenNote(await unseen(ctx, d.bytes, a.pages)) : '';
+      if (!groups.length) return { text: `No matches for "${a.query}" — nothing highlighted.${skipped}` };
       return change(ctx, a.doc, `${(a.kind ?? 'highlight').toLowerCase()} ${a.query ? `"${a.query}"` : `${a.rects!.length} area(s)`}`, async (b) => {
         for (const g of groups) b = await annots.addTextMarkup(b, { ...g, kind: a.kind, color: a.color, opacity: a.opacity, note: a.note, author: a.author ?? ctx.author });
         return b;
-      }, `${groups.length} mark(s)`);
+      }, `${groups.length} mark(s)`).then((r) => ({ ...r, text: r.text + skipped }));
     },
   }),
   tool({
@@ -1298,18 +1389,18 @@ export const tools: ToolDef[] = [
   tool({
     name: 'list_annotations', title: 'List annotations', category: 'annotate',
     description: 'List comments, highlights, drawings, stamps, links etc. with page, index, type, rect, text, author, date and colour; a reply or a review status names the comment it belongs to (replyTo, state).',
-    input: z.object({ doc, pages: pagesSel() }),
+    input: z.object({ doc, pages: pagesSel(), full }),
     annotations: { readOnly: true },
     async run(a, ctx) {
       const list = await annots.listAnnotations(ctx.ws.get(a.doc).bytes, a.pages);
       const visible = list.filter((x) => x.type !== 'Widget' && x.type !== 'Popup');
-      return { text: visible.length ? visible.map((x) => `p${x.page} #${x.index} ${x.replyTo !== undefined ? (x.state ? `status ${x.state} on #${x.replyTo}` : `reply to #${x.replyTo}`) : x.type}${x.author ? ` by ${x.author}` : ''}${x.contents && !x.state ? `: ${x.contents}` : ''}${x.url ? ` → ${x.url}` : ''}`).join('\n') : 'No annotations (form widgets excluded).', data: { annotations: list } };
+      return { text: visible.length ? shortList(visible, (x, cut) => `p${x.page} #${x.index} ${x.replyTo !== undefined ? (x.state ? `status ${x.state} on #${x.replyTo}` : `reply to #${x.replyTo}`) : x.type}${x.author ? ` by ${x.author}` : ''}${x.contents && !x.state ? `: ${cut(x.contents)}` : ''}${x.url ? ` → ${cut(x.url)}` : ''} @${boxes([x.rect])}`, a.full) : 'No annotations (form widgets excluded).', data: { annotations: list } };
     },
   }),
   tool({
     name: 'remove_annotations', title: 'Remove annotations', category: 'annotate',
     description: 'Delete annotations by page, type (e.g. ["Highlight","Text","Link"]) and/or index from list_annotations. Form fields are kept unless includeWidgets.',
-    input: z.object({ doc, pages: pagesSel(), types: z.array(z.string()).optional(), indices: z.array(z.number().int()).optional(), includeWidgets: z.boolean().optional() }),
+    input: z.object({ doc, pages: pagesSel(), types: z.array(z.string()).optional(), indices: z.array(z.number().int()).optional().describe('The # numbers of list_annotations, counted per page: give pages too'), includeWidgets: z.boolean().optional() }),
     annotations: { destructive: true },
     async run(a, ctx) {
       let removed = 0;
@@ -1344,7 +1435,7 @@ export const tools: ToolDef[] = [
     async run(a, ctx) {
       const f = await forms.listFields(ctx.ws.get(a.doc).bytes);
       return {
-        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.display ? ` shown as "${x.display}"` : ''}${x.rules ? ` [${x.rules}]` : ''}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}` : ''}`).join('\n') : 'No form fields.',
+        text: f.length ? f.map((x) => `• "${x.name}" (${x.type}${x.required ? ', required' : ''}${x.readOnly ? ', read-only' : ''}) = ${JSON.stringify(x.value)}${x.display ? ` shown as "${x.display}"` : ''}${x.rules ? ` [${x.rules}]` : ''}${x.options ? ` options: ${x.options.join(' | ')}` : ''}${x.widgets[0] ? ` @p${x.widgets[0].page}${boxes(x.widgets.slice(0, 1))}` : ''}`).join('\n') : 'No form fields.',
         data: { fields: f },
       };
     },
@@ -1370,7 +1461,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'create_form_field', title: 'Create form field', category: 'forms',
     description: `Make the PDF fillable: add a text, checkbox, dropdown, listbox, radio group, date or signature-area field, a button (reset the form, print, open a web address), or an empty digital-signature field that Acrobat and other signing programs sign into. Change one later with edit_form_field. ${COORDS}`,
-    input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature', 'date', 'button', 'digital_signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional(), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional(), dateFormat: z.string().optional().describe('date: how it is written, e.g. dd.mm.yyyy (default), yyyy-mm-dd, d mmmm yyyy'), caption: z.string().optional().describe('button: the words on it'), action: z.enum(['reset', 'print', 'url']).optional().describe('button: what a click does'), url: z.string().optional().describe('button with action url: the address to open'), tooltip: z.string().optional().describe('Shown when the pointer rests on the field; read aloud by screen readers') }),
+    input: z.object({ doc, type: z.enum(['text', 'checkbox', 'dropdown', 'listbox', 'radio', 'signature', 'date', 'button', 'digital_signature']), name: z.string(), page: pageNum, x: z.number(), y: z.number(), width: z.number(), height: z.number(), options: z.array(z.string()).optional().describe('dropdown, listbox, radio: the choices'), value: z.union([z.string(), z.boolean()]).optional(), multiline: z.boolean().optional(), required: z.boolean().optional(), fontSize: z.number().optional(), borderColor: z.string().optional(), backgroundColor: z.string().optional(), dateFormat: z.string().optional().describe('date: how it is written, e.g. dd.mm.yyyy (default), yyyy-mm-dd, d mmmm yyyy'), caption: z.string().optional().describe('button: the words on it'), action: z.enum(['reset', 'print', 'url']).optional().describe('button: what a click does'), url: z.string().optional().describe('button with action url: the address to open'), tooltip: z.string().optional().describe('Shown when the pointer rests on the field; read aloud by screen readers') }),
     run: (a, ctx) => change(ctx, a.doc, `create ${a.type} field "${a.name}"`, (b) => forms.createField(b, ctx.fonts, a)),
   }),
   tool({
@@ -1408,7 +1499,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'set_tab_order', title: 'Tab order of fields', category: 'forms',
     description: 'Set the order in which the Tab key moves through the form fields of each page: by rows (left to right, top to bottom), by columns, or in the order of the names given (fields not named follow).',
-    input: z.object({ doc, pages: pagesSel(), order: z.enum(['rows', 'columns', 'names']), names: z.array(z.string()).optional() }),
+    input: z.object({ doc, pages: pagesSel(), order: z.enum(['rows', 'columns', 'names']), names: z.array(z.string()).optional().describe('Field names, for order names') }),
     async run(a, ctx) {
       let res = { pages: 0, fields: 0 };
       const r = await change(ctx, a.doc, 'tab order', async (b) => { const x = await formedit.setTabOrder(b, a); res = x; return x.bytes; });
@@ -1548,25 +1639,45 @@ export const tools: ToolDef[] = [
   /* -------------------------------------------------------------- security */
   tool({
     name: 'redact', title: 'Redact (permanently remove)', category: 'security', needsEngine: true,
-    description: 'TRUE redaction: blacks out content AND removes it from the file. Where only text and notes lie in the areas, their letters are taken out of the page and the rest of the page stays as it was (text stays text); the result is checked in the page picture. Where a picture or drawing lies in an area, or the check does not hold, that page becomes an image of itself (the result names those pages and says why; picture=true does this for every page). Form fields in the areas and tagged-PDF alternate text of the pages are removed. Also clears the document title/author/subject/keywords/XMP unless metadata=false. Target by text query/regex, sensitive-data kinds, and/or explicit areas. Always verify afterwards with render_page / search_text.',
+    description: 'TRUE redaction: blacks out content AND removes it from the file. Say what goes: names (people, found in every spelling: surname first, middle names, without Turkish letters), queries (texts or patterns), sensitive (kinds of personal data) and/or areas, all in one call. The same words are cleared from comments, form fields, bookmarks, links, layer and field names, scripts too, and the title/author/keywords unless metadata=false. Text around it stays text; where a picture or drawing lies in an area the page becomes an image of itself (the result names those pages). Scanned pages need ocr first: the result says which pages, and which pictures on other pages, could not be searched. Read the ⚠ lines, then verify with get_text / render_page.',
     input: z.object({
-      doc, query: z.string().optional(), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
-      sensitive: z.array(z.enum(['email', 'phone', 'tckn', 'iban', 'creditCard', 'ipAddress', 'date'])).optional(),
+      doc, names: z.array(z.string()).max(500).optional().describe('People, as "Ayşe Yılmaz"'), queries: z.array(z.string()).max(500).optional().describe('Texts to remove (patterns with regex=true)'),
+      query: z.string().optional().describe('One text; same as queries with one entry'), regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
+      sensitive: z.array(z.enum(KINDS)).optional(),
       areas: z.array(z.object({ page: z.number().int().min(1), rects: z.array(rect) })).optional(), pages: pagesSel(), dpi: z.number().min(72).max(400).optional(),
       metadata: z.boolean().optional().describe('Clear title, author, subject, keywords and XMP metadata too (default true)'),
-      picture: z.boolean().optional().describe('Turn every redacted page into an image of itself, also where only text is removed (default false)'),
-      preview: z.boolean().optional().describe('Only show what would be removed (matches marked on page images); the document is not changed. Use it to let the user confirm first.'),
+      elsewhere: z.boolean().optional().describe('Clear comments, form fields, bookmarks and links with the same words (default true)'),
+      picture: z.boolean().optional().describe('Turn every redacted page into an image of itself (default false)'),
+      preview: z.boolean().optional().describe('Only show what would go, marked on page images; nothing is changed. Lets the user confirm first.'),
     }),
     annotations: { destructive: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
+      await eng.checkRedactable(ctx.engine, d.bytes);
       const areas: (eng.RedactArea & { label?: string })[] = [...(a.areas ?? [])];
       // every match, however many: the boxes measured from the page's glyphs, or the whole run when a match cannot be measured
       let wholeRuns = 0;
       const take = (h: eng.SearchHit, label: string) => { if (!h.exact) wholeRuns++; areas.push({ page: h.page, rects: eng.redactRects(h), text: true, label }); };
-      if (a.query) for (const h of await eng.searchText(ctx.engine, d.bytes, a.query, { regex: a.regex, wholeWord: a.wholeWord, pages: a.pages })) take(h, h.text);
+      const wanted = [
+        ...(a.names ?? []).map((n) => ({ what: n, find: nameFinder(n) })),
+        ...[...(a.query ? [a.query] : []), ...(a.queries ?? [])].map((q) => ({ what: q, find: textFinder(q, { regex: a.regex, wholeWord: a.wholeWord }) })),
+      ];
+      const missed: string[] = [];
+      const find = (t: string): Range[] => [...wanted.flatMap((w) => w.find(t)), ...(a.sensitive?.length ? findKinds(t, a.sensitive) : [])];
+      for (const w of wanted) {
+        const hits = await eng.findOnPages(ctx.engine, d.bytes, w.find, { pages: a.pages });
+        if (!hits.length) missed.push(w.what);
+        for (const h of hits) take(h, h.text);
+      }
       if (a.sensitive?.length) for (const h of await eng.findSensitive(ctx.engine, d.bytes, a.sensitive, a.pages)) take(h, `${h.kind}: ${h.text}`);
-      if (!areas.length) return { text: 'Nothing matched — no changes made.' };
+      const byText = wanted.length > 0 || !!a.sensitive?.length;
+      if (!byText && !areas.length) throw new PdfToolError('Nothing to redact was named', { next: 'give names, queries, sensitive and/or areas' });
+      const other: ElsewhereResult = byText && a.elsewhere !== false ? await beside(d.bytes, find, a.pages) : { found: [], files: [], attachments: 0 };
+      const blind: Unseen = byText ? await unseen(ctx, d.bytes, a.pages) : nothingUnseen();
+      const skipped = unseenNote(blind, 'searched', 'where');
+      const notFound = missed.length ? `\nNot found in the text of the pages: ${missed.slice(0, 20).map((m) => `"${cutShort(m, 40)}"`).join(', ')}${missed.length > 20 ? ` and ${missed.length - 20} more` : ''}.` : '';
+      const warnings = [skipped.trim(), ...(missed.length ? [notFound.trim()] : [])].filter(Boolean);
+      if (!areas.length && !other.found.length) return { text: `Nothing matched — no changes made.${notFound}${elsewhereNote(other, '')}${skipped}`, warnings: ['Nothing matched: nothing was redacted', ...warnings], data: { redacted: 0, pages: [], missed, unseen: blind } };
       if (a.preview) {
         const e = needEngine(ctx);
         const byPage = new Map<number, Rect[]>();
@@ -1577,16 +1688,20 @@ export const tools: ToolDef[] = [
           const r = await e.renderPage(d.bytes, p, { dpi: 80, marks: byPage.get(p), format: 'png' });
           images.push({ data: r.data, mimeType: r.mimeType });
         }
-        const list = areas.filter((x) => x.label).slice(0, 30).map((x) => `  p.${x.page}: ${x.label}`);
+        const named = areas.filter((x) => x.label);
+        const list = named.slice(0, 60).map((x) => `  p.${x.page}: ${cutShort(x.label!)}`);
+        if (named.length > 60) list.push(`  … ${named.length - 60} more`);
         return {
-          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s) on page(s) ${pages.join(', ')} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}\nPages where a picture or drawing lies in an area become images; the others keep their text. Run redact again without preview to apply; it can be undone until the file is saved.`,
+          text: `Preview only, nothing changed: ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)${pages.length ? ` on page(s) ${pages.join(', ')}` : ''} would be removed.${list.length ? `\n${list.join('\n')}` : ''}${pages.length > 4 ? `\n(images for the first 4 pages)` : ''}${elsewhereNote(other, 'Also cleared beside the text')}${notFound}${skipped}\nPages where a picture or drawing lies in an area become images; the others keep their text. Run redact again without preview to apply; it can be undone until the file is saved.`,
           images,
-          data: { preview: true, pages, areas },
+          data: { preview: true, pages, areas, elsewhere: other.found, missed, unseen: blind },
         };
       }
       let pagesDone: number[] = [], open = 0, pictures: { page: number; why: string }[] = [];
       const r = await change(ctx, a.doc, `redact ${areas.reduce((n, x) => n + x.rects.length, 0)} area(s)`, async (b) => {
-        const x = await eng.redact(ctx.engine, b, areas, a.dpi, { metadata: a.metadata, picture: a.picture });
+        const clean = other.found.length ? await clearElsewhere(b, find, a.pages) : b;
+        if (!areas.length) return clean;
+        const x = await eng.redact(ctx.engine, clean, areas, a.dpi, { metadata: a.metadata, picture: a.picture });
         pagesDone = x.pages; open = x.open; pictures = x.pictures;
         return x.bytes;
       });
@@ -1594,10 +1709,16 @@ export const tools: ToolDef[] = [
       if (open) r.text += `\n⚠ ${open} area(s) still touch other content at their edge (text set very tight, or text over a picture): look at those pages with render_page before saving.`;
       r.data = { ...(r.data as object), redacted: areas.length, wholeRuns, touching: open, pages: pagesDone, pictures };
       const kept = pagesDone.filter((p) => !pictures.some((x) => x.page === p));
-      r.text += `\nRedacted pages: ${pagesDone.join(', ')}.`;
+      if (pagesDone.length) r.text += `\nRedacted pages: ${pagesDone.join(', ')}.`;
       if (kept.length) r.text += ` On page(s) ${kept.join(', ')} the text in the areas was taken out of the page; everything else on them is unchanged and still text.`;
       if (pictures.length) r.text += `\nPage(s) now image-only (run ocr if they must stay searchable): ${pictures.slice(0, 20).map((x) => `${x.page} (${x.why})`).join('; ')}${pictures.length > 20 ? `; and ${pictures.length - 20} more` : ''}.`;
-      r.text += `${a.metadata === false ? '' : ' Document metadata cleared.'} Bookmark titles and attachments are not touched: use sanitize / set_outline if they hold the same data.`;
+      if (a.metadata !== false && areas.length) r.text += ' Document metadata cleared.';
+      r.text += elsewhereNote(other, 'Cleared beside the text') + notFound + skipped;
+      if (byText && a.elsewhere === false) r.text += '\nComments, form fields, bookmarks and links were not looked at (elsewhere=false).';
+      else if (byText && a.pages) r.text += '\nOnly the given pages were redacted; bookmarks were not looked at.';
+      if (!byText) r.text += ' Comments elsewhere, bookmarks and attachments are not touched.';
+      r.data = { ...(r.data as object), elsewhere: other.found, missed, unseen: blind };
+      if (warnings.length) r.warnings = [...(r.warnings ?? []), ...warnings];
       return r;
     },
   }),
@@ -1672,6 +1793,9 @@ export const tools: ToolDef[] = [
       let removed: string[] = [];
       const r = await change(ctx, a.doc, 'sanitize', async (b) => { const x = await document.sanitize(b, a); removed = x.removed; return x.bytes; });
       r.text += `\nRemoved: ${removed.join(', ') || 'nothing found'}`;
+      const left = (await document.getInfo(ctx.ws.get(a.doc).bytes));
+      const stay = [!a.comments && left.annotationCount > left.fieldCount && 'comments and links (comments=true / links=true)', left.fieldCount && 'form fields with their values', left.outlineCount && 'bookmarks'].filter(Boolean);
+      if (stay.length) r.text += `\n⚠ Still in the document: ${stay.join(', ')}. To remove a name or number everywhere use redact.`;
       r.data = { ...(r.data as object), removed };
       return r;
     },
@@ -1970,7 +2094,7 @@ export const tools: ToolDef[] = [
       }
       const max = a.maxRows ?? 40;
       return {
-        text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : 'No tables found (tables drawn as images need ocr first).',
+        text: tables.length ? `${tables.length} table(s):${saved}\n\n` + tables.map((t, i) => `Table ${i + 1} · page ${t.page} · ${t.rows.length}×${t.columns} @[${t.rect.x},${t.rect.y},${t.rect.width}x${t.rect.height}]\n${structure.tableMarkdown(t.rows.slice(0, max))}${t.rows.length > max ? `\n… ${t.rows.length - max} more rows` : ''}`).join('\n\n') : `No tables found.${unseenNote(await unseen(ctx, d.bytes, a.pages), 'read', 'short')}`,
         data: { tables: tables.map(({ lineIndexes, bands, ...t }) => t) },
       };
     },
@@ -2114,7 +2238,7 @@ export const tools: ToolDef[] = [
   tool({
     name: 'replace_text', title: 'Replace text (edit in place)', category: 'content', needsEngine: true,
     description: 'Change existing text in the page: every match of find is covered with its own background colour and the replacement is drawn at the same baseline in a matching font (Helvetica/Times/Courier/Noto family, bold/italic), size and colour, and the rest of the line moves to follow it (condensed slightly if it would leave its column). secure=true really removes the old text (the affected pages become images with the new text on top). Fix typos, update dates/amounts/names. preview=true reports how each match would be changed without changing anything. Regex replacement supports $1 groups.',
-    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional(), preview: z.boolean().optional().describe('Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first.'), font: z.string().optional().describe('Override the detected family'), bold: z.boolean().optional().describe('Write the new text bold (true) or not (false), whatever the old text was'), italic: z.boolean().optional().describe('Write the new text italic (true) or not (false), whatever the old text was'), align: z.enum(['left', 'center', 'right']).optional().describe('Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
+    input: z.object({ doc, find: z.string(), replace: z.string(), pages: pagesSel(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional().describe('Change only the first matches'), preview: z.boolean().optional().describe('Only show what would change and how (text changed directly or covered and rewritten, font size, what moves, what does not fit), with pictures of the changed lines; the document is not changed. Use it to let the user confirm first.'), font: z.string().optional().describe('Override the detected family'), bold: z.boolean().optional().describe('Write the new text bold (true) or not (false), whatever the old text was'), italic: z.boolean().optional().describe('Write the new text italic (true) or not (false), whatever the old text was'), align: z.enum(['left', 'center', 'right']).optional().describe('Where the new text sits in the place of the old text: left (default; the rest of the line follows), center or right (the rest of the line stays where it is)'), embedFont: z.boolean().optional().describe('Always embed the font, even when the new text is plain Latin (by default the standard Helvetica/Times/Courier are used then, which viewers substitute)'), size: z.number().optional(), color, fit: z.enum(['reflow', 'shrink', 'overflow']).optional().describe('reflow (default): the rest of the line moves to follow the new text; shrink: squeeze the new text into the old width; overflow: keep the size'), secure: z.boolean().optional(), area: rect.optional().describe('Only replace matches on this area of the page (e.g. one line from get_text_layout); the nearest first') }),
     async run(a, ctx) {
       const fonts = a.embedFont ? { ...ctx.fonts, alwaysEmbed: true } : ctx.fonts;
       const line = (m: { page: number; text: string; font: string; size: number; color: string }) => `p${m.page} "${m.text}" ${m.font} ${m.size}pt ${m.color}`;
@@ -2358,7 +2482,7 @@ export const tools: ToolDef[] = [
       const order = ['Document', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'L', 'LI', 'Lbl', 'LBody', 'Table', 'THead', 'TBody', 'TR', 'TH', 'TD', 'Figure', 'Link', 'Form', 'Annot'];
       const rank = (k: string) => (order.indexOf(k) < 0 ? 99 : order.indexOf(k));
       const summary = Object.entries(x.elements).sort((p, q) => rank(p[0]) - rank(q[0])).map(([k, v]) => `${k} ${v}`).join(', ');
-      r.text = `✓ Tagged ${x.pages} page(s): ${summary}${x.figures.length ? `\nFigures needing a description: ${x.figures.map((f) => `#${f.index} p${f.page}`).join(', ')}` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
+      r.text = `✓ Tagged ${x.pages} page(s): ${summary}${x.figures.length ? `\nFigures needing a description: ${x.figures.map((f) => `#${f.index} p${f.page}${f.rect ? ` @${boxes([f.rect])}` : ''}`).join(', ')}` : ''}${x.notes.length ? `\nNotes:\n  ${x.notes.join('\n  ')}` : ''}\n` + r.text.split('\n').slice(1).join('\n');
       return { ...r, data: { ...(r.data as object), elements: x.elements, figures: x.figures, notes: x.notes } };
     },
   }),
@@ -2453,22 +2577,26 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
   const log: string[] = [];
   const images: ToolImage[] = [];
   const results: unknown[] = []; // each step's data, in order
+  const warnings: string[] = [];
   for (const [i, step] of steps.entries()) {
     const t = toolMap.get(step.tool);
     try {
       if (!t || NOT_A_STEP.has(t.name)) throw new PdfToolError(`Unknown tool "${step.tool}"`);
-      const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(step.args ?? {}) });
+      const given = onePage(t, step.args);
+      refuseUnknown(t, given);
+      const args = t.input.parse({ ...(t.input.shape.doc ? { doc: d.id } : {}), ...(given ?? {}) });
       const g = gate(t.name, args, ctx);
       if (g.error) throw g.error;
       const r = await runTool(t, g.args, ctx);
       if (r.isError) throw new PdfToolError(r.text);
       if (ctx.readScope?.images === false && r.images?.length && (CONTENT_TOOLS[t.name] || IMAGE_TOOLS.has(t.name))) delete r.images;
-      log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}`);
+      log.push(`${i + 1}. ${step.tool}: ${r.text.split('\n')[0]}${(r.text.match(/^⚠.*$/gm) ?? []).map((w) => `\n   ${w}`).join('')}`);
+      warnings.push(...(r.warnings ?? []).map((w) => `${step.tool}: ${w}`));
       if (r.images) images.push(...r.images);
       results.push(r.data);
     } catch (e: any) {
-      await ctx.ws.restore(d, snapshot, ctx.origin);
-      const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') : e?.message ?? String(e);
+      if (d.bytes !== snapshot.bytes || d.history.length !== snapshot.history.length) await ctx.ws.restore(d, snapshot, ctx.origin);
+      const msg = e instanceof z.ZodError ? e.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ')  : e?.message ? `${e.message}${e.next ? `. ${e.next}` : ''}` : String(e);
       return { isError: true, text: `Step ${i + 1} (${step.tool}) failed: ${msg}\nAll ${i} previous step(s) were rolled back.\n${log.join('\n')}` };
     }
   }
@@ -2478,7 +2606,7 @@ async function runSteps(ctx: ToolContext, docRef: string | undefined, steps: { t
     const first = d.history[snapshot.history.length];
     d.history.splice(snapshot.history.length, added, { ...first, label: label ?? `pipeline (${steps.length} steps)` });
   }
-  return { text: `✓ ${label ? `${label} finished` : 'Pipeline finished'} (${steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined, data: { results } };
+  return { text: `✓ ${label ? `${label} finished` : 'Pipeline finished'} (${steps.length} steps)\n${log.join('\n')}\n${describeDoc(ctx, d)}`, images: images.length ? images : undefined, ...(warnings.length ? { warnings } : {}), data: { results } };
 }
 
 const pipeline = tool({
@@ -2511,8 +2639,11 @@ function checkSteps(steps: { tool: string; args?: Record<string, unknown> }[], p
   steps.forEach((s, i) => {
     const t = toolMap.get(s.tool);
     if (!t || NOT_A_STEP.has(s.tool)) { problems.push(`step ${i + 1}: unknown tool "${s.tool}"`); return; }
+    const given = onePage(t, s.args ?? {});
+    const extra = unknownArgs(t.input, given);
+    if (extra.length) { const u = describeUnknown(s.tool, extra); problems.push(`step ${i + 1}: ${u.message}. ${u.next}`); return; }
     if (placeholdersOf([s]).size) return; // checked when it runs, with the values filled in
-    const r = t.input.safeParse({ ...(t.input.shape.doc ? { doc: 'x' } : {}), ...(s.args ?? {}) });
+    const r = t.input.safeParse({ ...(t.input.shape.doc ? { doc: 'x' } : {}), ...given });
     if (!r.success) problems.push(`step ${i + 1} (${s.tool}): ${r.error.issues.map((x) => `${x.path.join('.') || '(args)'}: ${x.message}`).join('; ')}`);
   });
   return problems;
@@ -2592,6 +2723,8 @@ export interface BatchResult {
   name?: string;
   bytes?: Uint8Array;
   error?: string;
+  /** what the steps warned about for this file */
+  warnings?: string[];
   /** where the output was written, if it was */
   output?: string;
   pages?: number;
@@ -2643,7 +2776,7 @@ export async function runBatch(ctx: ToolContext, items: BatchItem[], o: BatchOpt
       for (let k = 2; used.has(name.toLocaleLowerCase('tr')); k++) name = name.replace(/( \(\d+\))?\.pdf$/i, ` (${k}).pdf`);
       used.add(name.toLocaleLowerCase('tr'));
       const doc = bctx.ws.get(d.id);
-      out.push({ source, ok: true, name, bytes: doc.bytes, pages: doc.pageCount });
+      out.push({ source, ok: true, name, bytes: doc.bytes, pages: doc.pageCount, ...(r.warnings?.length ? { warnings: r.warnings } : {}) });
     } catch (e: any) {
       out.push({ source, ok: false, error: e?.message ?? String(e) });
       if (o.stopOnError) break;
@@ -2733,7 +2866,7 @@ tools.push(tool({
     return {
       isError: good.length === 0,
       text: `${good.length ? '✓' : '✗'} ${good.length}/${results.length} file(s) processed${label ? ` with ${label}` : ''} → ${where}`
-        + (good.length ? `\n${good.slice(0, 40).map((r) => `  ✓ ${short(r.source)} → ${r.name} (${r.pages} p.)`).join('\n')}${good.length > 40 ? `\n  … ${good.length - 40} more` : ''}` : '')
+        + (good.length ? `\n${good.slice(0, 40).map((r) => `  ✓ ${short(r.source)} → ${r.name} (${r.pages} p.)${(r.warnings ?? []).map((w) => `\n      ⚠ ${cutShort(w.replace(/^⚠ /, ''), 200)}`).join('')}`).join('\n')}${good.length > 40 ? `\n  … ${good.length - 40} more` : ''}` : '')
         + (bad.length ? `\n${bad.slice(0, 40).map((r) => `  ✗ ${short(r.source)}: ${r.error}`).join('\n')}${bad.length > 40 ? `\n  … ${bad.length - 40} more` : ''}` : ''),
       data: { processed: good.length, failed: bad.length, output: where, results: results.map(({ bytes, ...r }) => r) },
     };
@@ -2953,6 +3086,8 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     const near = closestTool(name);
     return errorResult(new PdfToolError(`Unknown tool "${name}"`, { next: near ? `did you mean ${near}?` : 'list_documents, open_pdf, get_text, render_page and save_pdf are the basics; the tool list has the rest' }));
   }
+  rawArgs = onePage(t, rawArgs);
+  try { refuseUnknown(t, rawArgs); } catch (e) { return errorResult(e as PdfToolError); }
   const parsed0 = t.input.safeParse(rawArgs ?? {});
   const scoped = parsed0.success ? gate(name, parsed0.data, ctx) : ctx.allow && !ctx.allow(name) ? gate(name, {}, ctx) : {};
   if (scoped.error) return errorResult(scoped.error);
@@ -2998,6 +3133,22 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
   }
 }
 
+/** Arguments the tool does not have are an error: dropped in silence, it would do something else than was asked. */
+/** "page: 3" to a tool that takes "pages" can only mean that one page. */
+function onePage<T>(t: ToolDef, args: T): T {
+  const a = args as Record<string, unknown> | undefined;
+  if (!a || typeof a !== 'object' || !('page' in a) || 'pages' in a || t.input.shape.page || !t.input.shape.pages || !(typeof a.page === 'number' || typeof a.page === 'string')) return args;
+  const { page, ...rest } = a;
+  return { ...rest, pages: String(page) } as T;
+}
+
+function refuseUnknown(t: ToolDef, args: unknown) {
+  const extra = unknownArgs(t.input, args);
+  if (!extra.length) return;
+  const u = describeUnknown(t.name, extra);
+  throw new PdfToolError(u.message, { next: u.next });
+}
+
 /** Error result: what failed, why (when known) and the next step, also as data.error. */
 function errorResult(e: PdfToolError): ToolResult {
   return {
@@ -3009,22 +3160,34 @@ function errorResult(e: PdfToolError): ToolResult {
 
 /** Nearest tool name to a mistyped one (edit distance ≤ 3, or a shared word). */
 function closestTool(name: string): string | undefined {
-  const dist = (a: string, b: string) => {
-    const d = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i++) {
-      let prev = d[0]; d[0] = i;
-      for (let j = 1; j <= b.length; j++) { const tmp = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = tmp; }
-    }
-    return d[b.length];
-  };
   let best: string | undefined, bestD = 4;
-  for (const t of tools) { const x = dist(name.toLowerCase(), t.name); if (x < bestD) { best = t.name; bestD = x; } }
+  for (const t of tools) { const x = editDistance(name.toLowerCase(), t.name); if (x < bestD) { best = t.name; bestD = x; } }
   return best ?? tools.find((t) => name.toLowerCase().split(/[_\s-]+/).some((w) => w.length > 3 && t.name.includes(w)))?.name;
 }
 
 /** Tools usable in a given environment. */
 export function availableTools(o: { files: boolean; engine: boolean; ocr?: boolean }): ToolDef[] {
   return tools.filter((t) => (o.files || !t.needsFiles) && (o.engine || !t.needsEngine) && (t.name !== 'ocr' || o.ocr !== false));
+}
+
+/** The tools most work is done with: what a client gets that cannot take the whole list (`--tools core`). */
+export const CORE_TOOLS = [
+  'open_pdf', 'save_pdf', 'list_documents', 'close_document', 'undo', 'get_info', 'get_text', 'search_text', 'render_page', 'find_sensitive_data', 'redact',
+  'replace_text', 'add_text', 'highlight_text', 'list_form_fields', 'fill_form', 'merge_documents', 'extract_pages', 'delete_pages', 'rotate_pages', 'ocr',
+  'convert_to_pdf', 'export_document',
+];
+
+/** A schema without the parts that say nothing: they cost an AI as much to read as the rest. */
+export function slimSchema(s: unknown): any {
+  if (Array.isArray(s)) return s.map(slimSchema);
+  if (!s || typeof s !== 'object') return s;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(s)) {
+    if (k === '$schema' || (k === 'additionalProperties' && v === false) || ((k === 'maximum' || k === 'minimum') && Math.abs(v as number) === Number.MAX_SAFE_INTEGER)) continue;
+    // the names of properties are not keywords
+    out[k] = k === 'properties' ? Object.fromEntries(Object.entries(v as object).map(([n, p]) => [n, slimSchema(p)])) : k === 'default' || k === 'enum' || k === 'const' ? v : slimSchema(v);
+  }
+  return out;
 }
 
 /** JSON Schema for a tool's input (for LLM APIs that take raw JSON Schema). */

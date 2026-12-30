@@ -37,6 +37,14 @@ check(ctx.ws.get().version === before, 'nothing to remove leaves no undo step');
 await says('extract_pages', { pages: '1-2' }, /yeni sekmede ayrı bir belge/);
 await says('encrypt_pdf', { userPassword: 'abc' }, /Parolalı kopya/);
 await says('encrypt_pdf', {}, /En az bir parola/);
+{ // what redaction could not look at must reach the person, not only the AI
+  const r = { text: '✓ redact 2 area(s)', data: { redacted: 2, elsewhere: [{}, {}], unseen: { scans: [3, 4], cropped: [5] } } };
+  const tr = sayDone('redact', r, true) ?? '', en = sayDone('redact', r, false) ?? '';
+  check(/2 alan karartıldı.*2 yorum.*Sayfa 3, 4 taranmış.*Sayfa 5 kırpılmış/.test(tr) && !forPrograms.test(tr) && /3, 4 are scans/.test(en), `redaction names the pages it could not search: ${tr}`);
+  const none = sayDone('redact', { text: 'Nothing matched — no changes made.', data: { redacted: 0, unseen: { scans: [1], cropped: [] } } }, true) ?? '';
+  check(/değişmedi.*Sayfa 1 taranmış/.test(none), `also when nothing matched: ${none}`);
+  await says('crop_pages', { top: 20 }, /yalnızca gizlidir/);
+}
 const sig = await call('verify_signatures');
 check(/dijital imza yok/.test(saySignatures(sig.data, true) ?? ''), 'no signatures, in Turkish');
 check(/GEÇERSİZ/.test(saySignatures({ signatures: [{ kind: 'signature', intact: false, signer: 'X' }] }, true)!) && /kimliği doğrulanamadı/.test(saySignatures({ signatures: [{ kind: 'signature', intact: true, signer: 'X', chain: { trusted: false } }] }, true)!), 'a broken signature and an unconfirmed signer are both told');

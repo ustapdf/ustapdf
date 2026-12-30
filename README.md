@@ -35,7 +35,7 @@ Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
 - **Formlar:** alanları listeleme, doldurma (Türkçe karakterli değerler dahil), editörde sayfanın üzerinde doğrudan doldurma, düz (basılı tarzdaki) formları Acrobat'taki "Formu hazırla" gibi doldurulabilir yapma (boş kutular, onay kutuları ve boşluklar bulunur, etiketleriyle adlandırılır; taranmış formlarda etiketler OCR ile okunur), sayfaya fareyle alan çizme (çizilen kutu sayfadaki hücreye oturur), yeni alan oluşturma (metin, onay kutusu, açılır liste, liste, radyo düğmesi), düzleştirme
   - Acrobat'ta formu hazırlayanın seçtiği hazır seçenekler, belgedeki betik çalıştırılmadan uygulanır: sayı, yüzde, tarih, saat ve özel biçimler (posta kodu, telefon, kimlik numarası, serbest maske), değer aralığı denetimi, hesaplamalar (toplam, çarpım, ortalama, en küçük, en büyük ve basit alan gösterimiyle yazılmış formüller, formun hesaplama sırasıyla). Bunların dışındaki özel betikler listelenir ama çalıştırılmaz.
 - **Güvenlik:**
-  - **Gerçek karartma:** altındaki metin ve görüntü yok edilir.
+  - **Gerçek karartma:** altındaki metin ve görüntü yok edilir. Kişi adları her yazılışıyla bulunur; aynı sözler yorumlardan, form alanlarından, yer imlerinden ve bağlantılardan da silinir. Taranmış, yani okunamayan sayfalar bildirilir.
   - Kişisel veri bulma: e-posta, telefon, TCKN (sağlama kontrollü), IBAN (mod-97), kredi kartı (Luhn), IP adresi, tarih
   - AES-256 şifreleme ve şifre kaldırma
   - **Kısıtlı PDF'ler:** yazarının izin verdiği işlemler (form doldurma, yorum ekleme, sayfa döndürme ve sıralama, içerik değiştirme; hangisine izin verildiyse) sahip parolası olmadan yapılır ve kaydedilen dosya aynı korumayla, aynı izinlerle kalır. İzin verilmeyen işlemler nedeni söylenerek reddedilir; korumayı yalnızca sahip parolası kaldırır.
@@ -181,7 +181,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | `--sandbox` | `USTAPDF_SANDBOX=1` | Dosya erişimini yalnızca `--root` ile sınırlar |
 | `--port <n>` | `USTAPDF_PORT` | Editör ve köprü portu (varsayılan 7801) |
 | `--no-bridge` | | Canlı editör köprüsünü kapatır |
-| `--tools <kategoriler>` | `USTAPDF_TOOLS` | Yalnızca bazı araç gruplarını yükler, örn. `pages,content,annotate` |
+| `--tools <kategoriler>` | `USTAPDF_TOOLS` | Yalnızca bazı araç gruplarını yükler, örn. `pages,content,annotate`. `core`: günlük işler için 23 araç; ötekiler gerektiğinde `more_tools` ile bulunup `run_tool` ile çalıştırılır (yapay zekânın her konuşmada okuduğu liste yaklaşık altıda birine iner) |
 | | `USTAPDF_SOFFICE` | LibreOffice'in `soffice` yolu (standart konumlarda kendiliğinden bulunur) |
 | `--setup` | | veraPDF'i ve gerekirse Java'yı hemen kurar, sonra çıkar |
 | | `USTAPDF_VERAPDF`, `USTAPDF_JAVA` | Kendi veraPDF `cli.jar` dosyanız ve `java` yolu |
@@ -206,7 +206,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **135 araç** (132 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), yapılandırılmış çıktı (`structuredContent`) ve görsel sonuçlar bulunur. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **135 araç** (132 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), kısa metin yanıtı ve görsel sonuçlar bulunur. Bilinmeyen bir parametre sessizce yok sayılmaz, reddedilir. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi

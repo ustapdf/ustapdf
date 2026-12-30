@@ -1,6 +1,7 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { availableTools, BUILD, callTool, document, engineOps, restrictionsOf, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
+import { availableTools, BUILD, callTool, CORE_TOOLS, describeUnknown, slimSchema, toolJsonSchema, toolMap, unknownArgs, type ToolDef, document, engineOps, restrictionsOf, toBase64, ToolContext, ToolResult } from '@ustapdf/core';
 import type { EditorBridge } from './bridge.js';
 
 export const SERVER_INSTRUCTIONS = `UstaPDF: a complete PDF editor for AI agents.
@@ -17,7 +18,7 @@ Recipes (which tools, in which order):
 - Change existing text: search_text (exact spelling) → replace_text (keeps font, size and colour) → render_page. Scanned page: ocr mode=editable first.
 - Scanned document: ocr (lang tur+eng) → search_text to verify → save_pdf.
 - Text that looks right but copies, searches or extracts as garbage (open_pdf warns; mainframe statements): fix_text_encoding → get_text to check → save_pdf.
-- Personal data (KVKK/GDPR): find_sensitive_data → redact preview=true, show the user → redact → search_text to confirm it is gone → save_pdf to a new name.
+- Personal data (KVKK/GDPR): find_sensitive_data, and get_text for names in running text → redact with names, queries and sensitive in ONE call, preview=true, show the user → the same without preview → act on ⚠ lines (scanned pages need ocr first) → search_text to confirm it is gone → save_pdf to a new name.
 - Sign: all edits first → sign_pdf (timestamp=true, ltv=true for long-term) → verify_signatures → save_pdf. Never edit after signing.
 - Archive: convert_to_pdfa → check_pdfa. Merge / split / reorder: merge_documents, split_document, move_pages / reorder_pages.
 - Printed table of contents that does not click: link_toc (dryRun first to see how printed page numbers map to PDF pages).
@@ -27,14 +28,15 @@ Recipes (which tools, in which order):
 function toMcp(r: ToolResult) {
   const content: any[] = [{ type: 'text', text: r.text }];
   for (const img of r.images ?? []) content.push({ type: 'image', data: toBase64(img.data), mimeType: img.mimeType });
+  // The text only, no structuredContent: a client that gets both may hand the AI the data and drop the text (Claude Code
+  // does). get_text then says how many letters a page has, not which, warnings are lost, and long lists come in full.
   const out: any = { content, isError: r.isError || undefined };
-  if (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) out.structuredContent = r.data;
   return out;
 }
 
 export interface ServerOptions {
   bridge?: EditorBridge;
-  /** "all" (default) or a comma list of categories, e.g. "document,inspect,pages" */
+  /** "all" (default), "core" (the most used tools; the others through more_tools and run_tool) or a comma list of categories, e.g. "document,inspect,pages" */
   toolset?: string;
   version?: string;
   /** address of the web editor served by this process */
@@ -56,48 +58,68 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
   }
 
   /* ---------------------------------------------------------------- tools */
-  const cats = o.toolset && o.toolset !== 'all' ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
+  const core = o.toolset?.trim() === 'core';
+  const cats = o.toolset && o.toolset !== 'all' && !core ? new Set(o.toolset.split(',').map((s) => s.trim())) : undefined;
   const may = ctx.allow;
   const list = availableTools({ files: !!ctx.files, engine: !!ctx.engine, ocr: !!ctx.engine?.ocr })
     .filter((t) => (!cats || cats.has(t.category) || t.category === 'document') && (!may || may(t.name)));
   // the tools offered are the tools that run: a pipeline or workflow step outside them is refused too
   if (cats || may) { const names = new Set(list.map((t) => t.name)); ctx = { ...ctx, allow: (t) => names.has(t) }; }
   let outdatedTold = false;
-  for (const t of list) {
-    server.registerTool(t.name, {
-      title: t.title,
-      description: t.description,
-      inputSchema: t.input.shape,
-      annotations: {
-        title: t.title,
-        readOnlyHint: t.annotations?.readOnly ?? false,
-        destructiveHint: t.annotations?.destructive ?? false,
-        idempotentHint: t.annotations?.idempotent ?? false,
-        openWorldHint: t.annotations?.openWorld ?? false,
-      },
-    }, async (args: any) => {
-      const r = await callTool(t.name, args, ctx);
-      // after an edit, show the user where it happened
-      if (!r.isError && o.bridge?.connected && !t.annotations?.readOnly && typeof args?.page === 'number') {
-        try { o.bridge.focus(ctx.ws.get(args.doc).id, args.page); } catch { /* ignore */ }
-      }
-      const res = toMcp(r);
-      // once: tell the AI that the user's editor is newer than this server
-      const note = o.bridge?.outdatedNote;
-      if (note && !outdatedTold) { outdatedTold = true; res.content.push({ type: 'text', text: note }); }
-      return res;
+  /*
+   * The tools are listed and called here, not by the SDK's helper. That one drops arguments a tool does not
+   * have before UstaPDF sees them (the call then does something else than was asked, and says it went well),
+   * and its list carries parts that only cost the AI reading.
+   */
+  interface Offered { def: Record<string, unknown>; run: (args: any) => Promise<any> }
+  const offered = new Map<string, Offered>();
+  const offer = (name: string, title: string, description: string, input: Record<string, unknown>, annotations: Record<string, boolean>, run: Offered['run']) =>
+    offered.set(name, { def: { name, title, description, inputSchema: input, annotations }, run });
+  const hintsOf = (t: ToolDef) => ({
+    readOnlyHint: t.annotations?.readOnly ?? false, destructiveHint: t.annotations?.destructive ?? false,
+    idempotentHint: t.annotations?.idempotent ?? false, openWorldHint: t.annotations?.openWorld ?? false,
+  });
+  const runTool = async (name: string, args: any) => {
+    const r = await callTool(name, args, ctx);
+    // after an edit, show the user where it happened
+    if (!r.isError && o.bridge?.connected && !toolMap.get(name)?.annotations?.readOnly && typeof args?.page === 'number') {
+      try { o.bridge.focus(ctx.ws.get(args.doc).id, args.page); } catch { /* ignore */ }
+    }
+    const res = toMcp(r);
+    // once: tell the AI that the user's editor is newer than this server
+    const note = o.bridge?.outdatedNote;
+    if (note && !outdatedTold) { outdatedTold = true; res.content.push({ type: 'text', text: note }); }
+    return res;
+  };
+  for (const t of core ? list.filter((x) => CORE_TOOLS.includes(x.name)) : list) offer(t.name, t.title, t.description, slimSchema(toolJsonSchema(t)), hintsOf(t), (args) => runTool(t.name, args));
+  if (core) {
+    const rest = list.filter((t) => !CORE_TOOLS.includes(t.name));
+    offer('more_tools', 'Find more tools', `UstaPDF has ${rest.length} more tools: signing, watermarks, page numbers, stamps, comments, forms, tables, compression, PDF/A, passwords, attachments, bookmarks, 3D, batches and more. Without names: the list of them. With names: how each is called. Then use run_tool.`, {
+      type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, description: 'Tools to describe in full' } },
+    }, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, async (a) => {
+      const extra = Object.keys(a ?? {}).filter((k) => k !== 'names');
+      if (extra.length) return toMcp({ isError: true, text: `more_tools has no argument "${extra[0]}". Known: names` });
+      if (!a?.names?.length) return toMcp({ text: [...new Set(rest.map((t) => t.category))].map((c) => `${c}: ${rest.filter((t) => t.category === c).map((t) => t.name).join(', ')}`).join('\n') });
+      return toMcp({ text: a.names.map((n: string) => { const t = list.find((x) => x.name === n); return t ? `${t.name}: ${t.description}\nargs: ${JSON.stringify(slimSchema(toolJsonSchema(t)))}` : `${n}: no such tool`; }).join('\n\n') });
     });
+    offer('run_tool', 'Run another tool', 'Run a tool that is not in this list, by name (see more_tools).', {
+      type: 'object', properties: { name: { type: 'string' }, args: { type: 'object', description: 'As more_tools describes them' } }, required: ['name'],
+    }, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, (a) => runTool(String(a?.name ?? ''), a?.args ?? {}));
   }
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...offered.values()].map((t) => t.def) as any }));
+  server.server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const t = offered.get(req.params.name);
+    // an unknown name: callTool says which one is near
+    if (!t) return toMcp(offered.size && !toolMap.has(req.params.name) ? await callTool(req.params.name, {}, ctx) : { isError: true, text: `${req.params.name} is not available here${core ? ': call it with run_tool' : ''}` });
+    try { return await t.run(req.params.arguments ?? {}); } catch (e: any) { return toMcp({ isError: true, text: e?.message ?? String(e) }); }
+  });
 
   /* ---------------------------------------------------------------- live editor tools */
   if (o.bridge) {
     const bridge = o.bridge;
-    server.registerTool('editor_status', {
-      title: 'Editor status',
-      description: 'Is the UstaPDF editor open and connected? Which document and page is the user looking at, and what text have they selected? Use this to understand "this page" / "the selected text".',
-      inputSchema: {},
-      annotations: { readOnlyHint: true },
-    }, async () => {
+    offer('editor_status', 'Editor status',
+      'Is the UstaPDF editor open and connected? Which document and page is the user looking at, and what text have they selected? Use this to understand "this page" / "the selected text".',
+      { type: 'object', properties: {} }, { readOnlyHint: true }, async () => {
       const v = bridge.view;
       const doc = v.docId ? ctx.ws.list().find((d) => d.id === v.docId) : undefined;
       const text = bridge.connected
@@ -109,23 +131,23 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
     if (o.editorUrl && o.openUrl) {
       const url = o.editorUrl;
       const openUrl = o.openUrl;
-      server.registerTool('open_editor', {
-        title: 'Open the editor',
-        description: 'Open the UstaPDF editor in the user\'s web browser so they can watch and take part in the edits live. Only when the user wants to see the document.',
-        inputSchema: {},
-        annotations: { readOnlyHint: true, openWorldHint: true },
-      }, async () => {
+      offer('open_editor', 'Open the editor',
+        'Open the UstaPDF editor in the user\'s web browser so they can watch and take part in the edits live. Only when the user wants to see the document.',
+        { type: 'object', properties: {} }, { readOnlyHint: true, openWorldHint: true }, async () => {
         if (bridge.connected) return toMcp({ text: `The editor is already open (${bridge.connected} window${bridge.connected > 1 ? 's' : ''}).` });
         openUrl(url);
         return toMcp({ text: `Opened ${url} in the browser. It shows all open documents and live changes.` });
       });
     }
-    server.registerTool('show_in_editor', {
-      title: 'Show page in editor',
-      description: 'Scroll the user\'s editor to a page and optionally flash areas (rects in points, top-left origin), with a short message.',
-      inputSchema: { doc: z.string().optional(), page: z.number().int().min(1), rects: z.array(z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })).optional(), message: z.string().optional() },
-      annotations: { readOnlyHint: true },
-    }, async (a) => {
+    const showInput = z.object({ doc: z.string().optional(), page: z.number().int().min(1), rects: z.array(z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })).optional(), message: z.string().optional() });
+    offer('show_in_editor', 'Show page in editor',
+      'Scroll the user\'s editor to a page and optionally flash areas (rects in points, top-left origin), with a short message.',
+      slimSchema(z.toJSONSchema(showInput, { target: 'draft-7' })), { readOnlyHint: true }, async (raw) => {
+      const extra = unknownArgs(showInput, raw);
+      if (extra.length) { const u = describeUnknown('show_in_editor', extra); return toMcp({ isError: true, text: `${u.message}\nNext: ${u.next}` }); }
+      const p = showInput.safeParse(raw);
+      if (!p.success) return toMcp({ isError: true, text: `Invalid arguments for show_in_editor: ${p.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}` });
+      const a = p.data;
       const d = ctx.ws.get(a.doc);
       if (!bridge.connected) return toMcp({ text: 'No editor connected.', isError: true });
       ctx.ws.activate(d.id, ctx.origin);
@@ -191,7 +213,7 @@ export function createMcpServer(ctx: ToolContext, o: ServerOptions = {}): McpSer
   p('fill_form', 'Fill a PDF form', 'Interactively fill a form', { file, data: z.string().optional().describe('Facts to use, free text') }, (a) =>
     `Open "${a.file}". Call list_form_fields and render the form pages to understand each field. ${a.data ? `Fill using this information: ${a.data}. ` : ''}Ask me for anything missing, then fill_form, render the pages to verify, and save_pdf to a new file next to the original with "-filled" in the name. If the PDF has no fields, place the answers with add_text at the right positions (use render_page grid=true).`);
   p('redact_personal_data', 'Redact personal data (KVKK/GDPR)', 'Find and permanently remove personal data', { file }, (a) =>
-    `Open "${a.file}". Run find_sensitive_data (all kinds) and search for names/addresses you can identify from get_text. Show me the list grouped by page and wait for my confirmation. Then use redact (sensitive kinds + queries), verify with search_text and render_page that nothing remains, run sanitize, and save_pdf as a new "-redacted" file.`);
+    `Open "${a.file}". If a tool reports pages without readable text, run ocr on them first. Run find_sensitive_data, then read get_text for people and addresses in running text (that list holds only labelled ones). Call redact with preview=true: names for the people, queries for other texts, sensitive for the kinds. Show me the list grouped by page and wait for my confirmation. Then run the same call without preview, act on every ⚠ line, verify with search_text and render_page that nothing remains, run sanitize, and save_pdf as a new "-redacted" file.`);
   p('prepare_for_sharing', 'Prepare for sharing', 'Clean, number, protect and save', { file, password: z.string().optional() }, (a) =>
     `Open "${a.file}". Check get_info and list_annotations. Remove comments if any (ask me), sanitize hidden data, optimize size, add page numbers "{page} / {total}" if missing, set sensible metadata, ${a.password ? `and save with userPassword "${a.password}"` : 'and save'} as a new "-final" file. Report the size before/after.`);
   p('make_searchable', 'OCR a scanned PDF', 'Make a scanned document searchable', { file, language: z.string().optional() }, (a) =>

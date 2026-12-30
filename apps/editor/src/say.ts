@@ -106,6 +106,7 @@ const DONE: Line[] = [
   [/^Split .* into (\d+) part/, 'Belge $1 parçaya bölündü; her biri ayrı sekmede. Her birini ayrıca kaydedin.', 'The document was split into $1 parts, each in its own tab. Save each of them.'],
   [/^✓? ?Replaced (\d+)/, '$1 yerde değiştirildi.', 'Replaced in $1 place(s).'],
   [/^✓ redact (\d+) area/, '$1 alan karartıldı. Dosyayı kaydettikten sonra geri alınamaz.', '$1 area(s) redacted. Once the file is saved this cannot be undone.'],
+  [/^✓ crop pages[\s\S]*only hidden/, 'Sayfalar kırpıldı. Kesilen bölüm yalnızca gizlidir, dosyada durur; tamamen silmek için Kırp aracında “Dışarıda kalanı sil” seçeneğini işaretleyin.', 'The pages were cropped. What was cut off is only hidden and still in the file; to delete it, tick “Delete what is outside” in the Crop tool.'],
   [/^✓ insert /, 'Sayfalar eklendi.', 'The pages were inserted.'],
   [/^✓ set metadata/, 'Belge bilgileri değişti.', 'The document details were changed.'],
   [/^✓ tab order/, 'Alanlar arasındaki geçiş sırası ayarlandı.', 'The tab order was set.'],
@@ -138,6 +139,13 @@ export function sayDone(tool: string, r: Said, tr: boolean): string | undefined 
   if (tool === 'redact' && s && !d.preview) {
     if (d.touching) s += L(` ⚠ ${d.touching} yerde alanın kenarında yazı kalmış olabilir; kaydetmeden önce sayfa ${(d.pages ?? []).slice(0, 12).join(', ')} üzerinde denetleyin.`, ` ⚠ In ${d.touching} place(s) text may remain at the edge; check page(s) ${(d.pages ?? []).slice(0, 12).join(', ')} before saving.`);
     if (d.pictures?.length) s += L(` ${d.pictures.length} sayfa resme dönüştü; aranabilir kalması için metin tanıma çalıştırın.`, ` ${d.pictures.length} page(s) became pictures; run text recognition to keep them searchable.`);
+  }
+  if (tool === 'redact' && s) {
+    const list = (v: unknown) => (Array.isArray(v) ? v as number[] : []).slice(0, 12).join(', ');
+    if (!d.preview && !d.redacted && d.elsewhere?.length) s = L('Yazı sayfalarda yok; yorum, form alanı, yer imi ve bağlantılardan silindi.', 'The text is not on the pages; it was removed from comments, form fields, bookmarks and links.');
+    else if (!d.preview && d.elsewhere?.length) s += L(` ${d.elsewhere.length} yorum, form alanı, yer imi ya da bağlantıdan da silindi.`, ` It was also removed from ${d.elsewhere.length} comment(s), form field(s), bookmark(s) or link(s).`);
+    if (list(d.unseen?.scans)) s += L(` ⚠ Sayfa ${list(d.unseen.scans)} taranmış, yazısı okunamadığı için aranmadı: önce metin tanıma çalıştırın.`, ` ⚠ Page(s) ${list(d.unseen.scans)} are scans whose text could not be searched: run text recognition first.`);
+    if (list(d.unseen?.cropped)) s += L(` ⚠ Sayfa ${list(d.unseen.cropped)} kırpılmış; görünmeyen bölümünde yazı var ve aranmadı.`, ` ⚠ Page(s) ${list(d.unseen.cropped)} are cropped; there is text in the hidden part, and it was not searched.`);
   }
   if (tool === 'sanitize' && Array.isArray(d.removed)) s = d.removed.length ? L('Gizli veriler temizlendi.', 'Hidden data was removed.') : L('Temizlenecek gizli veri bulunamadı.', 'There was no hidden data to remove.');
   return s;

@@ -78,7 +78,6 @@ export function collectGarbage(doc: PDFDocument): number {
   const pages = doc.getPages(), inTree = new Set(pages.map((p) => p.ref.toString()));
   const count = doc.catalog.Pages().lookup(PDFName.of('Count')) as { asNumber?: () => number } | undefined;
   const whole = count?.asNumber?.() === pages.length;
-  let unread = false;
   const seen = new Set<string>();
   const stack: unknown[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
   while (stack.length) {
@@ -91,7 +90,9 @@ export function collectGarbage(doc: PDFDocument): number {
       seen.add(k);
       stack.push(t);
     } else if (o instanceof PDFInvalidObject) {
-      unread = true;
+      // an object the library could not read may name others: those stay, the rest is still thrown away
+      // (keeping everything would leave redacted text in the file because of one damaged object)
+      for (const m of rawOf(o).matchAll(/(?<!\d)(\d{1,10})\s+(\d{1,5})\s+R(?![A-Za-z0-9])/g)) stack.push(PDFRef.of(+m[1], +m[2]));
     } else if (o instanceof PDFDict) {
       for (const [, v] of o.entries()) stack.push(v);
     } else if (o instanceof PDFArray) {
@@ -100,11 +101,45 @@ export function collectGarbage(doc: PDFDocument): number {
       for (const [, v] of o.dict.entries()) stack.push(v);
     }
   }
-  // an object the library could not read may name others: nothing is thrown away then
-  if (unread) return 0;
   let n = 0;
   for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) { ctx.delete(ref); n++; }
   return n;
+}
+
+/** The bytes of an object the library could not read, a letter per byte. */
+export function rawOf(o: PDFInvalidObject): string {
+  const b = new Uint8Array(o.sizeInBytes());
+  o.copyBytesInto(b, 0);
+  let s = '';
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return s;
+}
+
+/** A page the library cannot read would be left as it is, or a blank one put beside it, while the result says it is done. */
+export function checkPages(doc: PDFDocument, shown?: number) {
+  const seen = new Set<unknown>(), todo: unknown[] = [doc.catalog.get(PDFName.of('Pages'))];
+  let broken = shown !== undefined && shown !== doc.getPageCount();
+  while (todo.length && !broken) {
+    const raw = todo.pop(), o = raw instanceof PDFRef ? doc.context.lookup(raw) : raw;
+    if (seen.has(o)) continue;
+    seen.add(o);
+    if (!(o instanceof PDFDict)) { broken = true; break; }
+    const kids = o.lookup(PDFName.of('Kids'));
+    if (kids instanceof PDFArray) todo.push(...kids.asArray());
+  }
+  if (broken) throw new PdfToolError('A page of this PDF is damaged, so nothing can be redacted safely: what is on it would stay in the file', { next: 'use the repair tool, check the pages with render_page, and redact the repaired copy' });
+}
+
+/** The content streams of a page, with the list that names them when it is an object of its own. */
+export function contentRefs(doc: PDFDocument, node: PDFDict): PDFRef[] {
+  const c = node.get(PDFName.of('Contents')), list = c instanceof PDFRef ? doc.context.lookup(c) : c;
+  return [...c instanceof PDFRef ? [c] : [], ...list instanceof PDFArray ? list.asArray().filter((x): x is PDFRef => x instanceof PDFRef) : []];
+}
+
+/** Throw content away that no page draws any more, whatever else in the file still names it. */
+export function dropContent(doc: PDFDocument, old: PDFRef[]) {
+  const used = new Set(doc.getPages().flatMap((p) => contentRefs(doc, p.node)).map(String));
+  for (const r of old) if (!used.has(String(r))) doc.context.delete(r);
 }
 
 /** Open, mutate, save. */

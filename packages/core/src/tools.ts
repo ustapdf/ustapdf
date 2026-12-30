@@ -1653,6 +1653,7 @@ export const tools: ToolDef[] = [
     annotations: { destructive: true },
     async run(a, ctx) {
       const d = ctx.ws.get(a.doc);
+      await eng.checkRedactable(ctx.engine, d.bytes);
       const areas: (eng.RedactArea & { label?: string })[] = [...(a.areas ?? [])];
       // every match, however many: the boxes measured from the page's glyphs, or the whole run when a match cannot be measured
       let wholeRuns = 0;

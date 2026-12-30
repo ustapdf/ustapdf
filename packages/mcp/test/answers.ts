@@ -266,6 +266,53 @@ for (const size of [9, 11, 14]) {
   check(/Nothing matched/.test(again.text), 'a second run finds nothing more');
 }
 
+/* small files made to keep the new searches busy, or to stop them half way */
+{
+  const zlib = await import('node:zlib');
+  const pdf = (objs: (string | { d: string; s: string })[]) => {
+    const parts: Buffer[] = [Buffer.from('%PDF-1.7\n')], off: number[] = []; let len = 9;
+    objs.forEach((o, i) => {
+      const z = typeof o === 'string' ? undefined : zlib.deflateSync(Buffer.from(o.s, 'latin1'));
+      const b = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`), z ? Buffer.concat([Buffer.from(`<< ${(o as { d: string }).d} /Filter /FlateDecode /Length ${z.length} >>\nstream\n`), z, Buffer.from('\nendstream')]) : Buffer.from(o as string, 'latin1'), Buffer.from('\nendobj\n')]);
+      off.push(len); parts.push(b); len += b.length;
+    });
+    parts.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${len}\n%%EOF`));
+    return Buffer.concat(parts);
+  };
+  const make = (cat: string, more = '', res = '', ...extra: (string | { d: string; s: string })[]) => pdf([`<< /Type /Catalog /Pages 2 0 R ${cat} >>`, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> ${res} >> >>`, { d: '', s: `BT /F 10 Tf 50 700 Td (Ayse Yilmaz burada) Tj ET ${more}` }, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', ...extra]);
+  const calls = '/X Do '.repeat(2000);
+  const files: [string, Buffer, string, Record<string, unknown>][] = [
+    ['forms that call themselves', make('', calls, '/XObject << /X 6 0 R >>', { d: '/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /XObject << /X 6 0 R >> >>', s: calls }), 'search_text', { query: 'yok' }],
+    ['a script that unpacks to 200 MB', make('/OpenAction << /S /JavaScript /JS 6 0 R >>', '', '', { d: '', s: ' '.repeat(200e6) }), 'redact', { names: ['Ayse Yilmaz'] }],
+    ['a link target with a name of 300 000 letters', make(`/Names << /Dests << /Names [(Ayse Yilmaz) [3 0 R /Fit] (${'z'.repeat(300000)}) [3 0 R /Fit]] >> >>`), 'redact', { names: ['Ayse Yilmaz'] }],
+  ];
+  for (const [what, bytes, tool, args] of files) {
+    await fs.writeFile(path.join(out, 'tuzak.pdf'), bytes);
+    await call('open_pdf', { path: 'tuzak.pdf' });
+    const t0 = Date.now(), r = await call(tool, args), ms = Date.now() - t0;
+    check(!r.isError && ms < 20000, `${what}: ends in time (${ms} ms)${r.isError ? ` ${r.text.slice(0, 80)}` : ''}`);
+    if (what.startsWith('a script')) check(/script: \(too large to be searched\)/.test(r.text), 'a script too large to look through is taken out, and said so');
+  }
+}
+
+/* a damaged object somewhere in the file may not keep the old content in it, nor may a damaged page pass for a redacted one */
+{
+  const { PDFDocument, StandardFonts, PDFHexString, PDFRawStream, decodePDFRawStream } = await import('@cantoo/pdf-lib');
+  const d = await PDFDocument.create(), f = await d.embedFont(StandardFonts.Helvetica), p = d.addPage([595, 842]);
+  p.drawText('Ayse Yilmaz burada', { x: 50, y: 700, size: 12, font: f });
+  const o = d.context.register(d.context.obj({ Bozulacak: 1, Name: PDFHexString.fromText('Ayse Yilmaz') }));
+  d.catalog.set((await import('@cantoo/pdf-lib')).PDFName.of('Ek'), o);
+  const plain = Buffer.from(await d.save({ useObjectStreams: false })).toString('latin1');
+  const run = async (s: string, bad = false) => { await fs.writeFile(path.join(out, 'bozuk.pdf'), Buffer.from(s, 'latin1')); const r = await call('open_pdf', { path: 'bozuk.pdf' }); return r.isError ? r : call('redact', { names: ['Ayse Yilmaz'] }, bad); };
+  let r = await run(plain.replace('/Bozulacak 1', '/Bozulacak >'));
+  let all = '';
+  for (const [, v] of (await PDFDocument.load(ctx.ws.get().bytes, { updateMetadata: false, throwOnInvalidObject: false })).context.enumerateIndirectObjects()) all += v instanceof PDFRawStream ? Buffer.from(decodePDFRawStream(v).decode()).toString('latin1') : String(v);
+  const file = Buffer.from(ctx.ws.get().bytes).toString('latin1');
+  check(!r.isError && !/59696C6D617A|Yilmaz/i.test(all) && !/00590069006C006D/i.test(file + all), `a damaged object in the file: the old content does not stay behind it${r.isError ? ` ${r.text.slice(0, 90)}` : ''}`);
+  r = await run(plain.replace('/MediaBox [ 0 0 595 842 ]', '/MediaBox [ 0 0 595 842 ] 5 5'), true);
+  check(r.isError && /damaged/.test(r.text), `a damaged page: refused, not called done (${r.text.slice(0, 60)})`);
+}
+
 /* 10. long answers are shortened, and say so */
 {
   await call('create_pdf', { pages: 1, name: 'yorumlu.pdf' });

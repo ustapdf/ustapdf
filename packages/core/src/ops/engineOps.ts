@@ -2,7 +2,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, de
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
-import { collectGarbage, load, loadToRead, pruneOrphanFields, save } from './common.js';
+import { checkPages, collectGarbage, contentRefs, dropContent, load, loadToRead, pruneOrphanFields, save } from './common.js';
 import { IDENTITY, apply, mul, num, type Matrix } from './contentstream.js';
 import { pageGlyphs, rewriteGlyphs, setPageContent, type Glyph, type PageGlyphs } from './glyphs.js';
 import { BlankFont, canDraw, RTL } from './blankfont.js';
@@ -65,7 +65,8 @@ function columnsOf(pt: PageText): Indexed[] {
     }
     return out;
   });
-  if (!segs.some((l) => l.length > 1)) return [];
+  // (hundreds of pieces side by side are a drawing, not columns)
+  if (!segs.some((l) => l.length > 1) || segs.some((l) => l.length > 100)) return [];
   segs.forEach((line, i) => {
     for (const s of line) for (let j = i + 1; j < segs.length && !s.next; j++) {
       const gap = segs[j][0].y - s.y;
@@ -190,9 +191,12 @@ export async function findOnPages<R extends Range>(engine: Engine | undefined, b
     const idx = indexPage(pt);
     let pg: PageGlyphs | undefined | null = null;
     const found = find(idx.full).map((r) => ({ r, idx, parts: partsFor(pt, idx, r.start, r.end), from: r.start }));
-    if (o.columns !== false) for (const col of columnsOf(pt)) for (const r of find(col.full)) {
+    const taken = new Map<number, { a: number; b: number }[]>();
+    const cols = o.columns !== false ? columnsOf(pt) : [];
+    if (cols.length) for (const f of found) for (const p of f.parts) taken.set(p.item, [...taken.get(p.item) ?? [], p]);
+    for (const col of cols) for (const r of find(col.full)) {
       const parts = partsFor(pt, col, r.start, r.end);
-      const known = parts.every((p) => found.some((f) => f.parts.some((q) => q.item === p.item && q.a <= p.a && q.b >= p.b)));
+      const known = parts.every((p) => taken.get(p.item)?.some((q) => q.a <= p.a && q.b >= p.b));
       if (!known && parts.length) found.push({ r, idx: col, parts, from: idx.map.findIndex((m) => m.item === parts[0].item && m.offset === parts[0].a) });
     }
     for (const { r: { start: a, end: b, ...more }, idx: src, parts, from: s } of found.sort((x, y) => x.from - y.from)) {
@@ -265,6 +269,7 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
   const doc = await load(bytes);
   const ctx = doc.context;
   const done = new Set<string>();
+  const old = [...pages.keys()].flatMap((i) => contentRefs(doc, doc.getPage(i).node));
   for (const [i, ro] of pages) {
     let img;
     if (ro.adjust && engine.renderPixels && engine.encodePixels) {
@@ -297,6 +302,7 @@ async function replaceWithRaster(bytes: Uint8Array, engine: Engine, pages: Map<n
     doc.catalog.delete(PDFName.of('Metadata'));
   }
   // the old page streams, fonts and images are now unreferenced: drop them from the file
+  dropContent(doc, old);
   collectGarbage(doc);
   return save(doc);
 }
@@ -548,6 +554,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
     if (plans.size) {
       const doc = await load(bytes);
       const done = new Set<string>();
+      const old = [...plans.keys()].flatMap((i) => contentRefs(doc, doc.getPage(i).node));
       for (const [i, plan] of plans) { applyRemoval(doc, i, plan, all.get(i)!); done.add(doc.getPage(i).ref.toString()); }
       pruneOrphanFields(doc);
       scrubStructure(doc, done);
@@ -556,6 +563,7 @@ export async function redact(engine: Engine | undefined, bytes: Uint8Array, area
         for (const k of ['Title', 'Author', 'Subject', 'Keywords']) info.delete(PDFName.of(k));
         doc.catalog.delete(PDFName.of('Metadata'));
       }
+      dropContent(doc, old);
       collectGarbage(doc);
       out = await save(doc);
     }
@@ -596,6 +604,11 @@ export async function dropOutside(engine: Engine | undefined, bytes: Uint8Array,
 
 /** An area to redact. text: the rects are boxes of text found by search; they are fitted to the ink before painting. */
 export interface RedactArea { page: number; rects: Rect[]; text?: boolean }
+
+/** Refuses a document of which a page cannot be read for writing. */
+export async function checkRedactable(engine: Engine | undefined, bytes: Uint8Array) {
+  checkPages(await loadToRead(bytes), engine ? await engine.pageCount(bytes) : undefined);
+}
 
 /** What to remove for a search hit: its measured boxes, or the whole runs it lies in when it could not be measured. */
 export const redactRects = (h: SearchHit): Rect[] => (h.exact ? h.rects : h.runs);

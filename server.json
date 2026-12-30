@@ -8,12 +8,12 @@
     "source": "github",
     "subfolder": "packages/mcp"
   },
-  "version": "0.6.13",
+  "version": "0.6.14",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@ustapdf/mcp",
-      "version": "0.6.13",
+      "version": "0.6.14",
       "transport": {
         "type": "stdio"
       }

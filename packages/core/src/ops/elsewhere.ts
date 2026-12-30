@@ -1,6 +1,6 @@
-import { PDFArray, PDFButton, PDFDict, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFOptionList, PDFRawStream, PDFRef, PDFStream, PDFString, PDFTextField, decodePDFRawStream, type PDFDocument, type PDFPage } from '@cantoo/pdf-lib';
+import { PDFArray, PDFButton, PDFDict, PDFDropdown, PDFHexString, PDFInvalidObject, PDFName, PDFNull, PDFNumber, PDFOptionList, PDFRawStream, PDFRef, PDFStream, PDFString, PDFTextField, decodePDFRawStream, type PDFDocument, type PDFPage } from '@cantoo/pdf-lib';
 import { pageFrame, parsePages, uniqueSorted } from '../util.js';
-import { collectGarbage, load, loadToRead, save } from './common.js';
+import { collectGarbage, load, loadToRead, save, rawOf } from './common.js';
 import { IDENTITY, apply, mul, num, parseContent, type Matrix, type Operation } from './contentstream.js';
 import type { Range } from './finders.js';
 import { pageContent, pageGlyphs } from './glyphs.js';
@@ -11,7 +11,7 @@ import { pageContent, pageGlyphs } from './glyphs.js';
 const N = PDFName.of;
 const text = (v: unknown) => { if (!(v instanceof PDFString || v instanceof PDFHexString)) return undefined; try { return v.decodeText(); } catch { return v.asString(); } };
 
-/** where: comment, field, bookmark, link, field name, field option, layer, page label, link target, script, alternate text, other */
+/** where: comment, field, bookmark, link, field name, field option, layer, page label, link target, script, alternate text, damaged object, other */
 export interface Elsewhere { where: string; page?: number; text: string }
 export interface ElsewhereResult { found: Elsewhere[]; /** attached files whose name matches: they stay, their content is not searched */ files: string[]; attachments: number }
 
@@ -102,8 +102,21 @@ function walk(doc: PDFDocument, find: (s: string) => Range[], pages: string | un
   return { found, files: [], attachments: 0 };
 }
 
+/** What a stream unpacks to, or nothing past a size no honest file has: a small file can hold hundreds of megabytes of blanks. */
+const MOST = 16 * 1024 * 1024;
+/** One letter per byte, whatever the byte. */
+function latin1(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return s;
+}
+function unpack(s: PDFRawStream): Uint8Array | undefined {
+  const b = decodePDFRawStream(s).getBytes(MOST + 1) as Uint8Array;
+  return b.length > MOST ? undefined : b;
+}
+
 /** Not words for a reader (times, marks, looks), or looked after elsewhere (attached files, what is drawn, metadata). */
-const NOT_WORDS = new Set(['Parent', 'P', 'Pg', 'Resources', 'AP', 'Metadata', 'Thumb', 'PieceInfo', 'EmbeddedFiles', 'EF', 'AF', 'ID', 'M', 'CreationDate', 'ModDate', 'LastModified', 'NM', 'DA', 'DR', 'DS', 'Lang', 'Perms', 'DSS', 'XFA', 'OutputIntents', 'Version']);
+const NOT_WORDS = new Set(['P', 'Pg', 'Resources', 'AP', 'Metadata', 'Thumb', 'PieceInfo', 'EmbeddedFiles', 'EF', 'AF', 'ID', 'M', 'CreationDate', 'ModDate', 'LastModified', 'NM', 'DA', 'DR', 'DS', 'Lang', 'Perms', 'DSS', 'XFA', 'OutputIntents', 'Version']);
 const PLACES: Record<string, string> = { OCProperties: 'layer', PageLabels: 'page label', Dests: 'link target', JavaScript: 'script', JS: 'script', StructTreeRoot: 'alternate text', Opt: 'field option', MK: 'field', Outlines: 'bookmark', AcroForm: 'field' };
 
 /**
@@ -113,7 +126,7 @@ const PLACES: Record<string, string> = { OCProperties: 'layer', PageLabels: 'pag
  */
 function sweep(doc: PDFDocument, find: (s: string) => Range[], known: Set<unknown>, found: Elsewhere[], change: boolean) {
   const look = (v: unknown) => (v instanceof PDFRef ? doc.context.lookup(v) : v);
-  const ranges = (s: string) => { const r = find(s); return r.length || s.length > 200 ? r : find(s.replace(/[-_.+]/g, ' ')); };
+  const ranges = (s: string) => { const r = find(s); return r.length || s.length > 200 || !/[-_.+]/.test(s) ? r : find(s.replace(/[-_.+]/g, ' ')); };
   const renamed = new Map<string, string>(), taken = new Set<string>();
   /** the new name for something others refer to; two of them must not fall together */
   const rename = (s: string, rs: Range[]) => {
@@ -126,7 +139,7 @@ function sweep(doc: PDFDocument, find: (s: string) => Range[], known: Set<unknow
   const redraw = new Set<PDFDict>();
   let form = false;
   const seen = new Set<unknown>();
-  const todo: { v: unknown; key: string; place: string; put: (x: PDFHexString | PDFName | PDFRef) => void; field?: PDFDict }[] = [{ v: doc.catalog, key: '', place: 'other', put: () => {} }];
+  const todo: { v: unknown; key: string; place: string; put: (x: PDFHexString | PDFName | PDFRef | typeof PDFNull) => void; field?: PDFDict }[] = [{ v: doc.catalog, key: '', place: 'other', put: () => {} }];
   while (todo.length) {
     const { v: raw, key, place, put, field } = todo.pop()!;
     const v = look(raw);
@@ -147,11 +160,24 @@ function sweep(doc: PDFDocument, find: (s: string) => Range[], known: Set<unknow
       if (rs.length) { report('link target', s); if (change) put(N(rename(s, rs))); }
       continue;
     }
+    if (v instanceof PDFInvalidObject) {
+      // damaged, so no reader can use it, yet its words can still be read in the file
+      if (seen.has(v)) continue;
+      seen.add(v);
+      const s = [...rawOf(v).slice(0, MOST).matchAll(/<([0-9A-Fa-f\s]{4,})>|\(((?:[^()\\]|\\[^])*)\)/g)].map((m) => { try { return (m[1] ? PDFHexString.of(m[1].replace(/\s/g, '')) : PDFString.of(m[2])).decodeText(); } catch { return ''; } }).find((x) => ranges(x).length);
+      if (s) { report('damaged object', s); if (change) put(PDFNull); }
+      continue;
+    }
     if (v instanceof PDFStream) {
       if (key !== 'JS' || seen.has(v)) continue;
       seen.add(v);
       let s = '';
-      try { s = v instanceof PDFRawStream ? scriptText(decodePDFRawStream(v).decode()) : ''; } catch { /* cannot be read */ }
+      try {
+        const b = v instanceof PDFRawStream ? unpack(v) : new Uint8Array();
+        // too large to look through: said so, and taken out rather than kept unread
+        if (!b) { report('script', '(too large to be searched)'); if (change) put(PDFHexString.fromText('')); continue; }
+        s = scriptText(b);
+      } catch { /* cannot be read */ }
       const rs = s ? find(s) : [];
       if (rs.length) { report('script', s); if (change) put(doc.context.register(doc.context.flateStream(mask(s, rs, '*')))); }
       continue;
@@ -193,7 +219,7 @@ function sweep(doc: PDFDocument, find: (s: string) => Range[], known: Set<unknow
       if (!(d instanceof PDFDict) || been.has(d)) return;
       been.add(d);
       const a = d.lookup(N('Names')), kids = d.lookup(N('Kids'));
-      if (a instanceof PDFArray) for (let i = 0; i + 1 < a.size(); i += 2) { const key = a.lookup(i); if (key instanceof PDFString || key instanceof PDFHexString) pairs.push([String.fromCharCode(...key.asBytes()), a.get(i), a.get(i + 1)]); }
+      if (a instanceof PDFArray) for (let i = 0; i + 1 < a.size(); i += 2) { const key = a.lookup(i); if (key instanceof PDFString || key instanceof PDFHexString) pairs.push([latin1(key.asBytes()), a.get(i), a.get(i + 1)]); }
       if (kids instanceof PDFArray) kids.asArray().forEach(collect);
     };
     if (!names.has(N(kind))) continue;
@@ -213,7 +239,7 @@ function sweep(doc: PDFDocument, find: (s: string) => Range[], known: Set<unknow
 }
 /** Bytes of a script as text: UTF-16 with its mark, else one byte per letter. */
 function scriptText(b: Uint8Array): string {
-  return b[0] === 0xfe && b[1] === 0xff ? new TextDecoder('utf-16be').decode(b.subarray(2)) : new TextDecoder('latin1').decode(b);
+  return b[0] === 0xfe && b[1] === 0xff ? new TextDecoder('utf-16be').decode(b.subarray(2)) : latin1(b);
 }
 
 /** Where the text or the data is found beside the pages. */
@@ -254,6 +280,9 @@ function textOutside(doc: PDFDocument, page: PDFPage): boolean {
 function picturesOn(doc: PDFDocument, page: PDFPage, pageNo: number): PictureBox[] {
   const f = pageFrame(page), sheet = f.width * f.height;
   const found: PictureBox[] = [];
+  // forms can call forms: a small file could keep this busy for ever
+  let steps = 300000;
+  const forms = new Map<PDFRawStream, Operation[]>();
   const walkOps = (ops: Operation[], res: PDFDict | undefined, start: Matrix, depth: number) => {
     let m = start;
     const stack: Matrix[] = [];
@@ -264,6 +293,7 @@ function picturesOn(doc: PDFDocument, page: PDFPage, pageNo: number): PictureBox
       if (w >= 60 && h >= 40 && w * h >= sheet * 0.025 && Math.min(pw, ph) >= 80) found.push({ page: pageNo, x: Math.round(x0), y: Math.round(y0), width: Math.round(w), height: Math.round(h) });
     };
     for (const op of ops) {
+      if (--steps < 0 || found.length >= 300) return;
       const a = op.operands;
       if (op.op === 'q') stack.push(m);
       else if (op.op === 'Q') m = stack.pop() ?? m;
@@ -278,7 +308,7 @@ function picturesOn(doc: PDFDocument, page: PDFPage, pageNo: number): PictureBox
         const fm = x.dict.lookup(N('Matrix'));
         const own = fm instanceof PDFArray && fm.size() === 6 ? fm.asArray().map((v) => Number(String(doc.context.lookup(v)))) as Matrix : IDENTITY;
         const inner = x.dict.lookup(N('Resources'));
-        try { walkOps(parseContent(new TextDecoder('latin1').decode(decodePDFRawStream(x).decode())), inner instanceof PDFDict ? inner : res, mul(own, m), depth + 1); } catch { /* cannot be read */ }
+        try { const inside = forms.get(x) ?? parseContent(latin1(unpack(x) ?? new Uint8Array())); forms.set(x, inside); walkOps(inside, inner instanceof PDFDict ? inner : res, mul(own, m), depth + 1); } catch { /* cannot be read */ }
       }
     }
   };

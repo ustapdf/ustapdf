@@ -58,6 +58,23 @@ async function handOver(file, shell, o = {}) {
   return 'manual';
 }
 
+/**
+ * Is UstaPDF already in Claude Desktop's settings file (added by hand, not as an extension)?
+ * 'latest': its command fetches the newest server at every start; 'other': another version or a program of the user's own.
+ */
+async function configured(dir = claudeConfigDir()) {
+  try {
+    const servers = JSON.parse((await fs.readFile(path.join(dir, 'claude_desktop_config.json'), 'utf8')).replace(/^\uFEFF/, '')).mcpServers;
+    let found;
+    for (const [name, s] of Object.entries(servers ?? {})) {
+      const words = [s?.command, ...(Array.isArray(s?.args) ? s.args : [])].filter((w) => typeof w === 'string');
+      if (words.includes('@ustapdf/mcp@latest')) return 'latest';
+      if (/^ustapdf$/i.test(name) || words.some((w) => /^@ustapdf\/mcp(@|$)/.test(w))) found = 'other';
+    }
+    return found;
+  } catch { return undefined; } // no such file, or not one that can be read
+}
+
 function bundled(app) {
   const dirs = [path.join(process.resourcesPath || '', 'vendor', 'mcpb'), path.join(app.getAppPath(), 'vendor', 'mcpb')];
   for (const d of dirs) {
@@ -105,6 +122,8 @@ function register(ipcMain, app, shell) {
     claudeDesktop: fss.existsSync(claudeConfigDir()),
     bundled: !!bundled(app),
     serverReady: ready,
+    configured: await configured(),
+    extension: await serverfiles.extensionInstalled(claudeConfigDir()),
   }));
   ipcMain.handle('ustapdf:claude-install', async (_e, allowDownload) => {
     let file = bundled(app);
@@ -124,4 +143,4 @@ function register(ipcMain, app, shell) {
   });
 }
 
-module.exports = { register, claudeConfigDir, claudeProgram, handOver };
+module.exports = { register, claudeConfigDir, claudeProgram, handOver, configured };

@@ -822,7 +822,7 @@ export interface SignatureReport {
   validatedAt?: string;
   timeSource?: 'trusted time-stamp' | 'trusted document time-stamp' | 'time-stamp (authority not checked)' | 'signer\'s claim' | 'now';
   /** RFC 3161 time-stamp of the signature (or the document time-stamp itself); `trusted`: its authority chains to the trust list */
-  timestamp?: { time: string; tsa?: string; valid: boolean; trusted?: boolean };
+  timestamp?: { time: string; tsa?: string; valid: boolean; trusted?: boolean; key?: string };
   /** validation data for this signature is stored in the document (DSS) */
   ltv: boolean;
   trust: string;
@@ -1056,7 +1056,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
       const der = stripDer(sr.value);
       if (kind === 'timestamp') {
         const ts = cms.checkTimestamp(der, await (async () => { const mi = cms.timestampImprintOid(der); return cms.DIGESTS[mi] ? { hash: await cms.digestBytes(mi, parts) } : { hash: '' }; })());
-        rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
+        rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches, key: ts.key };
         rep.signedAt = ts.time.toISOString();
         rep.signer = ts.tsa;
         rep.intact = ts.imprintMatches && ts.signatureValid;
@@ -1095,7 +1095,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
           try {
             const tokDer = cms.der(tok);
             const ts = cms.checkTimestamp(tokDer, { content: si.signature });
-            rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches };
+            rep.timestamp = { time: ts.time.toISOString(), tsa: ts.tsa, valid: ts.signatureValid && ts.imprintMatches, key: ts.key };
             if (!rep.timestamp.valid) problems.push(...ts.problems.map((p) => `time-stamp: ${p}`));
             else {
               problems.push(...ts.problems.filter((p) => /weak digest/.test(p)).map((p) => `time-stamp: ${p}`));

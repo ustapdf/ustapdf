@@ -405,7 +405,7 @@ export const defaultHttp: HttpFn = async (url, body, contentType) => {
 
 export interface TsaOptions { url: string; http?: HttpFn; policy?: string; username?: string; password?: string }
 
-export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; /** why its signature could not be checked */ uncheckable?: string; problems: string[] }
+export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; /** why its signature could not be checked */ uncheckable?: string; /** kind of key of the authority */ key?: string; problems: string[] }
 
 /** Request a time-stamp token for the given data hash (SHA-256). Returns the token (ContentInfo DER). */
 export async function requestTimestamp(hash: string, o: TsaOptions): Promise<string> {
@@ -471,7 +471,7 @@ export function checkTimestamp(tokenDer: string, data: { hash?: string; content?
     else if (!v.signatureValid) problems.push('the time-stamp signature is invalid');
     if (v.cert) tsa = tsa ?? cnOf(v.cert);
   }
-  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, ...(v?.uncheckable && v.digestMatches && imprintMatches ? { uncheckable: v.uncheckable } : {}), problems };
+  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, ...(v?.cert ? { key: keyInfo(v.cert).name } : {}), ...(v?.uncheckable && v.digestMatches && imprintMatches ? { uncheckable: v.uncheckable } : {}), problems };
 }
 
 /* ------------------------------------------------------------------ revocation data (OCSP / CRL) */

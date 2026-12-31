@@ -178,3 +178,25 @@ export function saySignatures(data: unknown, tr: boolean): string | undefined {
       s.coversWholeDocument ? L('İmzadan sonra belge değişmemiş', 'The document was not changed after it') : s.laterChangesAreValidationData ? L('Sonradan yalnızca imza ya da doğrulama verisi eklenmiş', 'Only signatures or validation data were added later') : L('⚠ İmzadan sonra belgeye ekleme yapılmış', '⚠ The document was changed after it')].filter(Boolean).join('\n   ');
   }).join('\n\n');
 }
+
+/** What check_quantum_readiness found, in plain words. */
+export function sayQuantum(data: unknown, tr: boolean): string | undefined {
+  const r = data as { items?: { what: string; name?: string; method: string; standing: string }[]; overall?: string } | undefined;
+  if (!r?.overall || !Array.isArray(r.items)) return undefined;
+  const L = (a: string, b: string) => (tr ? a : b);
+  if (!r.items.length) return L('Bu belgede imza ya da şifreleme yok; kuantum bilgisayarların etkileyeceği bir koruma bulunmuyor.', 'This document has no signature and no encryption, so there is nothing a quantum computer could break.');
+  const head: Record<string, string> = {
+    resistant: L('✓ Belgenin korumaları bilinen kuantum saldırılarına dayanıklı.', '✓ The protections of this document withstand known quantum attacks.'),
+    'not resistant': L('⚠ Belgenin bazı korumaları ileride güçlü bir kuantum bilgisayarla aşılabilir. Bugün bunu yapabilen bir bilgisayar yok; imzalar şimdilik güvenilir.', '⚠ A large quantum computer could break some protections of this document in the future. None can today, so its signatures can be relied on for now.'),
+    outdated: L('✗ Belgenin bazı korumaları bugün için bile zayıf.', '✗ Some protections of this document are too weak already today.'),
+    unknown: L('? Belgede UstaPDF\'in tanımadığı bir koruma yöntemi var.', '? This document uses a protection UstaPDF does not know.'),
+  };
+  const what: Record<string, string> = { signature: L('İmza', 'Signature'), 'certificate authority': L('Sertifika kuruluşu', 'Certificate authority'), 'time-stamp': L('Zaman damgası', 'Time-stamp'), encryption: L('Şifreleme', 'Encryption') };
+  const stand: Record<string, string> = { resistant: L('dayanıklı', 'withstands it'), 'not resistant': L('dayanıklı değil', 'does not withstand it'), outdated: L('bugün bile zayıf', 'too weak already today'), unknown: L('bilinmiyor', 'unknown') };
+  const method = (m: string) => (tr ? m.replace('password (as UstaPDF saves it)', 'parola (UstaPDF böyle kaydeder)').replace('opened with a certificate', 'sertifikayla açılıyor').replace('password', 'parola').replace(/(\d+) bits/, '$1 bit').replace('unknown key', 'bilinmeyen anahtar').replace(/^an unknown method/, 'bilinmeyen yöntem') : m);
+  const signed = r.items.some((i) => i.what !== 'encryption' && i.standing !== 'resistant'), enc = r.items.find((i) => i.what === 'encryption');
+  return [head[r.overall] ?? '', ...r.items.map((i) => `• ${what[i.what] ?? i.what}${i.name ? ` (${i.name})` : ''}: ${method(i.method)}, ${stand[i.standing] ?? i.standing}`),
+    signed && L('Uzun yıllar saklanacak imzalı belgelere güvenilir bir zaman damgası ekleyin; kuantuma dayanıklı damgalar yaygınlaşınca yenileyin.', 'Add a trusted time-stamp to signed documents that are kept for many years, and renew it once quantum-safe ones are offered.'),
+    enc?.standing === 'resistant' && L('Şifreleme yöntemi sağlam; zayıf nokta parolanın kendisi. Uzun ve başka yerde kullanılmayan bir parola seçin.', 'The encryption holds; the password is the weak point. Use a long one that is not used elsewhere.'),
+    enc && enc.standing !== 'resistant' && enc.standing !== 'unknown' && L('Belgeyi uzun bir parolayla yeniden koruyun (AES-256).', 'Protect the document again with a long password (AES-256).')].filter(Boolean).join('\n');
+}

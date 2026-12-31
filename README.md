@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 132 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 133 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -46,9 +46,12 @@ Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
   - **Uzun süreli doğrulama (LTV, PAdES B-LT/B-LTA):** `add_ltv` sertifika zincirini ve iptal bilgisini (OCSP/CRL) belgenin DSS bölümüne gömer (VRI dahil). İsteğe bağlı olarak arkasından belge zaman damgası ekler.
   - **İmza doğrulama:**
     - İmzalayan, sertifika ve imza zamanı
+    - RSA (PSS dahil), ECDSA (P-256/384/521 ve brainpool) ve Ed25519 anahtarları; Kamu SM'nin Mayıs 2025'ten beri verdiği EC384 e-imzalar da bunların içindedir
+    - Tanınmayan bir yöntemle atılmış imza için "bozuk" değil "denetlenemedi" denir
     - Zaman damgasının geçerliliği ve hangi sunucudan geldiği
     - LTV verisinin bulunup bulunmadığı
     - Sonraki revizyonlar: yalnızca doğrulama verisi mi eklenmiş, yoksa içerik mi değişmiş?
+  - **Kuantum hazırlığı raporu:** `check_quantum_readiness` belgedeki imza, sertifika, zaman damgası ve şifreleme yöntemlerini listeler; hangilerinin ileride bir kuantum bilgisayarla aşılabileceğini ve ne yapılabileceğini söyler. UstaPDF henüz kuantuma dayanıklı imza atmaz ve doğrulamaz.
   - Test ve kurum içi kullanım için kendinden imzalı sertifika oluşturma
   - Belgedeki JavaScript'i ve riskli eylemleri (dosya çalıştırma, form gönderme) yerleri ve tetikleyicileriyle listeleme
   - Temizleme: meta veri, JavaScript ve gömülü dosyalar
@@ -206,7 +209,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **135 araç** (132 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), kısa metin yanıtı ve görsel sonuçlar bulunur. Bilinmeyen bir parametre sessizce yok sayılmaz, reddedilir. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **136 araç** (133 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), kısa metin yanıtı ve görsel sonuçlar bulunur. Bilinmeyen bir parametre sessizce yok sayılmaz, reddedilir. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -288,7 +291,7 @@ Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü o
 
 - **Sağlayıcılar:** Anthropic (varsayılan), OpenAI, Google Gemini ve OpenAI uyumlu sunucular (Ollama, LM Studio, OpenRouter). Uyumlu sunucuda adres ve model adı yazılır. Güvenlik nedeniyle yalnızca bu bilgisayardaki sunuculara ve `openrouter.ai` adresine bağlanılır.
 - **Önce plan:** asistan belgeyi değiştirecek, kaydedecek ya da dönüştürecek bir iş yapmadan önce hangi araçları hangi sırayla çalıştıracağını listeler ve onayınızı bekler. Geri alınamayan adımlar (karartma, düzleştirme, temizleme) ve dosyaya yazan adımlar ayrıca işaretlenir. Onaylanan planda olmayan bir değişiklik çalıştırılmaz. Yalnızca okuyan araçlar plan gerektirmez; seçenek asistan ayarlarından kapatılabilir.
-- **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 132 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
+- **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 133 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
 - **Claude modelleri:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
 - **Yedek model (fallback) Claude'da açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai-anthropic.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.
 
@@ -318,7 +321,7 @@ Sonuç:
 Bunlar bilinçli olarak yapılmadı ya da henüz yapılmadı:
 
 - **Kurum sistemlerinde kabul:** PDF/A çıktısı veraPDF ile denetlenir; UYAP, e-Devlet, KEP ve e-Arşiv sistemlerinin bu dosyaları kabul edip etmediği henüz denenmedi. Deneme belgeleri ve nasıl bildirileceği: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
-- **İmza güveni:** sertifika zinciri, güvenilir kök listelerine (AATL, AB güvenilir listeleri) karşı denetlenmez. Doğrulama yalnızca imzanın bütünlüğünü, zaman damgasını ve LTV verisinin varlığını raporlar. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
+- **İmza güveni:** sertifika zinciri yalnızca sistemin ve sizin eklediğiniz kök sertifikalara (`trustedRoots`, `USTAPDF_TRUST_DIR`) karşı denetlenir; AATL ve AB güvenilir listeleri kendiliğinden kullanılmaz. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
 - **PDF/A dönüştürme:** gömülemeyen CID fontları kullanan sayfalar resme çevrilir.
 - **Otomatik etiketleme** sezgisel çalışır. Okuma sırası ve tablo yapısı sayfa düzeninden çıkarılır. Karmaşık sayfa düzenlerinde sonucu bir insanın gözden geçirmesi önerilir. Resimlere yer tutucu alternatif metin konur ve gerçek açıklamanın `set_alt_text` ile yazılması gerekir. Belgenin kendi fontlarından kaynaklanan PDF/UA hataları düzeltilmez; örneğin sembolik TrueType fontta `/Encoding` bulunması.
 - **Metni değiştirme** satır içinde çalışır; paragrafı yeniden sarmaz. Dolu bir satıra çok daha uzun bir metin yazılırsa sonuç notunda uyarı verilir. Bu durumda `redact` ve `add_text` ile paragraf yeniden yazılabilir.

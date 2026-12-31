@@ -35,6 +35,7 @@ import * as pdfx from './ops/pdfx.js';
 import * as trust from './ops/trust.js';
 import * as textedit from './ops/textedit.js';
 import * as sign from './ops/sign.js';
+import * as quantum from './ops/quantum.js';
 import * as pdfa from './ops/pdfa.js';
 import * as images from './ops/images.js';
 import * as validation from './ops/validate.js';
@@ -2374,6 +2375,20 @@ export const tools: ToolDef[] = [
         text: `${r.summary}${unread ? ` ${unread} trusted root file(s) could not be read as certificates and were not used.` : ''}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : s.uncheckable ? '? could not be checked (not shown to be broken)' : '✗ NOT valid'}${(s as any).removed ? ' · ⚠ REMOVED from the document by a later change' : ''} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.certificate ? ` [${s.certificate.key}]` : ''}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.chain?.chain.length ? `\n  chain: ${s.chain.chain.map((l) => `${l.subject}${l.validAtSigning ? '' : ' (not valid at the time checked)'} [${l.revocation}${l.source && l.source !== 'trust anchor' ? `, ${l.source}` : ''}]`).join(' → ')}` : ''}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
         data: r,
       };
+    },
+  }),
+
+  tool({
+    name: 'check_quantum_readiness', title: 'Quantum readiness', category: 'security',
+    description: 'List what protects the document (signatures, their certificate authorities, time-stamps, encryption), the algorithm of each, and whether it would withstand a quantum computer: RSA and elliptic curves would not, AES with a password would. Methods that are too weak already today (RC4, short RSA keys) are named too, with what to do. It does not say whether a signature is valid: use verify_signatures for that.',
+    input: z.object({ doc }),
+    annotations: { readOnly: true },
+    async run(a, ctx) {
+      let src: { bytes: Uint8Array }, d;
+      try { src = d = ctx.ws.get(a.doc); } catch (e) { if (!a.doc) throw e; src = await pdfSource(ctx, a.doc); }
+      const r = await quantum.quantumReport(src.bytes, { openedWithPassword: !!d?.protection?.password });
+      const mark = { resistant: '✓ resistant', 'not resistant': '⚠ not resistant', outdated: '✗ too weak today', unknown: '? unknown' };
+      return { text: [r.summary, ...r.items.map((i) => `• ${i.what}${i.name ? ` "${i.name}"` : ''}: ${i.method} · ${mark[i.standing]}`), ...r.advice].join('\n'), data: r };
     },
   }),
 

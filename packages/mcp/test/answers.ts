@@ -341,7 +341,7 @@ await Promise.all([
     const s = await server(7931, []);
     try {
       const list = await s.list();
-      check(list.length === 135 && list.every((t) => t.name && t.description && t.inputSchema?.type === 'object' && !t.outputSchema), `${list.length} tools are offered`);
+      check(list.length === 136 && list.every((t) => t.name && t.description && t.inputSchema?.type === 'object' && !t.outputSchema), `${list.length} tools are offered`);
       check(JSON.stringify(list).length < 145000, `the list an AI reads is ${JSON.stringify(list).length} characters`);
       await s.call('text_to_pdf', { text: 'Merhaba dünya, burada bir metin var.', name: 'm.pdf' });
       const r = await s.call('get_text');

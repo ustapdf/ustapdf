@@ -14,6 +14,8 @@ import { pades } from '@ustapdf/core';
 import * as sign from '../../core/src/ops/sign.js';
 import * as cms from '../../core/src/ops/pades.js';
 import * as x509 from '../../core/src/ops/x509.js';
+import { quantumReport } from '../../core/src/ops/quantum.js';
+import { encrypt } from '../../core/src/ops/document.js';
 import { parseCertificates } from '../../core/src/ops/trust.js';
 
 let failed = 0, passed = 0;
@@ -286,6 +288,25 @@ function nodeSignDigest(key: crypto.KeyObject, digest: Uint8Array, shape: 'der' 
   const out = new Uint8Array(2 * size);
   (cms.fromDer(lat(d)).value as forge.asn1.Asn1[]).forEach((x, i) => { const b = num(x); out.set(b, (i + 1) * size - b.length); });
   return out;
+}
+
+// what a quantum computer would break
+{
+  const none = await quantumReport(plain);
+  check(none.overall === 'nothing to protect' && !none.items.length, 'a plain document relies on nothing');
+  const locked = await quantumReport(await encrypt(plain, { userPassword: 'uzun parola' }));
+  check(locked.overall === 'resistant' && locked.items[0].method === 'AES-256, password', `a password-protected file: ${JSON.stringify(locked.items)}`);
+  const { ca, me } = people['ECDSA P-384'];
+  const signedDoc = await quantumReport(put(signedData(me, [ca], content)));
+  check(signedDoc.overall === 'not resistant' && signedDoc.items.map((i) => i.what).join() === 'signature,certificate authority' && signedDoc.items.every((i) => i.method === 'ECDSA P-384'), `a signed document: ${JSON.stringify(signedDoc.items)}`);
+  // the encryption is read from the file without its password
+  const withDict = (dict: string) => { const s = `%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n4 0 obj<<${dict}>>endobj\ntrailer<</Root 1 0 R/Encrypt 4 0 R/Size 5>>\n%%EOF`; return raw(s); };
+  for (const [dict, method, standing] of [
+    ['/Filter/Standard/V 1/R 2/P -4', 'RC4, 40 bits', 'outdated'], ['/Filter/Standard/V 2/R 3/Length 128/P -4', 'RC4, 128 bits', 'outdated'],
+    ['/Filter/Standard/V 4/R 4/P -4/StmF/StdCF/StrF/StdCF/CF<</StdCF<</CFM/AESV2>>>>', 'AES-128, password', 'resistant'], ['/Filter/Standard/V 4/R 4/P -4/StmF/StdCF/CF<</StdCF<</CFM/V2>>>>', 'RC4, 128 bits', 'outdated'],
+    ['/Filter/Adobe.PubSec/V 5/StmF/DefaultCryptFilter/CF<</DefaultCryptFilter<</CFM/AESV3>>>>', 'AES-256, opened with a certificate', 'not resistant'],
+    ['/Filter/Standard/V 4/StmF/StdCF/CF<</StdCF<</CFM/Baska>>>>', 'an unknown method (Baska)', 'unknown'],
+  ]) { const r = await quantumReport(withDict(dict)); check(r.items[0]?.method === method && r.items[0].standing === standing, `${dict}: ${JSON.stringify(r.items)}`); }
 }
 
 console.log(`${failed ? 'FAILED' : 'OK'}: ${passed} passed, ${failed} failed`);

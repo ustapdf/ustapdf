@@ -129,7 +129,7 @@ const CATS: Record<Cat, Group[]> = {
     { title: t.g_redact, items: [{ mode: 'redact', big: true }, { tool: 'find_sensitive_data' }, { tool: 'redact' }] },
     { title: t.g_security, items: [{ tool: 'encrypt_pdf', big: true }, { tool: 'decrypt_pdf' }, { tool: 'show_javascript' }, { tool: 'sanitize' }] },
     { title: t.g_sign, items: [
-      { tool: 'sign_pdf', big: true }, { tool: 'verify_signatures', big: true }, { tool: 'list_signing_certificates' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' },
+      { tool: 'sign_pdf', big: true }, { tool: 'verify_signatures', big: true }, { tool: 'list_signing_certificates' }, { tool: 'timestamp_pdf' }, { tool: 'add_ltv' }, { tool: 'check_quantum_readiness' },
       ...(desktop?.tsaSet ? [{ act: 'tsa', label: t.tsaTitle, icon: 'timestamp_pdf', run: () => tsaDialog() }] : []),
     ] },
   ],
@@ -162,7 +162,7 @@ const SHORT: Record<string, [string, string]> = {
   create_form_field: ['Alan oluştur (koordinatla)', 'Add field (coordinates)'], detect_form_fields: ['Alanları bul', 'Find fields'], list_form_fields: ['Alanları listele', 'List fields'],
   find_sensitive_data: ['Kişisel veri bul', 'Find personal data'], redact: ['Metne göre karart', 'Redact by text'], encrypt_pdf: ['Parola koru', 'Encrypt'],
   decrypt_pdf: ['Parolayı kaldır', 'Decrypt'], sanitize: ['Gizli verileri temizle', 'Sanitize'], sign_pdf: ['Dijital imza', 'Digital signature'],
-  verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'],
+  verify_signatures: ['İmzaları doğrula', 'Verify signatures'], timestamp_pdf: ['Zaman damgası', 'Timestamp'], add_ltv: ['LTV', 'LTV'], check_quantum_readiness: ['Kuantum hazırlığı', 'Quantum readiness'],
   ocr: ['OCR', 'OCR'], export_document: ['Excel, PowerPoint', 'To Excel, PowerPoint'], convert_to_pdf: ['Dosyadan PDF', 'File to PDF'],
   images_to_pdf: ['Resimlerden PDF', 'Images to PDF'], export_images: ['Resim olarak kaydet', 'Save as images'], extract_tables: ['Tabloları çıkar', 'Extract tables'],
   compress_as_images: ['Sayfaları resme çevirerek sıkıştır', 'Compress as page images'], reduce_images: ['Dosyayı küçült', 'Reduce file size'], optimize: ['Optimize et', 'Optimize'], convert_to_pdfa: ['PDF/A yap', 'Make PDF/A'],

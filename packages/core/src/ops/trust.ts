@@ -34,7 +34,7 @@ export function parseCertificates(files: (Uint8Array | string)[]): { certs: forg
 }
 
 export interface Revocation { ocsps: string[]; crls: string[] }
-export interface ChainLink { subject: string; issuer: string; validFrom: string; validTo: string; validAtSigning: boolean; revocation: 'good' | 'revoked' | 'revoked after signing' | 'not checked' | 'unknown'; revokedAt?: string; source?: string }
+export interface ChainLink { subject: string; /** kind of key: "ECDSA P-384" */ key: string; issuer: string; validFrom: string; validTo: string; validAtSigning: boolean; revocation: 'good' | 'revoked' | 'revoked after signing' | 'not checked' | 'unknown'; revokedAt?: string; source?: string }
 export interface ChainReport {
   /** the chain ends at a certificate in the trust list, every link verifies and none was revoked at signing time */
   trusted: boolean;
@@ -226,7 +226,7 @@ export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Cer
     const isRoot = i === chain.length - 1 && issuerVerifies(c, c);
     const r = isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : revocationOf(c, chain[i + 1], rev, at, timestamped);
     if (r.revocation === 'revoked') problems.push(`"${cn(c)}" was revoked${r.revokedAt ? ` on ${r.revokedAt.slice(0, 10)}` : ''} (${r.source})`);
-    return { subject: cn(c), issuer: (() => { const v = String(c.issuer.getField('CN')?.value ?? ''); try { return forge.util.decodeUtf8(v); } catch { return v; } })(), validFrom: c.validity.notBefore.toISOString(), validTo: c.validity.notAfter.toISOString(), validAtSigning, ...(isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : r) };
+    return { subject: cn(c), key: keyInfo(c).name, issuer: (() => { const v = String(c.issuer.getField('CN')?.value ?? ''); try { return forge.util.decodeUtf8(v); } catch { return v; } })(), validFrom: c.validity.notBefore.toISOString(), validTo: c.validity.notAfter.toISOString(), validAtSigning, ...(isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : r) };
   });
   const unchecked = links.slice(0, anchored ? -1 : undefined).filter((l) => l.revocation === 'not checked').length;
   const qc = qcInfo(signer);

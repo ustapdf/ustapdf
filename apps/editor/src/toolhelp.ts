@@ -112,6 +112,7 @@ const TR: Record<string, string> = {
   create_certificate: 'Belgeleri imzalamak için kendinize ait bir sertifika oluşturur. Nitelikli e-imza yerine geçmez.',
   sign_pdf: 'Belgeyi sertifikayla imzalar. İmzadan sonra yapılan her değişiklik belli olur; bu yüzden önce düzenlemeleri bitirin.',
   verify_signatures: 'Belgedeki imzaların bozulup bozulmadığını ve kime ait olduğunu denetler.',
+  check_quantum_readiness: 'Belgeyi koruyan imza ve şifreleme yöntemlerinin gelecekteki kuantum bilgisayarlara dayanıp dayanmayacağını söyler.',
   list_signing_certificates: 'Bilgisayarınızdaki ve takılı akıllı karttaki imza sertifikalarını gösterir.',
   add_ltv: 'İmzanın, sertifikanın süresi dolduktan sonra da doğrulanabilmesi için gereken bilgileri ekler.',
   timestamp_pdf: 'Belgenin bugün bu haliyle var olduğunu kanıtlayan bir zaman damgası ekler.',

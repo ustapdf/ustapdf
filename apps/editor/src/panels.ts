@@ -6,7 +6,7 @@ import { ctx, download, files, ws } from './host';
 import { categoryTitles, lang, paramDescription, paramLabel, t, toolDescription, toolTitle } from './i18n';
 import { toolHelp } from './toolhelp';
 import { ask, fileBytes, h, menu, pickFiles, picture, run, said, toast, type MenuItem } from './ui';
-import { sayDone, saySignatures } from './say';
+import { sayDone, sayQuantum, saySignatures } from './say';
 import { formDataBar } from './field-edit';
 import { commentFacets, commentThreads, commentView, DEFAULT_VIEW, type Comment, type CommentView } from './comment-list';
 import { commentActions, commentsOf, dateText, pickComment, removeComment, replyTo, stateName } from './annot-select';
@@ -345,7 +345,7 @@ export function showResult(out: HTMLElement, r: ToolResult, tool?: string) {
   }
   // a preview is shown in the user's language; the tool's own words are for the AI and the log
   const fx = effectsBox(r);
-  const plain = fx ? undefined : r.isError ? said(tool ?? '', r) : tool ? saySignatures(r.data, lang === 'tr') ?? sayDone(tool, r, lang === 'tr') : undefined;
+  const plain = fx ? undefined : r.isError ? said(tool ?? '', r) : tool ? saySignatures(r.data, lang === 'tr') ?? sayQuantum(r.data, lang === 'tr') ?? sayDone(tool, r, lang === 'tr') : undefined;
   const box = h('div', { class: `result${r.isError ? ' err' : ''}` }, fx ? '' : plain ?? r.text);
   if (plain && tool) box.append(h('details', {}, h('summary', {}, lang === 'tr' ? 'Ayrıntılar' : 'Details'), r.text));
   for (const img of r.images ?? []) {

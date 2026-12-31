@@ -558,6 +558,8 @@ async function main() {
     check(!sg.isError && /Signed by/.test(sg.text), `signs through the Windows key API (PowerShell / .NET)${sg.isError ? `: ${sg.text}` : ''}`);
     const vf = await callTool('verify_signatures', {}, ctx);
     check(/1 intact/.test(vf.text) && /Kart Testi/.test(vf.text), 'the store signature verifies');
+    const qr = await call('check_quantum_readiness');
+    check(/RSA 2048 · ⚠ not resistant/.test(qr.text) && /can be relied on today/.test(qr.text), `quantum readiness of a signed document: ${qr.text}`);
     check((await callTool('sign_pdf', { storeCertificate: 'yok böyle' }, ctx)).isError, 'an unknown store certificate is refused with the list');
     // the real store can be read (nothing is opened, no PIN)
     const real = await windowsCertStore().list().then((l) => Array.isArray(l), () => false);
@@ -567,6 +569,9 @@ async function main() {
   } else {
     const ls = await call('list_signing_certificates');
     check(/No system certificate store/.test(ls.text), 'no store outside Windows: the tool says how to sign instead');
+    await call('create_pdf', { pages: 1, name: 'q.pdf' });
+    check(/relies on cryptography/.test((await call('check_quantum_readiness')).text), 'quantum readiness of a plain document');
+    await call('close_document');
   }
 
   // ---------------------------------------------------------------- a card through its PKCS#11 library (#9)

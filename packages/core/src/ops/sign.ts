@@ -344,6 +344,8 @@ export async function timestampPdf(bytes: Uint8Array, o: { tsa: TsaOptions; http
   const hash = await cms.digestBytes(cms.OID.sha256, signedParts(placed));
   const token = await cms.requestTimestamp(hash, { http: o.http, ...o.tsa });
   const info = cms.checkTimestamp(token, { hash });
+  // hash-based quantum-safe signatures take up to 50 KB: ask again, with the room this server needs
+  if (o.reserve === undefined && token.length > placed.reserve) return timestampPdf(bytes, { ...o, reserve: token.length + 2048 });
   fill(placed, token);
   return { bytes: placed.out, field: placed.fieldName, time: info.time.toISOString(), tsa: info.tsa };
 }

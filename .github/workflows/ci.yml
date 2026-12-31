@@ -63,6 +63,12 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - run: npm run build -w @ustapdf/core
+      # Node 24 can make post-quantum signatures, Node 22 (the other jobs) cannot
+      - name: Signatures with every kind of key
+        run: npx tsx test/ecsig.ts
+        working-directory: packages/mcp
+        env:
+          USTAPDF_REQUIRE_PQ_TEST: "1"
       - name: Build the debug APK
         run: npm run android
 

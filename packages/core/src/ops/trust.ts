@@ -129,6 +129,9 @@ function current(at: Date, thisUpdate?: Date, nextUpdate?: Date): boolean {
   return nextUpdate ? nextUpdate >= at : at.getTime() - thisUpdate.getTime() <= NO_NEXT_UPDATE_MS;
 }
 
+/** An answer carries the responder and perhaps its chain; a hostile one could carry thousands. */
+const MAX_RESPONDERS = 12;
+
 function revocationOf(cert: forge.pki.Certificate, issuer: forge.pki.Certificate | undefined, rev: Revocation, at: Date, timestamped: boolean): Pick<ChainLink, 'revocation' | 'revokedAt' | 'source'> {
   if (!issuer) return { revocation: 'not checked' };
   const serial = normSerial(cert.serialNumber);
@@ -139,7 +142,7 @@ function revocationOf(cert: forge.pki.Certificate, issuer: forge.pki.Certificate
     const single = r?.singles.find((s) => s.serial === serial && certIdMatches(s, cert, issuer));
     if (!r || !single) continue;
     // signed by the CA itself, or by a responder the same CA issued for OCSP signing (id-kp-OCSPSigning)
-    const responder: forge.pki.Certificate | undefined = [issuer, ...r.certs].find((c) => verifyWith(c, r.tbs, r.sigAlg, r.sig));
+    const responder: forge.pki.Certificate | undefined = [issuer, ...r.certs.slice(0, MAX_RESPONDERS)].find((c) => verifyWith(c, r.tbs, r.sigAlg, r.sig));
     if (!responder) continue;
     if (fingerprint(responder) !== fingerprint(issuer)) {
       if (!issuerVerifies(issuer, responder) || !cms.extKeyUsages(responder).includes(cms.EKU.ocspSigning)) continue;

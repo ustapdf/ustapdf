@@ -33,7 +33,15 @@ const ec = (name: string, curve: string, bits: 256 | 384 | 512): Kind => ({ name
 const RSA: Kind = { name: 'RSA', make: () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }), alg: '1.2.840.113549.1.1.11', md: 'sha256', mdOid: OID.sha256, withNull: true };
 const P384 = ec('ECDSA P-384', 'secp384r1', 384);
 const ED: Kind = { name: 'Ed25519', make: () => crypto.generateKeyPairSync('ed25519'), alg: '1.3.101.112', md: '', mdOid: OID.sha512 };
-const KINDS = [RSA, ec('ECDSA P-256', 'prime256v1', 256), P384, ec('ECDSA P-521', 'secp521r1', 512), ec('ECDSA brainpoolP256r1', 'brainpoolP256r1', 256), ec('ECDSA brainpoolP384r1', 'brainpoolP384r1', 384), ec('ECDSA brainpoolP512r1', 'brainpoolP512r1', 512), ED];
+const pq = (name: string, n: number, mdOid: string): Kind => ({ name, make: () => crypto.generateKeyPairSync(name.toLowerCase() as any) as any, alg: `2.16.840.1.101.3.4.3.${n}`, md: '', mdOid });
+const MLDSA = pq('ML-DSA-65', 18, OID.sha512);
+/** The quick ones go through every check, all twelve SLH-DSA sets through a short one below. */
+const PQ = [pq('ML-DSA-44', 17, OID.sha384), MLDSA, pq('ML-DSA-87', 19, OID.shake256), pq('SLH-DSA-SHA2-128f', 21, OID.sha256), pq('SLH-DSA-SHAKE-192f', 29, OID.shake256)];
+/** Node 24 has them; the CI runs this file with it (USTAPDF_REQUIRE_PQ_TEST), beside Node 22. */
+const havePq = (() => { try { MLDSA.make(); PQ[3].make(); return true; } catch { return false; } })();
+if (!havePq) { if (process.env.USTAPDF_REQUIRE_PQ_TEST) check(false, 'this Node makes post-quantum keys'); console.log('SKIP post-quantum signatures: this Node cannot make them (Node 24 can)'); }
+const isEc = (k: Kind) => k.name.startsWith('ECDSA');
+const KINDS = [RSA, ec('ECDSA P-256', 'prime256v1', 256), P384, ec('ECDSA P-521', 'secp521r1', 512), ec('ECDSA brainpoolP256r1', 'brainpoolP256r1', 256), ec('ECDSA brainpoolP384r1', 'brainpoolP384r1', 384), ec('ECDSA brainpoolP512r1', 'brainpoolP512r1', 512), ED, ...(havePq ? PQ : [])];
 
 interface Who { kind: Kind; key: crypto.KeyObject; pub: crypto.KeyObject; name: string; serial: string; der: string; cert: forge.pki.Certificate }
 const signWith = (w: { kind: Kind; key: crypto.KeyObject }, data: string) => lat(crypto.sign(w.kind.md || null, raw(data), w.key));
@@ -81,7 +89,7 @@ const doc = await PDFDocument.create();
 doc.addPage().drawText('Eliptik');
 const plain = await doc.save();
 const other = sign.createCertificate({ name: 'Yer Tutucu', password: 'pw1234' });
-const base = (await sign.signPdf(plain, undefined as any, { p12: other.p12, password: 'pw1234' })).bytes;
+const base = (await sign.signPdf(plain, undefined as any, { p12: other.p12, password: 'pw1234', reserve: 160 * 1024 })).bytes;
 const range = (b: Uint8Array) => { const m = [...lat(b).matchAll(/\/ByteRange\s*\[\s*0\s+(\d+)\s+(\d+)\s+(\d+)/g)].pop()!; return m.slice(1).map(Number); };
 const [a, b, c] = range(base);
 const content = lat(base.subarray(0, a)) + lat(base.subarray(b, b + c));
@@ -113,14 +121,14 @@ for (const kind of KINDS) {
   const fake = cert(ca.name, kind, undefined, { ca: true }), forged = cert('Sahte Kişi', kind, fake);
   const f = await first(put(signedData(forged, [ca], content)), [ca]);
   check(f.intact && !f.chain?.trusted, `${kind.name}: a certificate from another authority with the same name does not reach the root`);
-  if (kind !== ED) {
+  if (kind === RSA || isEc(kind)) {
     const noAttrs = await first(put(signedData(me, [ca], content, { attrs: false })), [ca]);
     check(noAttrs.intact, `${kind.name}: a signature without signed attributes is checked too`);
   }
 }
 
 // authorities and people with different keys (Kamu SM: a P-384 root over RSA certificates, and P-384 ones)
-for (const [up, down] of [[P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
+for (const [up, down] of [...(havePq ? [[MLDSA, P384], [P384, MLDSA], [PQ[3], MLDSA]] : []), [P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
   const root = cert('Karma Kök', up, undefined, { ca: true }), mid = cert('Karma Ara', down, root, { ca: true }), me = cert('Karma Kişi', up, mid);
   const s = await first(put(signedData(me, [mid], content)), [root]);
   check(s.intact && s.chain?.trusted && s.chain.chain.length === 3, `${up.name} over ${down.name}: mixed chain is trusted: ${s.problems.join(' | ')}`);
@@ -163,10 +171,53 @@ for (const [up, down] of [[P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
   check(!off.valid && !off.uncheckable, 'a key that is not a point of the curve verifies nothing');
 }
 
+// post-quantum signatures: what must not pass, and all SLH-DSA sets
+if (havePq) {
+  const { ca, me } = people['ML-DSA-65'];
+  const pre = await first(put(signedData(me, [ca], content, { alg: algId('2.16.840.1.101.3.4.3.33', false) })), [ca]);
+  check(!pre.intact && pre.uncheckable, 'ML-DSA: a pre-hashed algorithm beside a pure key is not checked');
+  const level = await first(put(signedData(me, [ca], content, { alg: algId('2.16.840.1.101.3.4.3.17', false) })), [ca]);
+  check(!level.intact, 'ML-DSA: the name of another strength is refused');
+  for (const [what, sig] of [['cut short', (s: string) => s.slice(0, -1)], ['longer', (s: string) => `${s}\x00`], ['empty', () => ''], ['all zero', (s: string) => '\x00'.repeat(s.length)], ['all ones', (s: string) => '\xff'.repeat(s.length)]] as const) {
+    const s = await first(put(signedData(me, [ca], content, { sig })), [ca]);
+    check(!s.intact && !s.uncheckable, `ML-DSA: a signature that is ${what} is refused`);
+  }
+  const inContext = lat((crypto as any).sign(null, raw('x'), { key: me.key, context: Buffer.from('baska') }));
+  check(!x509.checkSignature(me.cert, algOf(MLDSA), inContext, { data: 'x' }).valid, 'ML-DSA: a signature made for another purpose (context) is refused');
+  check(x509.checkSignature(me.cert, algOf(MLDSA), signWith(me, 'x'), { data: 'x' }).valid, 'ML-DSA: the same without a context is valid');
+  const bare = await first(put(signedData(me, [ca], content, { attrs: false })), [ca]);
+  check(!bare.intact && bare.uncheckable, 'ML-DSA: without signed attributes it is not checked, and not called broken');
+  await sign.signPdf(plain, undefined as any, { external: { certificate: raw(me.der), signHash: async (d) => d } }).then(() => check(false, 'ML-DSA: not signed with yet'), (e) => check(/ML-DSA-65/.test(e.message), 'ML-DSA: signing is refused in words'));
+  const sets = ['SHA2-128s', 'SHA2-128f', 'SHA2-192s', 'SHA2-192f', 'SHA2-256s', 'SHA2-256f', 'SHAKE-128s', 'SHAKE-128f', 'SHAKE-192s', 'SHAKE-192f', 'SHAKE-256s', 'SHAKE-256f'];
+  let slowest = 0;
+  sets.forEach((n, i) => {
+    const kind = pq(`SLH-DSA-${n}`, 20 + i, OID.sha512), who = cert(`Özet ${n}`, kind), t0 = Date.now(); // signs itself once
+    check(x509.keyInfo(who.cert).name === kind.name && x509.signedBy(who.cert, who.cert), `${kind.name}: a certificate signed with it is accepted`);
+    slowest = Math.max(slowest, Date.now() - t0);
+    const other = cert(`Özet ${n}`, kind, { ...who, key: kind.make().privateKey });
+    check(!x509.signedBy(other.cert, who.cert), `${kind.name}: one signed with another key is not`);
+  });
+  check(slowest < 3000, `SLH-DSA is checked in time (${slowest} ms)`);
+}
+
+// SHA-3 (ISO/TS 32001) with the older keys
+for (const [kind, first3] of [[P384, 10], [RSA, 14]] as const) {
+  const { ca, me } = people[kind.name];
+  for (const [i, md] of ['sha3-256', 'sha3-384', 'sha3-512'].entries()) {
+    const k: Kind = { ...kind, md, mdOid: `2.16.840.1.101.3.4.2.${8 + i}`, alg: `2.16.840.1.101.3.4.3.${first3 + i}` };
+    const s = await first(put(signedData({ ...me, kind: k }, [ca], content)), [ca]);
+    check(s.intact && s.chain?.trusted, `${kind.name} with ${md}: ${s.problems.join(' | ')}`);
+  }
+}
+for (const [o, name, size] of [[OID.sha3_256, 'sha3-256'], [OID.sha3_384, 'sha3-384'], [OID.sha3_512, 'sha3-512'], [OID.shake128, 'shake128', 32], [OID.shake256, 'shake256', 64]] as const) {
+  const want = lat(crypto.createHash(name, size ? { outputLength: size } : {}).update(base).digest());
+  check(cms.digest(o, lat(base)) === want && await cms.digestBytes(o, [base.subarray(0, 7), base.subarray(7)]) === want, `${name} is what OpenSSL gives`);
+}
+
 // RSA-PSS with the digests and salts in use
 {
   const { ca, me } = people.RSA;
-  for (const [md, o, salt] of [['sha256', OID.sha256, 32], ['sha384', OID.sha384, 48], ['sha512', OID.sha512, 64]] as const) {
+  for (const [md, o, salt] of [['sha3-256', OID.sha3_256, 32], ['sha256', OID.sha256, 32], ['sha384', OID.sha384, 48], ['sha512', OID.sha512, 64]] as const) {
     const params = (n: number) => seq(oid('1.2.840.113549.1.1.10'), seq(ctx(0, [algId(o)]), ctx(1, [seq(oid('1.2.840.113549.1.1.8'), algId(o))]), ctx(2, [int(n)])));
     const sig = (d: string) => lat(crypto.sign(md, raw(d), { key: me.key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: salt }));
     check(x509.checkSignature(me.cert, params(salt), sig('x'), { data: 'x', digestOid: o }).valid, `RSA-PSS ${md} with a ${salt} byte salt`);
@@ -179,7 +230,7 @@ for (const [up, down] of [[P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
 {
   const { ca, me } = people['ECDSA P-256'];
   const strange = (keyOid: string) => { const parts = cms.fromDer(me.der).value as forge.asn1.Asn1[], tbs = parts[0].value as forge.asn1.Asn1[]; const t = seq(...tbs.map((x, i) => (i === 6 ? seq(algId(keyOid, false), bits('k'.repeat(1952))) : x))); return { ...me, der: der(seq(t, parts[1], parts[2])) } as Who; };
-  for (const [id, name] of [['2.16.840.1.101.3.4.3.18', 'ML-DSA-65'], ['1.3.101.113', 'unknown key type']]) {
+  for (const [id, name] of [['1.3.6.1.5.5.7.6.45', 'composite ML-DSA'], ['2.16.840.1.101.3.4.3.33', 'HashML-DSA'], ['1.3.101.113', 'unknown key type']]) {
     const r = await verify(put(signedData(strange(id), [ca], content, { alg: algId(id, false) })), [ca]);
     const s = r.signatures[0];
     check(!s.intact && s.uncheckable?.includes(name) && s.signer === me.name, `${name}: could not be checked, the signer is still named: ${s.uncheckable}`);
@@ -206,7 +257,7 @@ for (const [up, down] of [[P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ustapdf-ec-'));
 try {
   const root = cert('Zaman Kökü', P384, undefined, { ca: true }), stamper = cert('Zaman Damgası EC384', P384, root, { usage: '1.3.6.1.5.5.7.3.8' });
-  for (const kind of KINDS.filter((k) => k !== RSA && k !== ED)) {
+  for (const kind of KINDS.filter(isEc)) {
     const { ca, me } = people[kind.name];
     let given = 0;
     for (const shape of ['der', 'ieee-p1363'] as const) {
@@ -226,8 +277,15 @@ try {
   const odd = await verify((await sign.timestampPdf(plain, { tsa: { url: 'http://tsa.invalid/' }, http: tsa(strangeStamp, [root]) })).bytes, [root]);
   check(odd.signatures[0].uncheckable && /1 could not be checked/.test(odd.summary) && !/invalid|modified/.test(odd.signatures[0].problems.join()), `a time-stamp with an unknown key could not be checked: ${odd.summary} ${odd.signatures[0].problems.join(' | ')}`);
 
-  // revocation lists and OCSP answers signed on a curve
-  const { ca, me } = people['ECDSA P-384'];
+  if (havePq) {
+  const pqStamp = cert('Kuantum Damga', PQ[4], root, { usage: '1.3.6.1.5.5.7.3.8' });
+  const pt = await verify((await sign.timestampPdf(plain, { tsa: { url: 'http://tsa.invalid/' }, http: tsa(pqStamp, [root]) })).bytes, [root]);
+  check(pt.signatures[0].intact && pt.signatures[0].timestamp?.trusted, `document time-stamp with SLH-DSA: ${pt.summary} ${pt.signatures[0].problems.join(' | ')}`);
+  }
+
+  // revocation lists and OCSP answers signed on a curve, and with ML-DSA
+  for (const kind of havePq ? [P384, MLDSA] : [P384]) {
+  const { ca, me } = people[kind.name];
   const crl = (serial: string) => { const tbs = seq(int(1), algOf(ca.kind), dn(ca.name), time(new Date(Date.now() - DAY)), time(new Date(Date.now() + DAY)), seq(seq(intBytes(forge.util.hexToBytes(serial)), time(new Date(Date.now() - DAY))))); return der(seq(tbs, algOf(ca.kind), bits(signWith(ca, der(tbs))))); };
   const { validateChain } = await import('../../core/src/ops/trust.js');
   const chain = (rev: { ocsps: string[]; crls: string[] }) => validateChain(me.cert, [], [ca.cert], rev, new Date(), false);
@@ -241,19 +299,22 @@ try {
     const basic = seq(tbs, algOf(by.kind), bits(signWith(by, der(tbs))), ctx(0, [seq(cms.fromDer(by.der))]));
     return der(seq(A.create(U, T.ENUMERATED, false, '\x00'), ctx(0, [seq(oid(OID.ocspBasic), octets(der(basic)))])));
   };
-  const responder = cert('OCSP', P384, ca, { usage: '1.3.6.1.5.5.7.3.9' }), notResponder = cert('OCSP değil', P384, ca);
+  const responder = cert('OCSP', kind, ca, { usage: '1.3.6.1.5.5.7.3.9' }), notResponder = cert('OCSP değil', kind, ca);
   check(chain({ ocsps: [ocsp(responder, false)], crls: [] }).chain[0].revocation === 'good', 'an OCSP answer signed on a curve clears');
   check(chain({ ocsps: [ocsp(ca, true)], crls: [] }).chain[0].revocation === 'revoked', 'an OCSP answer signed by the authority itself revokes');
   check(chain({ ocsps: [ocsp(notResponder, false)], crls: [] }).chain[0].revocation === 'not checked', 'a certificate without the OCSP usage does not answer');
+  if (kind === MLDSA) continue;
   // what UstaPDF asks an OCSP server names the authority by its real key and name
   const asked = cms.ocspRequest(me.cert, ca.cert), h = (s: string) => cms.digest(OID.sha1, s);
   check(asked.includes(h(der(dn(ca.name)))) && asked.includes(h(lat(ca.pub.export({ type: 'spki', format: 'der' })).slice(-97))), 'the OCSP request names the authority');
+
+  }
 
   // a .p12 with a key on a curve, made by OpenSSL where it is installed
   const { execFileSync } = await import('node:child_process');
   const have = (() => { try { execFileSync('openssl', ['version'], { stdio: 'pipe' }); return true; } catch { return false; } })();
   if (!have) check(!process.env.CI, 'OpenSSL is there for the .p12 test');
-  else for (const kind of KINDS.filter((k) => k !== RSA && k !== ED)) {
+  else for (const kind of KINDS.filter(isEc)) {
     const { ca: up, me: who } = people[kind.name];
     const f = (n: string) => path.join(dir, n);
     const pem = (d: string) => new crypto.X509Certificate(raw(d)).toString();
@@ -302,6 +363,11 @@ function nodeSignDigest(key: crypto.KeyObject, digest: Uint8Array, shape: 'der' 
   check(!/P-256/.test(signedDoc.advice.join()) && /after 2028/.test(signedDoc.advice.join()), 'P-384: the dates that hold for it');
   const small = people['ECDSA P-256'];
   check(/after 2027/.test((await quantumReport(put(signedData(small.me, [small.ca], content)))).advice.join()), 'P-256: to be left now');
+  const q = people['ML-DSA-65'];
+  if (q) {
+  const strong = await quantumReport(put(signedData(q.me, [q.ca], content)));
+  check(strong.overall === 'resistant' && strong.items.length === 2 && !strong.advice.length, `a document signed with ML-DSA: ${JSON.stringify(strong)}`);
+  }
   // the encryption is read from the file without its password
   const withDict = (dict: string) => { const s = `%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n4 0 obj<<${dict}>>endobj\ntrailer<</Root 1 0 R/Encrypt 4 0 R/Size 5>>\n%%EOF`; return raw(s); };
   for (const [dict, method, standing] of [

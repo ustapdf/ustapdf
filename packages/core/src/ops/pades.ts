@@ -4,6 +4,7 @@
  * Built on node-forge ASN.1 so it runs in Node and in the browser.
  */
 import forge from 'node-forge';
+import { sha3_256, sha3_384, sha3_512, shake128, shake256 } from '@noble/hashes/sha3.js';
 import { PdfToolError } from '../util.js';
 import { asn1Of, checkSignature, derOf, EC_SIGNATURE, ecSignatureDer, issuerAsn1, keyBits, keyInfo, readCertificate, serialAsn1, signedBy, signingDigest, type Verdict } from './x509.js';
 
@@ -35,6 +36,11 @@ export const OID = {
   sha256: '2.16.840.1.101.3.4.2.1',
   sha384: '2.16.840.1.101.3.4.2.2',
   sha512: '2.16.840.1.101.3.4.2.3',
+  sha3_256: '2.16.840.1.101.3.4.2.8',
+  sha3_384: '2.16.840.1.101.3.4.2.9',
+  sha3_512: '2.16.840.1.101.3.4.2.10',
+  shake128: '2.16.840.1.101.3.4.2.11',
+  shake256: '2.16.840.1.101.3.4.2.12',
   ocsp: '1.3.6.1.5.5.7.48.1',
   caIssuers: '1.3.6.1.5.5.7.48.2',
   ocspBasic: '1.3.6.1.5.5.7.48.1.1',
@@ -42,11 +48,28 @@ export const OID = {
   crlDp: '2.5.29.31',
 };
 
+/** A digest forge does not have (SHA-3, ISO/TS 32001), in the shape of forge's own. */
+function md3(create: () => { update(b: Uint8Array): unknown; digest(): Uint8Array }, digestLength: number, blockLength: number): forge.md.MessageDigest {
+  let h = create();
+  const md = {
+    digestLength, blockLength,
+    start: () => { h = create(); return md; },
+    update: (s: string, encoding?: string) => { h.update(encoding === 'utf8' ? new TextEncoder().encode(s) : fromLatin1(s)); return md; },
+    digest: () => forge.util.createBuffer(latin1(h.digest())),
+  };
+  return md as unknown as forge.md.MessageDigest;
+}
 export const DIGESTS: Record<string, () => forge.md.MessageDigest> = {
   [OID.sha1]: () => forge.md.sha1.create(),
   [OID.sha256]: () => forge.md.sha256.create(),
   [OID.sha384]: () => forge.md.sha384.create(),
   [OID.sha512]: () => forge.md.sha512.create(),
+  [OID.sha3_256]: () => md3(() => sha3_256.create(), 32, 136),
+  [OID.sha3_384]: () => md3(() => sha3_384.create(), 48, 104),
+  [OID.sha3_512]: () => md3(() => sha3_512.create(), 64, 72),
+  // the output lengths CMS gives them (RFC 8702)
+  [OID.shake128]: () => md3(() => shake128.create({ dkLen: 32 }), 32, 168),
+  [OID.shake256]: () => md3(() => shake256.create({ dkLen: 64 }), 64, 136),
 };
 const NATIVE_ALG: Record<string, { node: string; web: string }> = {
   [OID.sha1]: { node: 'sha1', web: 'SHA-1' },

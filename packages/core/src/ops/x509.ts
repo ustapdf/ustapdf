@@ -11,6 +11,11 @@ import forge from 'node-forge';
 import { p256, p384, p521 } from '@noble/curves/nist.js';
 import { brainpoolP256r1, brainpoolP384r1, brainpoolP512r1 } from '@noble/curves/misc.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
+import {
+  slh_dsa_sha2_128f, slh_dsa_sha2_128s, slh_dsa_sha2_192f, slh_dsa_sha2_192s, slh_dsa_sha2_256f, slh_dsa_sha2_256s,
+  slh_dsa_shake_128f, slh_dsa_shake_128s, slh_dsa_shake_192f, slh_dsa_shake_192s, slh_dsa_shake_256f, slh_dsa_shake_256s,
+} from '@noble/post-quantum/slh-dsa.js';
 import * as cms from './pades.js';
 
 type Asn1 = forge.asn1.Asn1;
@@ -33,16 +38,23 @@ const CURVES: Record<string, Curve> = {
 };
 const RSA_KEY = '1.2.840.113549.1.1.1', RSA_PSS = '1.2.840.113549.1.1.10', EC_KEY = '1.2.840.10045.2.1', ED25519 = '1.3.101.112';
 
-/** Post-quantum signature algorithms (FIPS 204, FIPS 205, RFC 10073 composites): recognised by name. */
-function postQuantumName(oid: string): string | undefined {
-  const nist = /^2\.16\.840\.1\.101\.3\.4\.3\.(\d+)$/.exec(oid);
-  if (nist) {
-    const n = Number(nist[1]);
-    if (n >= 17 && n <= 19) return `ML-DSA-${[44, 65, 87][n - 17]}`;
-    if (n >= 20 && n <= 31) return 'SLH-DSA';
-  }
+/** Post-quantum signatures: FIPS 204 and 205, the pure variants only. RFC 9882 and 9814 allow no pre-hashed ones in CMS. */
+interface PostQuantum { name: string; verify(signature: Uint8Array, data: Uint8Array, key: Uint8Array): boolean }
+const NIST_SIG = '2.16.840.1.101.3.4.3.';
+const POST_QUANTUM: Record<string, PostQuantum> = Object.fromEntries(([
+  [17, 'ML-DSA-44', ml_dsa44], [18, 'ML-DSA-65', ml_dsa65], [19, 'ML-DSA-87', ml_dsa87],
+  [20, 'SLH-DSA-SHA2-128s', slh_dsa_sha2_128s], [21, 'SLH-DSA-SHA2-128f', slh_dsa_sha2_128f], [22, 'SLH-DSA-SHA2-192s', slh_dsa_sha2_192s],
+  [23, 'SLH-DSA-SHA2-192f', slh_dsa_sha2_192f], [24, 'SLH-DSA-SHA2-256s', slh_dsa_sha2_256s], [25, 'SLH-DSA-SHA2-256f', slh_dsa_sha2_256f],
+  [26, 'SLH-DSA-SHAKE-128s', slh_dsa_shake_128s], [27, 'SLH-DSA-SHAKE-128f', slh_dsa_shake_128f], [28, 'SLH-DSA-SHAKE-192s', slh_dsa_shake_192s],
+  [29, 'SLH-DSA-SHAKE-192f', slh_dsa_shake_192f], [30, 'SLH-DSA-SHAKE-256s', slh_dsa_shake_256s], [31, 'SLH-DSA-SHAKE-256f', slh_dsa_shake_256f],
+] as [number, string, { verify: PostQuantum['verify'] }][]).map(([n, name, alg]) => [`${NIST_SIG}${n}`, { name, verify: (s, d, k) => alg.verify(s, d, k) } satisfies PostQuantum]));
+
+/** Known by name only: composites (RFC 10073), whose use in CMS is not settled, and the pre-hashed variants. */
+function uncheckedName(oid: string): string | undefined {
   const comp = /^1\.3\.6\.1\.5\.5\.7\.6\.(\d+)$/.exec(oid);
-  return comp && Number(comp[1]) >= 37 && Number(comp[1]) <= 54 ? 'composite ML-DSA' : undefined;
+  if (comp && Number(comp[1]) >= 37 && Number(comp[1]) <= 54) return 'composite ML-DSA';
+  const n = oid.startsWith(NIST_SIG) ? Number(oid.slice(NIST_SIG.length)) : 0;
+  return n >= 32 && n <= 34 ? 'HashML-DSA' : n >= 35 && n <= 46 ? 'HashSLH-DSA' : undefined;
 }
 
 export interface KeyInfo {
@@ -53,7 +65,7 @@ export interface KeyInfo {
   /** UstaPDF can check signatures made with this key */
   supported: boolean;
 }
-interface Key extends KeyInfo { bytes: Uint8Array; curve?: Curve; rsa?: forge.pki.rsa.PublicKey }
+interface Key extends KeyInfo { bytes: Uint8Array; curve?: Curve; rsa?: forge.pki.rsa.PublicKey; pq?: PostQuantum & { oid: string } }
 
 /** What the certificate was read from. A certificate made here (create_certificate) has none. */
 const source = new WeakMap<Certificate, Asn1>();
@@ -102,8 +114,8 @@ export function keyOf(c: Certificate): Key {
     key = curve ? { kind: 'ec', name: `ECDSA ${curve.name}`, bits: curve.bits, supported: true, bytes, curve } : { kind: 'ec', name: 'ECDSA on an unknown curve', supported: false, bytes };
   } else if (id === ED25519) key = { kind: 'ed25519', name: 'Ed25519', bits: 256, supported: true, bytes };
   else {
-    const pq = postQuantumName(id);
-    key = { kind: pq ? 'post-quantum' : 'other', name: pq ?? `an unknown key type (${id || 'none'})`, supported: false, bytes };
+    const pq = Object.hasOwn(POST_QUANTUM, id) ? POST_QUANTUM[id] : undefined, name = pq?.name ?? uncheckedName(id);
+    key = { kind: name ? 'post-quantum' : 'other', name: name ?? `an unknown key type (${id || 'none'})`, supported: !!pq, bytes, ...(pq ? { pq: { ...pq, oid: id } } : {}) };
   }
   keys.set(c, key);
   return key;
@@ -138,9 +150,11 @@ export function readCertificate(a: Asn1): Certificate {
 
 /* ------------------------------------------------------------------ checking a signature */
 
+/** The three numbers from `first` on name a signature with SHA3-256, -384 and -512. */
+function sha3Names(first: number): Record<string, string> { return Object.fromEntries([8, 9, 10].map((md, i) => [`${NIST_SIG}${first + i}`, `2.16.840.1.101.3.4.2.${md}`])); }
 /** xxxWithRSAEncryption and ecdsa-with-xxx → digest */
-const RSA_MD: Record<string, string> = { '1.2.840.113549.1.1.5': SHA1, '1.2.840.113549.1.1.11': SHA256, '1.2.840.113549.1.1.12': SHA384, '1.2.840.113549.1.1.13': SHA512 };
-const EC_MD: Record<string, string> = { '1.2.840.10045.4.1': SHA1, '1.2.840.10045.4.3.2': SHA256, '1.2.840.10045.4.3.3': SHA384, '1.2.840.10045.4.3.4': SHA512 };
+const RSA_MD: Record<string, string> = { '1.2.840.113549.1.1.5': SHA1, '1.2.840.113549.1.1.11': SHA256, '1.2.840.113549.1.1.12': SHA384, '1.2.840.113549.1.1.13': SHA512, ...sha3Names(14) };
+const EC_MD: Record<string, string> = { '1.2.840.10045.4.1': SHA1, '1.2.840.10045.4.3.2': SHA256, '1.2.840.10045.4.3.3': SHA384, '1.2.840.10045.4.3.4': SHA512, ...sha3Names(10) };
 export const EC_SIGNATURE: Record<string, string> = { [SHA256]: '1.2.840.10045.4.3.2', [SHA384]: '1.2.840.10045.4.3.3', [SHA512]: '1.2.840.10045.4.3.4' };
 
 /** `uncheckable`: why nothing can be said about the signature. It is then neither valid nor broken. */
@@ -190,6 +204,12 @@ export function checkSignature(cert: Certificate, alg: Asn1 | undefined, signatu
       // low-S is a rule of blockchains, not of X.509 or CMS; the digest is already made
       return { valid: key.curve!.ec.verify(cms.fromLatin1(signature), cms.fromLatin1(hash(md)), key.bytes, { prehash: false, lowS: false, format: 'der' }) };
     } catch { return { valid: false }; }
+  }
+  if (key.pq) {
+    // one name stands for the key and the signature; it signs the data itself, with an empty context
+    if (id !== key.pq.oid) return cannot(`its algorithm (${id || 'none'}) does not belong to an ${key.name} key`);
+    if (signed.data === undefined) return cannot(`an ${key.name} signature without signed attributes cannot be checked here`);
+    try { return { valid: key.pq.verify(cms.fromLatin1(signature), cms.fromLatin1(signed.data), key.bytes) }; } catch { return { valid: false }; }
   }
   // Ed25519 signs the data itself, not a digest of it
   if (id !== ED25519) return cannot(`its algorithm (${id || 'none'}) does not belong to an Ed25519 key`);

@@ -47,11 +47,12 @@ Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
   - **İmza doğrulama:**
     - İmzalayan, sertifika ve imza zamanı
     - RSA (PSS dahil), ECDSA (P-256/384/521 ve brainpool) ve Ed25519 anahtarları; Kamu SM'nin Mayıs 2025'ten beri verdiği EC384 e-imzalar da bunların içindedir
+    - Kuantuma dayanıklı imzalar: ML-DSA (FIPS 204) ve SLH-DSA (FIPS 205); sertifika zinciri, iptal kaydı ve zaman damgası da bu yöntemlerle olabilir. PDF standardı bunları henüz tanımlamadığı için CMS kurallarına (RFC 9882, RFC 9814) göre denetlenir
     - Tanınmayan bir yöntemle atılmış imza için "bozuk" değil "denetlenemedi" denir
     - Zaman damgasının geçerliliği ve hangi sunucudan geldiği
     - LTV verisinin bulunup bulunmadığı
     - Sonraki revizyonlar: yalnızca doğrulama verisi mi eklenmiş, yoksa içerik mi değişmiş?
-  - **Kuantum hazırlığı raporu:** `check_quantum_readiness` belgedeki imza, sertifika, zaman damgası ve şifreleme yöntemlerini listeler; hangilerinin ileride bir kuantum bilgisayarla aşılabileceğini ve ne yapılabileceğini söyler. UstaPDF henüz kuantuma dayanıklı imza atmaz ve doğrulamaz.
+  - **Kuantum hazırlığı raporu:** `check_quantum_readiness` belgedeki imza, sertifika, zaman damgası ve şifreleme yöntemlerini listeler; hangilerinin ileride bir kuantum bilgisayarla aşılabileceğini ve ne yapılabileceğini söyler. UstaPDF kuantuma dayanıklı imzaları doğrular ama henüz atmaz.
   - Test ve kurum içi kullanım için kendinden imzalı sertifika oluşturma
   - Belgedeki JavaScript'i ve riskli eylemleri (dosya çalıştırma, form gönderme) yerleri ve tetikleyicileriyle listeleme
   - Temizleme: meta veri, JavaScript ve gömülü dosyalar

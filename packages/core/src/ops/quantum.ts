@@ -80,7 +80,7 @@ export async function quantumReport(bytes: Uint8Array, o: { openedWithPassword?:
     // csrc.nist.gov/projects/crypto-transitions, 30 December 2026; it replaces the 2030/2035 dates of IR 8547
     if (weak.some((i) => shortCurve(i.method))) advice.push('NIST advises moving off elliptic curves below 384 bits (P-256, Ed25519) now and disallows them for new signatures after 2027.');
     advice.push('NIST deprecates RSA and P-384 or larger curves after 2028 and plans to disallow them for new signatures after 2032.');
-    advice.push('For a document kept longer than that: have a trusted time-stamp on it (timestamp_pdf) and renew it with a quantum-safe one when time-stamp authorities offer them, while the present algorithms still hold. No public authority is known to offer one yet, and PDF readers do not check quantum-safe signatures yet.');
+    advice.push('For a document kept longer than that: have a trusted time-stamp on it (timestamp_pdf) and renew it with a quantum-safe one when time-stamp authorities offer them, while the present algorithms still hold. No public authority is known to offer one yet, and other PDF readers mostly do not check quantum-safe signatures yet.');
   }
   if (enc?.standing === 'outdated') advice.push('RC4 encryption can be broken today: open the file with its password and save it, or use encrypt_pdf, to protect it with AES-256.');
   if (enc?.standing === 'not resistant') advice.push('The file is encrypted for the holders of certificates: a copy taken now could be read later. Protect it with a long password instead (encrypt_pdf, AES-256).');

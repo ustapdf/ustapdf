@@ -4,7 +4,7 @@
  * what kind of key it relies on.
  *
  * RSA and elliptic curves fall to Shor's algorithm whatever their size. AES does not: NIST keeps AES-128
- * and up in use (IR 8547), so a password-protected file stands or falls with its password.
+ * and up in use, so a password-protected file stands or falls with its password.
  */
 import { PDFDict, PDFDocument, PDFName, PDFNumber } from '@cantoo/pdf-lib';
 import { mentionsEncrypt } from '../restrict.js';
@@ -28,6 +28,9 @@ export function standingOf(key: string | undefined): Standing {
   if (rsa) return Number(rsa[1]) < 2048 ? 'outdated' : 'not resistant';
   return /^(ECDSA|Ed25519)/.test(key) ? 'not resistant' : 'unknown';
 }
+
+/** Curves NIST has deprecated since 30 December 2026; the brainpool ones are not on its list. */
+const shortCurve = (method: string) => /P-256$|^Ed25519/.test(method);
 
 /** The encryption a file names, read without a password. */
 async function encryptionOf(bytes: Uint8Array): Promise<QuantumItem | undefined> {
@@ -73,7 +76,10 @@ export async function quantumReport(bytes: Uint8Array, o: { openedWithPassword?:
   const signed = items.filter((i) => i.what !== 'encryption'), weak = signed.filter((i) => i.standing === 'not resistant' || i.standing === 'outdated');
   const advice: string[] = [];
   if (weak.length) {
-    advice.push('The methods of these signatures are safe today (whether a signature is valid is for verify_signatures). NIST (IR 8547) advises against RSA and elliptic-curve signatures after 2030 and disallows them after 2035.');
+    advice.push('No published attack breaks these methods today (whether a signature is valid is for verify_signatures).');
+    // csrc.nist.gov/projects/crypto-transitions, 30 December 2026; it replaces the 2030/2035 dates of IR 8547
+    if (weak.some((i) => shortCurve(i.method))) advice.push('NIST advises moving off elliptic curves below 384 bits (P-256, Ed25519) now and disallows them for new signatures after 2027.');
+    advice.push('NIST deprecates RSA and P-384 or larger curves after 2028 and plans to disallow them for new signatures after 2032.');
     advice.push('For a document kept longer than that: have a trusted time-stamp on it (timestamp_pdf) and renew it with a quantum-safe one when time-stamp authorities offer them, while the present algorithms still hold. No public authority is known to offer one yet, and PDF readers do not check quantum-safe signatures yet.');
   }
   if (enc?.standing === 'outdated') advice.push('RC4 encryption can be broken today: open the file with its password and save it, or use encrypt_pdf, to protect it with AES-256.');

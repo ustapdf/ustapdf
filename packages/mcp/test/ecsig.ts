@@ -299,6 +299,9 @@ function nodeSignDigest(key: crypto.KeyObject, digest: Uint8Array, shape: 'der' 
   const { ca, me } = people['ECDSA P-384'];
   const signedDoc = await quantumReport(put(signedData(me, [ca], content)));
   check(signedDoc.overall === 'not resistant' && signedDoc.items.map((i) => i.what).join() === 'signature,certificate authority' && signedDoc.items.every((i) => i.method === 'ECDSA P-384'), `a signed document: ${JSON.stringify(signedDoc.items)}`);
+  check(!/P-256/.test(signedDoc.advice.join()) && /after 2028/.test(signedDoc.advice.join()), 'P-384: the dates that hold for it');
+  const small = people['ECDSA P-256'];
+  check(/after 2027/.test((await quantumReport(put(signedData(small.me, [small.ca], content)))).advice.join()), 'P-256: to be left now');
   // the encryption is read from the file without its password
   const withDict = (dict: string) => { const s = `%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n4 0 obj<<${dict}>>endobj\ntrailer<</Root 1 0 R/Encrypt 4 0 R/Size 5>>\n%%EOF`; return raw(s); };
   for (const [dict, method, standing] of [

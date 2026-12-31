@@ -5,6 +5,7 @@
  */
 import forge from 'node-forge';
 import { PdfToolError } from '../util.js';
+import { asn1Of, checkSignature, derOf, EC_SIGNATURE, ecSignatureDer, issuerAsn1, keyBits, keyInfo, readCertificate, serialAsn1, signedBy, signingDigest, type Verdict } from './x509.js';
 
 const A = forge.asn1;
 type Asn1 = forge.asn1.Asn1;
@@ -130,14 +131,14 @@ export const received = (a: Asn1): string => (a as { receivedBytes?: string }).r
 const kids = (a: Asn1) => (Array.isArray(a.value) ? (a.value as Asn1[]) : []);
 const oidOf = (a: Asn1 | undefined) => (a && a.type === T.OID && a.tagClass === U ? A.derToOid(a.value as string) : '');
 
-export function certDer(c: forge.pki.Certificate): string { return der(forge.pki.certificateToAsn1(c)); }
-export function certFromDer(s: string): forge.pki.Certificate { return forge.pki.certificateFromAsn1(fromDer(s)); }
+export function certDer(c: forge.pki.Certificate): string { return derOf(c); }
+export function certFromDer(s: string): forge.pki.Certificate { return readCertificate(fromDer(s)); }
 
 /* ------------------------------------------------------------------ SignedData builder */
 
 export interface BuildSignedData {
-  /** the RSA private key, or `signHash` for a key that stays elsewhere (smart card, OS key store) */
-  key?: forge.pki.rsa.PrivateKey;
+  /** what signs: an RSA private key, or anything that gives the signature for a digest */
+  key?: { sign(md: forge.md.MessageDigest): string };
   cert: forge.pki.Certificate;
   chain?: forge.pki.Certificate[];
   /** detached content (binary string) — or `eContent` for encapsulated content (time-stamp tokens) */
@@ -163,29 +164,37 @@ function derSet(items: Asn1[]): Asn1 {
 }
 
 export function issuerAndSerial(c: forge.pki.Certificate): Asn1 {
-  const tbs = kids(forge.pki.certificateToAsn1(c))[0];
-  const parts = kids(tbs);
-  const off = parts[0].tagClass === A.Class.CONTEXT_SPECIFIC ? 1 : 0;
-  // tbsCertificate: [0] version, serialNumber, signature, issuer, ...
-  return seq(parts[off + 2], parts[off]);
+  return seq(issuerAsn1(c), serialAsn1(c));
 }
 
 /**
  * External signing: `signHash` gets the digest of the signed attributes and returns the RSA
- * PKCS#1 v1.5 signature over it (e.g. from a smart card through the operating system).
+ * PKCS#1 v1.5 or ECDSA signature over it (e.g. from a smart card through the operating system).
  */
 export async function buildSignedDataExternal(o: Omit<BuildSignedData, 'key'>, signHash: (digest: Uint8Array, digestOid: string) => Promise<Uint8Array>): Promise<{ der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 }> {
   let pending: string | undefined;
   // first pass: collect what to sign (the builder is synchronous)
   buildSignedData({ ...o, key: { sign: (md: forge.md.MessageDigest) => { pending = md.digest().getBytes(); return ''; } } as any });
-  const sig = await signHash(fromLatin1(pending!), o.digestOid ?? OID.sha256);
+  const dOid = o.digestOid ?? signingDigest(o.cert);
+  const sig = ecSignatureDer(o.cert, await signHash(fromLatin1(pending!), dOid), fromLatin1(pending!));
+  // a card with another key than the certificate's gives a signature no reader accepts: better known now
+  if (!checkSignature(o.cert, algId(signatureAlgorithm(o.cert, dOid), false), latin1(sig), { digest: pending!, digestOid: dOid }).valid) throw new PdfToolError('The card or certificate store returned a signature that does not fit the certificate; nothing was signed', { next: 'choose the certificate that belongs to the inserted card (list_signing_certificates)' });
   return buildSignedData({ ...o, key: { sign: () => latin1(sig) } as any });
+}
+
+/** What a SignerInfo names as its signature algorithm for the key of this certificate. */
+function signatureAlgorithm(cert: forge.pki.Certificate, digestOid: string): string {
+  const k = keyInfo(cert);
+  if (k.kind === 'rsa') return OID.rsaEncryption;
+  if (k.kind === 'ec' && k.supported && EC_SIGNATURE[digestOid]) return EC_SIGNATURE[digestOid];
+  throw new PdfToolError(`UstaPDF cannot sign with ${k.name}`, { next: 'sign with an RSA or ECDSA certificate (P-256, P-384, P-521)' });
 }
 
 /** Returns the ContentInfo DER and the raw signature value (for signature time-stamps). */
 export function buildSignedData(o: BuildSignedData): { der: string; signatureValue: string; signerInfo: Asn1; root: Asn1 } {
   if (!o.key) throw new PdfToolError('No private key to sign with');
-  const dOid = o.digestOid ?? OID.sha256;
+  const dOid = o.digestOid ?? signingDigest(o.cert);
+  const sigOid = signatureAlgorithm(o.cert, dOid);
   const eType = o.eContent?.type ?? OID.data;
   const contentDigest = !o.eContent && o.contentDigest !== undefined ? o.contentDigest : digest(dOid, o.eContent ? o.eContent.der : (o.content ?? ''));
   const signed: Asn1[] = [attr(OID.contentType, oid(eType))];
@@ -206,9 +215,9 @@ export function buildSignedData(o: BuildSignedData): { der: string; signatureVal
   const signerInfo = seq(
     int(1), issuerAndSerial(o.cert), algId(dOid),
     ctx(0, kids(signedSet)),
-    algId(OID.rsaEncryption), octets(signatureValue),
+    algId(sigOid, sigOid === OID.rsaEncryption), octets(signatureValue),
   );
-  const certs = [o.cert, ...(o.chain ?? [])].map((c) => forge.pki.certificateToAsn1(c));
+  const certs = [o.cert, ...(o.chain ?? [])].map(asn1Of);
   const sd = seq(
     int(o.eContent ? 3 : 1),
     set(algId(dOid)),
@@ -240,7 +249,8 @@ export interface ParsedSignerInfo {
   issuer?: Asn1;
   digestOid: string;
   signedAttrs?: Asn1;
-  sigAlgOid: string;
+  /** AlgorithmIdentifier of the signature */
+  sigAlg?: Asn1;
   signature: string;
   unsignedAttrs: Asn1[];
 }
@@ -264,7 +274,7 @@ export function parseSignedData(derBytes: string): ParsedSignedData {
   let i = 3;
   for (; i < p.length - 1; i++) {
     if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 0) {
-      for (const c of kids(p[i])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* other certificate types */ } }
+      for (const c of kids(p[i])) { try { certs.push(readCertificate(c)); } catch { /* other certificate types */ } }
     } else if (p[i].tagClass === A.Class.CONTEXT_SPECIFIC && p[i].type === 1) {
       for (const c of kids(p[i])) crls.push(received(c));
     }
@@ -278,10 +288,10 @@ export function parseSignedData(derBytes: string): ParsedSignedData {
     const digestOid = oidOf(kids(s[k++])[0]);
     let signedAttrs: Asn1 | undefined;
     if (s[k].tagClass === A.Class.CONTEXT_SPECIFIC && s[k].type === 0) signedAttrs = s[k++];
-    const sigAlgOid = oidOf(kids(s[k++])[0]);
+    const sigAlg = s[k++];
     const signature = s[k++].value as string;
     const unsignedAttrs = s[k] && s[k].tagClass === A.Class.CONTEXT_SPECIFIC && s[k].type === 1 ? kids(s[k]) : [];
-    return { serial, issuer, digestOid, signedAttrs, sigAlgOid, signature, unsignedAttrs };
+    return { serial, issuer, digestOid, signedAttrs, sigAlg, signature, unsignedAttrs };
   });
   return { certs, signers, eContentType, eContent, crls };
 }
@@ -316,16 +326,28 @@ export function pkcs1v15Verify(pub: forge.pki.rsa.PublicKey, digestOid: string, 
   return false;
 }
 
+export interface SignerCheck {
+  cert?: forge.pki.Certificate;
+  digestMatches: boolean;
+  signatureValid: boolean;
+  /** why the signature could not be checked: then it is neither valid nor broken */
+  uncheckable?: string;
+  signingTime?: Date;
+  problems: string[];
+}
+
 /** Verify one SignerInfo. `content` is the detached content, or the encapsulated content. */
-export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string | { digest: string }): { cert?: forge.pki.Certificate; digestMatches: boolean; signatureValid: boolean; signingTime?: Date; problems: string[] } {
+export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string | { digest: string }): SignerCheck {
   const problems: string[] = [];
   const cert = certs.find((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial))) ?? (certs.length === 1 ? certs[0] : undefined);
-  if (!cert) return { digestMatches: false, signatureValid: false, problems: ['signer certificate not included'] };
-  const mk = DIGESTS[si.digestOid];
-  if (!mk) return { cert, digestMatches: false, signatureValid: false, problems: [WEAK_DIGESTS[si.digestOid] ? `weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: the signature cannot be relied on` : `unsupported digest algorithm ${si.digestOid}`] };
+  if (!Object.hasOwn(DIGESTS, si.digestOid)) {
+    if (WEAK_DIGESTS[si.digestOid]) return { cert, digestMatches: false, signatureValid: false, problems: [`weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: the signature cannot be relied on`] };
+    // nothing was compared: that must not read as a changed document
+    return { cert, digestMatches: true, signatureValid: false, uncheckable: `its digest algorithm (${si.digestOid}) is not known to UstaPDF`, problems };
+  }
   if (WEAK_DIGESTS[si.digestOid]) problems.push(`weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: a different document with the same digest can be made, so this signature does not prove the content`);
   const contentDigest = typeof content === 'string' ? digest(si.digestOid, content) : content.digest;
-  let toVerify: string;
+  let signed: { data?: string; digest?: string };
   let digestMatches = true;
   let signingTime: Date | undefined;
   if (si.signedAttrs) {
@@ -333,19 +355,11 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
     digestMatches = md === contentDigest;
     const t = attrValues(si.signedAttrs, OID.signingTime)[0];
     if (t) { try { signingTime = t.type === T.UTCTIME ? A.utcTimeToDate(t.value as string) : A.generalizedTimeToDate(t.value as string); } catch { /* ignore */ } }
-    const setNode = A.create(U, T.SET, true, kids(si.signedAttrs));
-    toVerify = digest(si.digestOid, der(setNode));
-  } else toVerify = contentDigest;
-  const pub = cert.publicKey as forge.pki.rsa.PublicKey;
-  let signatureValid = false;
-  if (!pub.verify) problems.push('only RSA signatures can be verified');
-  else {
-    try {
-      if (si.sigAlgOid === '1.2.840.113549.1.1.10') signatureValid = pub.verify(toVerify, si.signature, forge.pss.create({ md: mk(), mgf: forge.mgf.mgf1.create(mk()), saltLength: 32 }));
-      else signatureValid = pkcs1v15Verify(pub, si.digestOid, toVerify, si.signature);
-    } catch { signatureValid = false; }
-  }
-  return { cert, digestMatches, signatureValid, signingTime, problems };
+    signed = { data: der(A.create(U, T.SET, true, kids(si.signedAttrs))) };
+  } else signed = typeof content === 'string' ? { data: content } : { digest: contentDigest };
+  const v: Verdict = cert ? checkSignature(cert, si.sigAlg, si.signature, { ...signed, digestOid: si.digestOid }) : { valid: false, uncheckable: 'the certificate of the signer is not in it' };
+  if (v.problem) problems.push(v.problem);
+  return { cert, digestMatches, signatureValid: v.valid, uncheckable: v.uncheckable, signingTime, problems };
 }
 
 /* ------------------------------------------------------------------ time-stamps (RFC 3161) */
@@ -391,7 +405,7 @@ export const defaultHttp: HttpFn = async (url, body, contentType) => {
 
 export interface TsaOptions { url: string; http?: HttpFn; policy?: string; username?: string; password?: string }
 
-export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; problems: string[] }
+export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; /** why its signature could not be checked */ uncheckable?: string; problems: string[] }
 
 /** Request a time-stamp token for the given data hash (SHA-256). Returns the token (ContentInfo DER). */
 export async function requestTimestamp(hash: string, o: TsaOptions): Promise<string> {
@@ -453,10 +467,11 @@ export function checkTimestamp(tokenDer: string, data: { hash?: string; content?
   else {
     problems.push(...v.problems);
     if (!v.digestMatches) problems.push('the time-stamp content was modified');
-    if (!v.signatureValid) problems.push('the time-stamp signature is invalid');
+    if (v.uncheckable) problems.push(`the time-stamp could not be checked: ${v.uncheckable}`);
+    else if (!v.signatureValid) problems.push('the time-stamp signature is invalid');
     if (v.cert) tsa = tsa ?? cnOf(v.cert);
   }
-  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, problems };
+  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, ...(v?.uncheckable && v.digestMatches && imprintMatches ? { uncheckable: v.uncheckable } : {}), problems };
 }
 
 /* ------------------------------------------------------------------ revocation data (OCSP / CRL) */
@@ -494,7 +509,7 @@ export function sameName(a: forge.pki.Certificate['subject'], b: forge.pki.Certi
 
 /** `issuer` issued `child`: names match and the signature verifies. */
 export function issuedBy(child: forge.pki.Certificate, issuer: forge.pki.Certificate): boolean {
-  try { return sameName(child.issuer, issuer.subject) && issuer.verify(child); } catch { return false; }
+  try { return sameName(child.issuer, issuer.subject) && signedBy(child, issuer); } catch { return false; }
 }
 
 /** Extended key usage OIDs of a certificate ([] when the extension is absent). */
@@ -548,8 +563,8 @@ export async function fetchIssuer(c: forge.pki.Certificate, http: HttpFn): Promi
 }
 
 export function ocspRequest(cert: forge.pki.Certificate, issuer: forge.pki.Certificate): string {
-  const nameHash = digest(OID.sha1, der(forge.pki.distinguishedNameToAsn1(cert.issuer)));
-  const keyHash = digest(OID.sha1, der(forge.pki.publicKeyToRSAPublicKey(issuer.publicKey as forge.pki.rsa.PublicKey)));
+  const nameHash = digest(OID.sha1, received(issuerAsn1(cert)));
+  const keyHash = digest(OID.sha1, keyBits(issuer));
   const certId = seq(algId(OID.sha1), octets(nameHash), octets(keyHash), intBytes(forge.util.hexToBytes(cert.serialNumber)));
   return der(seq(seq(seq(seq(certId)))));
 }
@@ -573,7 +588,7 @@ export function parseOcspResponse(derStr: string): OcspResult {
   const status = cs.type === 0 ? 'good' : cs.type === 1 ? 'revoked' : 'unknown';
   const certs: forge.pki.Certificate[] = [];
   const certsNode = basic.find((x, i) => i >= 3 && x.tagClass === A.Class.CONTEXT_SPECIFIC && x.type === 0);
-  if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* skip */ } }
+  if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(readCertificate(c)); } catch { /* skip */ } }
   return { der: derStr, status, producedAt, certs };
 }
 

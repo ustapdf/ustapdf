@@ -4,7 +4,7 @@
  * no setup and is used unless a module is named; on Linux and macOS this is the way to a card.
  *
  * No native module: the work is done by OpenSC's pkcs11-tool, which the user installs. UstaPDF hands it
- * the SHA-256 digest (wrapped as PKCS#1 DigestInfo) and gets the signature back; the private key never
+ * the digest (for an RSA key wrapped as PKCS#1 DigestInfo) and gets the signature back; the private key never
  * leaves the card. The PIN goes to pkcs11-tool through its environment, never on a command line.
  * A wrong PIN is never tried twice: cards lock after a few wrong tries.
  */
@@ -94,13 +94,15 @@ export function pkcs11CertStore(o: Pkcs11Options): CertStore {
       return chain;
     },
     async signHash(id, digest) {
-      if (digest.length !== 32) throw new Error('a SHA-256 digest is 32 bytes');
       const pin = o.pin ? o.pin() : process.env.USTAPDF_PKCS11_PIN;
       if (!pin) throw new Error('the card needs its PIN: set USTAPDF_PKCS11_PIN in the environment of the UstaPDF server (it reaches pkcs11-tool through the environment, not on a command line)');
+      const cert = (await read()).find((c) => c.id === id.toLowerCase());
+      const ec = cert?.x.publicKey.asymmetricKeyType === 'ec';
+      if (![32, ...(ec ? [48, 64] : [])].includes(digest.length)) throw new Error('the digest has the wrong length for this key');
       return inTemp(async (dir) => {
         const input = path.join(dir, 'digest.bin'), output = path.join(dir, 'signature.bin');
-        await fs.writeFile(input, Buffer.concat([DIGEST_INFO_SHA256, Buffer.from(digest)]), { mode: 0o600 });
-        await run(tool, [...base, '--login', '--pin', `env:${PIN_VAR}`, '--sign', '--mechanism', 'RSA-PKCS', '--id', id, '--input-file', input, '--output-file', output], { [PIN_VAR]: pin }, 120_000);
+        await fs.writeFile(input, ec ? digest : Buffer.concat([DIGEST_INFO_SHA256, Buffer.from(digest)]), { mode: 0o600 });
+        await run(tool, [...base, '--login', '--pin', `env:${PIN_VAR}`, '--sign', '--mechanism', ec ? 'ECDSA' : 'RSA-PKCS', '--id', id, '--input-file', input, '--output-file', output], { [PIN_VAR]: pin }, 120_000);
         return new Uint8Array(await fs.readFile(output));
       });
     },

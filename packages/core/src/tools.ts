@@ -2368,10 +2368,10 @@ export const tools: ToolDef[] = [
       const src = a.doc ? await pdfSource(ctx, a.doc) : { bytes: ctx.ws.get().bytes, name: ctx.ws.get().name };
       const files: (Uint8Array | string)[] = [...(ctx.trustRoots ? await ctx.trustRoots() : [])];
       for (const p of a.trustedRoots ?? []) files.push(await needFiles(ctx).read(p));
-      const roots = trust.parseCertificates(files).certs;
+      const { certs: roots, skipped: unread } = trust.parseCertificates(files);
       const r = await sign.verifySignatures(src.bytes, { roots });
       return {
-        text: `${r.summary}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : '✗ NOT valid'}${(s as any).removed ? ' · ⚠ REMOVED from the document by a later change' : ''} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.chain?.chain.length ? `\n  chain: ${s.chain.chain.map((l) => `${l.subject}${l.validAtSigning ? '' : ' (not valid at the time checked)'} [${l.revocation}${l.source && l.source !== 'trust anchor' ? `, ${l.source}` : ''}]`).join(' → ')}` : ''}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
+        text: `${r.summary}${unread ? ` ${unread} trusted root file(s) could not be read as certificates and were not used.` : ''}\n` + r.signatures.map((s) => `• ${s.field}${s.kind === 'timestamp' ? ' [document time-stamp]' : ''}${s.page ? ` (p${s.page})` : ''}: ${s.intact ? '✓ intact' : s.uncheckable ? '? could not be checked (not shown to be broken)' : '✗ NOT valid'}${(s as any).removed ? ' · ⚠ REMOVED from the document by a later change' : ''} · ${s.kind === 'timestamp' ? 'TSA' : 'signer'} ${s.signer ?? '?'}${s.certificate ? ` [${s.certificate.key}]` : ''}${s.signedAt ? ` · ${s.signedAt}` : ''}${s.reason ? ` · "${s.reason}"` : ''} · ${s.coversWholeDocument ? 'covers the whole document' : s.laterChangesAreValidationData ? 'only signatures / validation data added later' : 'document changed after signing'}${s.kind === 'signature' && s.timestamp ? ` · time-stamp ${s.timestamp.valid ? '✓' : '✗'} ${s.timestamp.time} (${s.timestamp.tsa ?? 'TSA'})` : ''}${s.ltv ? ' · LTV' : ''}\n  ${s.trust}${s.chain?.chain.length ? `\n  chain: ${s.chain.chain.map((l) => `${l.subject}${l.validAtSigning ? '' : ' (not valid at the time checked)'} [${l.revocation}${l.source && l.source !== 'trust anchor' ? `, ${l.source}` : ''}]`).join(' → ')}` : ''}${s.problems.length ? `\n  problems: ${s.problems.join('; ')}` : ''}`).join('\n'),
         data: r,
       };
     },
@@ -2901,7 +2901,7 @@ export interface CertStore {
   list(): Promise<StoreCertificate[]>;
   /** issuer chain of a certificate, DER (without the certificate itself) */
   chain(id: string): Promise<Uint8Array[]>;
-  /** RSA PKCS#1 v1.5 signature over a SHA-256 digest; may show the PIN dialog */
+  /** signature over a digest (RSA: PKCS#1 v1.5, SHA-256; ECDSA: DER or both numbers side by side); may show the PIN dialog */
   signHash(id: string, digest: Uint8Array): Promise<Uint8Array>;
 }
 

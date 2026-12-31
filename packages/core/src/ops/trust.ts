@@ -4,10 +4,10 @@
  * the document security store (DSS) and the trust list; checks each certificate's validity at
  * signing time, its revocation status from the OCSP responses / CRLs embedded in the document
  * (no network), and reports qualified-certificate markers (ETSI QC statements).
- * RSA certificates only (node-forge); others are reported as not checkable.
  */
 import forge from 'node-forge';
 import * as cms from './pades.js';
+import { bitString, checkSignature, issuerAsn1, keyBits, keyInfo, readCertificate, subjectAsn1 } from './x509.js';
 
 type Asn1 = forge.asn1.Asn1;
 const A = forge.asn1;
@@ -18,11 +18,6 @@ const normSerial = (s: string) => s.toLowerCase().replace(/^0+/, '');
 const cn = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? c.subject.getField('O')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
 const fingerprint = (c: forge.pki.Certificate) => forge.md.sha256.create().update(cms.certDer(c)).digest().toHex();
 
-/** signature algorithm (xxxWithRSAEncryption) → digest algorithm */
-const SIG_MD: Record<string, string> = {
-  '1.2.840.113549.1.1.5': cms.OID.sha1, '1.2.840.113549.1.1.11': cms.OID.sha256,
-  '1.2.840.113549.1.1.12': cms.OID.sha384, '1.2.840.113549.1.1.13': cms.OID.sha512,
-};
 /** An OCSP answer without nextUpdate says nothing about later: it is used for this long after thisUpdate. */
 const NO_NEXT_UPDATE_MS = 7 * 86400e3;
 
@@ -53,17 +48,10 @@ export interface ChainReport {
 
 const issuerVerifies = (issuer: forge.pki.Certificate, child: forge.pki.Certificate) => cms.issuedBy(child, issuer);
 
-/** Signature over a DER structure (CRL / OCSP) with an RSA certificate. */
-function verifyWith(cert: forge.pki.Certificate, tbsDer: string, sigAlg: string, sig: string): boolean {
-  const mdOid = SIG_MD[sigAlg];
-  const pub = cert.publicKey as forge.pki.rsa.PublicKey;
-  if (!mdOid || !pub?.n) return false;
-  try { return cms.pkcs1v15Verify(pub, mdOid, cms.digest(mdOid, tbsDer), sig); } catch { return false; }
-}
+/** Signature over a DER structure (CRL / OCSP). */
+const verifyWith = (cert: forge.pki.Certificate, tbs: string, alg: Asn1, sig: string): boolean => checkSignature(cert, alg, sig, { data: tbs }).valid;
 
-const bitString = (a: Asn1) => (a.value as string).slice(1);
-
-interface CrlEntry { issuerDer: string; thisUpdate: Date; nextUpdate?: Date; revoked: Map<string, Date>; tbs: string; sigAlg: string; sig: string }
+interface CrlEntry { issuerDer: string; thisUpdate: Date; nextUpdate?: Date; revoked: Map<string, Date>; tbs: string; sigAlg: Asn1; sig: string }
 function parseCrl(derStr: string): CrlEntry | undefined {
   try {
     const [tbs, alg, sig] = kids(cms.fromDer(derStr));
@@ -78,12 +66,12 @@ function parseCrl(derStr: string): CrlEntry | undefined {
     if (t[k] && t[k].type === A.Type.SEQUENCE && t[k].tagClass === A.Class.UNIVERSAL) {
       for (const r of kids(t[k])) { const rr = kids(r); revoked.set(normSerial(forge.util.bytesToHex(rr[0].value as string)), timeOf(rr[1])); }
     }
-    return { issuerDer: cms.der(issuer), thisUpdate, nextUpdate, revoked, tbs: cms.received(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig) };
+    return { issuerDer: cms.der(issuer), thisUpdate, nextUpdate, revoked, tbs: cms.received(tbs), sigAlg: alg, sig: bitString(sig) };
   } catch { return undefined; }
 }
 
 interface OcspSingle { serial: string; hashOid: string; nameHash: string; keyHash: string; status: 'good' | 'revoked' | 'unknown'; revokedAt?: Date; thisUpdate?: Date; nextUpdate?: Date }
-interface OcspEntry { tbs: string; sigAlg: string; sig: string; certs: forge.pki.Certificate[]; producedAt?: Date; singles: OcspSingle[] }
+interface OcspEntry { tbs: string; sigAlg: Asn1; sig: string; certs: forge.pki.Certificate[]; producedAt?: Date; singles: OcspSingle[] }
 function parseOcsp(derStr: string): OcspEntry | undefined {
   try {
     let root = cms.fromDer(derStr);
@@ -114,8 +102,8 @@ function parseOcsp(derStr: string): OcspEntry | undefined {
       };
     });
     const certs: forge.pki.Certificate[] = [];
-    if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(forge.pki.certificateFromAsn1(c)); } catch { /* skip */ } }
-    return { tbs: cms.received(tbs), sigAlg: oidOf(kids(alg)[0]), sig: bitString(sig), certs, producedAt, singles };
+    if (certsNode) for (const c of kids(kids(certsNode)[0])) { try { certs.push(readCertificate(c)); } catch { /* skip */ } }
+    return { tbs: cms.received(tbs), sigAlg: alg, sig: bitString(sig), certs, producedAt, singles };
   } catch { return undefined; }
 }
 
@@ -123,9 +111,9 @@ function parseOcsp(derStr: string): OcspEntry | undefined {
 function certIdMatches(single: OcspSingle, cert: forge.pki.Certificate, issuer: forge.pki.Certificate): boolean {
   if (!cms.DIGESTS[single.hashOid]) return false;
   try {
-    const keyHash = cms.digest(single.hashOid, cms.der(forge.pki.publicKeyToRSAPublicKey(issuer.publicKey as forge.pki.rsa.PublicKey)));
+    const keyHash = cms.digest(single.hashOid, keyBits(issuer));
     if (keyHash !== single.keyHash) return false;
-    const names = [cert.issuer, issuer.subject].map((n) => cms.digest(single.hashOid, cms.der(forge.pki.distinguishedNameToAsn1(n as any))));
+    const names = [issuerAsn1(cert), subjectAsn1(issuer)].map((n) => cms.digest(single.hashOid, cms.received(n)));
     return names.includes(single.nameHash);
   } catch { return false; }
 }
@@ -223,6 +211,7 @@ export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Cer
     });
     if (!issuer) {
       if (notCa) problems.push(notCa);
+      else if (all.some((p) => fingerprint(p) !== curPrint && cms.sameName(cur.issuer, p.subject) && !keyInfo(p).supported)) { const p = all.find((x) => fingerprint(x) !== curPrint && cms.sameName(cur.issuer, x.subject) && !keyInfo(x).supported)!; problems.push(`the signature of "${cn(p)}" on "${cn(cur)}" could not be checked: it is made with ${keyInfo(p).name}`); }
       else if (issuerVerifies(cur, cur)) problems.push(`the chain ends at "${cn(cur)}", which is not in the trust list`);
       else problems.push(`the issuer of "${cn(cur)}" is not in the document or the trust list`);
       break;

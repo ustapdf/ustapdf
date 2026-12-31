@@ -195,7 +195,7 @@ function qcInfo(c: forge.pki.Certificate): { qualified: ChainReport['qualified']
 export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Certificate[], roots: forge.pki.Certificate[], rev: Revocation, at: Date, timestamped: boolean, when = 'at signing time'): ChainReport {
   const problems: string[] = [];
   const rootPrints = new Set(roots.map(fingerprint));
-  const all = [...pool, ...roots];
+  const all = [...roots, ...pool]; // the trusted ones first: a file must not crowd them out
   const chain: forge.pki.Certificate[] = [signer];
   let anchored: forge.pki.Certificate | undefined;
   for (let cur = signer; chain.length < 12;) {

@@ -189,6 +189,17 @@ for (const [up, down] of [[P384, RSA], [RSA, P384], [KINDS[1], KINDS[3]]]) {
   check(parseCertificates([raw(ca.der), raw('no certificate')]).skipped === 1 && parseCertificates([raw(ca.der)]).certs.length === 1, 'roots with a key on a curve are read; other files are counted');
 }
 
+// thousands of certificates with the authority's name do not keep the program busy, nor crowd out the real root
+{
+  const { ca, me } = people['ECDSA P-521'];
+  const crowd = Array.from({ length: 1500 }, (_, i) => ({ ...ca, der: ca.der.slice(0, -3) + String.fromCharCode(i & 255, i >> 8, 1) }) as Who);
+  const { validateChain } = await import('../../core/src/ops/trust.js');
+  const parsed = cms.parseSignedData(signedData(me, crowd, 'x')).certs, t0 = Date.now();
+  const lost = validateChain(parsed[0], parsed.slice(1), [], { ocsps: [], crls: [] }, new Date(), false), ms = Date.now() - t0;
+  check(parsed.length === 1501 && !lost.trusted && ms < 8000, `1500 false issuers: ${ms} ms`);
+  check(validateChain(cms.certFromDer(me.der), parsed.slice(1), [cms.certFromDer(ca.der)], { ocsps: [], crls: [] }, new Date(), false).trusted, 'the trusted root is still found among them');
+}
+
 // signing with a key on a curve; time-stamps; revocation data
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ustapdf-ec-'));
 try {
@@ -249,6 +260,14 @@ try {
     const out = await sign.signPdf(plain, undefined as any, { p12: new Uint8Array(await fs.readFile(f('x.p12'))), password: 'pw1234' });
     const s = await first(out.bytes, [up]);
     check(s.intact && s.chain?.trusted && s.signer === who.name, `${kind.name}: signs with a .p12 file: ${s.problems.join(' | ')}`);
+    // the same through the Windows key API, as the certificate store and card drivers are reached
+    if (process.platform === 'win32' && kind.name.includes('P-')) {
+      const { windowsCertStore } = await import('../src/certstore.js');
+      const store = windowsCertStore({ pfx: { path: f('x.p12'), password: 'pw1234' } });
+      const [mine] = await store.list();
+      const w = await sign.signPdf(plain, undefined as any, { external: { certificate: mine.certificate, signHash: (d) => store.signHash(mine.id, d) } }).then((r) => first(r.bytes, [up]), (e) => ({ intact: false, problems: [e.message] }));
+      check(w.intact, `${kind.name}: signs through the Windows key API: ${w.problems.join(' | ')}`);
+    }
     // OpenSSL agrees
     const [x, y, z] = range(out.bytes), hex = lat(out.bytes.subarray(x + 1, y - 1));
     const cmsDer = der(cms.fromDer(forge.util.hexToBytes(hex)));

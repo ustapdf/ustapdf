@@ -198,12 +198,17 @@ export function checkSignature(cert: Certificate, alg: Asn1 | undefined, signatu
 }
 
 /** What was already checked: a chain asks for the same pairs again and again, and a curve takes milliseconds. */
-const checked = new WeakMap<Certificate, WeakMap<Certificate, boolean>>();
+const checked = new WeakMap<Certificate, { by: WeakMap<Certificate, boolean>; failed: number }>();
+/** A file can carry thousands of certificates that share the issuer's name; real ones have a few (renewals, cross-signing). */
+const MAX_WRONG_ISSUERS = 24;
 
 /** The signature on `child` was made with the key of `issuer`. Names are not compared here. */
 export function signedBy(child: Certificate, issuer: Certificate): boolean {
-  const seen = checked.get(child)?.get(issuer);
+  let known = checked.get(child);
+  if (!known) checked.set(child, known = { by: new WeakMap(), failed: 0 });
+  const seen = known.by.get(issuer);
   if (seen !== undefined) return seen;
+  if (known.failed >= MAX_WRONG_ISSUERS) return false;
   let ok = false;
   if (keyOf(issuer).kind === 'rsa') { try { ok = issuer.verify(child); } catch { ok = false; } } else {
     const parts = kids(asn1Of(child));
@@ -211,8 +216,8 @@ export function signedBy(child: Certificate, issuer: Certificate): boolean {
     // RFC 5280 4.1.1.2: both places must name the same algorithm; only the inner one is signed
     ok = cms.received(inner) === cms.received(parts[1]) && checkSignature(issuer, parts[1], bitString(parts[2]), { data: cms.received(parts[0]) }).valid;
   }
-  if (!checked.has(child)) checked.set(child, new WeakMap());
-  checked.get(child)!.set(issuer, ok);
+  known.by.set(issuer, ok);
+  if (!ok) known.failed++;
   return ok;
 }
 

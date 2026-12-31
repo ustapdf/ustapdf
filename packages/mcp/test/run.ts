@@ -559,7 +559,7 @@ async function main() {
     const vf = await callTool('verify_signatures', {}, ctx);
     check(/1 intact/.test(vf.text) && /Kart Testi/.test(vf.text), 'the store signature verifies');
     const qr = await call('check_quantum_readiness');
-    check(/RSA 2048 · ⚠ not resistant/.test(qr.text) && /can be relied on today/.test(qr.text), `quantum readiness of a signed document: ${qr.text}`);
+    check(/RSA 2048 · ⚠ not resistant/.test(qr.text) && /are safe today/.test(qr.text), `quantum readiness of a signed document: ${qr.text}`);
     check((await callTool('sign_pdf', { storeCertificate: 'yok böyle' }, ctx)).isError, 'an unknown store certificate is refused with the list');
     // the real store can be read (nothing is opened, no PIN)
     const real = await windowsCertStore().list().then((l) => Array.isArray(l), () => false);

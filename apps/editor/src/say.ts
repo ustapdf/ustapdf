@@ -187,7 +187,7 @@ export function sayQuantum(data: unknown, tr: boolean): string | undefined {
   if (!r.items.length) return L('Bu belgede imza ya da şifreleme yok; kuantum bilgisayarların etkileyeceği bir koruma bulunmuyor.', 'This document has no signature and no encryption, so there is nothing a quantum computer could break.');
   const head: Record<string, string> = {
     resistant: L('✓ Belgenin korumaları bilinen kuantum saldırılarına dayanıklı.', '✓ The protections of this document withstand known quantum attacks.'),
-    'not resistant': L('⚠ Belgenin bazı korumaları ileride güçlü bir kuantum bilgisayarla aşılabilir. Bugün bunu yapabilen bir bilgisayar yok; imzalar şimdilik güvenilir.', '⚠ A large quantum computer could break some protections of this document in the future. None can today, so its signatures can be relied on for now.'),
+    'not resistant': L('⚠ Belgenin bazı korumaları ileride güçlü bir kuantum bilgisayarla aşılabilir. Bugün bunu yapabilen bir bilgisayar yok; kullanılan yöntemler şimdilik güvenli. (İmzanın geçerli olup olmadığına “İmzaları doğrula” bakar.)', '⚠ A large quantum computer could break some protections of this document in the future. None can today, so the methods are safe for now. (“Verify signatures” says whether a signature is valid.)'),
     outdated: L('✗ Belgenin bazı korumaları bugün için bile zayıf.', '✗ Some protections of this document are too weak already today.'),
     unknown: L('? Belgede UstaPDF\'in tanımadığı bir koruma yöntemi var.', '? This document uses a protection UstaPDF does not know.'),
   };

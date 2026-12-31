@@ -73,7 +73,7 @@ export async function quantumReport(bytes: Uint8Array, o: { openedWithPassword?:
   const signed = items.filter((i) => i.what !== 'encryption'), weak = signed.filter((i) => i.standing === 'not resistant' || i.standing === 'outdated');
   const advice: string[] = [];
   if (weak.length) {
-    advice.push('These signatures can be relied on today. NIST (IR 8547) advises against RSA and elliptic-curve signatures after 2030 and disallows them after 2035.');
+    advice.push('The methods of these signatures are safe today (whether a signature is valid is for verify_signatures). NIST (IR 8547) advises against RSA and elliptic-curve signatures after 2030 and disallows them after 2035.');
     advice.push('For a document kept longer than that: have a trusted time-stamp on it (timestamp_pdf) and renew it with a quantum-safe one when time-stamp authorities offer them, while the present algorithms still hold. No public authority is known to offer one yet, and PDF readers do not check quantum-safe signatures yet.');
   }
   if (enc?.standing === 'outdated') advice.push('RC4 encryption can be broken today: open the file with its password and save it, or use encrypt_pdf, to protect it with AES-256.');

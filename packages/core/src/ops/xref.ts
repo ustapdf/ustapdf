@@ -157,3 +157,52 @@ export async function xrefProblems(bytes: Uint8Array, signedEnd: number, seen: P
   }
   return out;
 }
+
+/** More missing numbers than this are left alone: each costs 20 bytes, and the numbers come from the file. */
+const MAX_FILLED = 250_000;
+
+/**
+ * A file that was written whole must have a table in one piece, from object 0 to the last one (ISO 32000
+ * 7.5.4); the library leaves the unused numbers out and splits the table instead. Readers open that, but once
+ * something is added after a signature (a second signature, the validation data of a long-term one) Acrobat
+ * calls the first signature broken. So the unused numbers are listed as free, never to be used again.
+ * Nothing else moves: the table comes after every object. Anything but such a table is returned as it is.
+ */
+export function wholeTable(bytes: Uint8Array): Uint8Array {
+  const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 2048)));
+  const sx = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail);
+  if (!sx) return bytes;
+  const at = Number(sx[1]);
+  const text = at < bytes.length ? latin1(bytes.subarray(at)) : '';
+  if (!text.startsWith('xref\n')) return bytes;
+  // line by line: one expression over a table of some 100,000 objects runs out of stack
+  const sections: [number, string[]][] = [];
+  const head = /(\d+) (\d+)\n/y, entry = /\d{10} \d{5} [nf] \n/y;
+  let pos = 5;
+  for (;;) {
+    head.lastIndex = pos;
+    const h = head.exec(text);
+    if (!h) break;
+    pos = head.lastIndex;
+    const entries: string[] = [];
+    for (let i = 0; i < Number(h[2]); i++, pos += 20) {
+      entry.lastIndex = pos;
+      if (!entry.test(text)) return bytes;
+      entries.push(text.slice(pos, pos + 20));
+    }
+    sections.push([Number(h[1]), entries]);
+  }
+  const rest = text.slice(pos);
+  if (!/^\n?trailer\b/.test(rest) || /\/Prev\b/.test(rest) || sections.length < 2 || sections[0][0] !== 0) return bytes;
+  const lines: string[] = [];
+  for (const [first, entries] of sections) {
+    if (first < lines.length || first - lines.length > MAX_FILLED) return bytes;
+    while (lines.length < first) lines.push('0000000000 65535 f \n');
+    for (const e of entries) lines.push(e);
+  }
+  const table = `xref\n0 ${lines.length}\n${lines.join('')}`;
+  const out = new Uint8Array(at + table.length + rest.length);
+  out.set(bytes.subarray(0, at));
+  for (let i = 0, s = table + rest; i < s.length; i++) out[at + i] = s.charCodeAt(i);
+  return out;
+}

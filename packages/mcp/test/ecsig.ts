@@ -9,10 +9,11 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import forge from 'node-forge';
-import { PDFDocument } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFRef } from '@cantoo/pdf-lib';
 import { pades } from '@ustapdf/core';
 import * as sign from '../../core/src/ops/sign.js';
 import * as cms from '../../core/src/ops/pades.js';
+import { readXref, wholeTable } from '../../core/src/ops/xref.js';
 import * as x509 from '../../core/src/ops/x509.js';
 import { quantumReport } from '../../core/src/ops/quantum.js';
 import { encrypt } from '../../core/src/ops/document.js';
@@ -376,6 +377,35 @@ function nodeSignDigest(key: crypto.KeyObject, digest: Uint8Array, shape: 'der' 
     ['/Filter/Adobe.PubSec/V 5/StmF/DefaultCryptFilter/CF<</DefaultCryptFilter<</CFM/AESV3>>>>', 'AES-256, opened with a certificate', 'not resistant'],
     ['/Filter/Standard/V 4/StmF/StdCF/CF<</StdCF<</CFM/Baska>>>>', 'an unknown method (Baska)', 'unknown'],
   ]) { const r = await quantumReport(withDict(dict)); check(r.items[0]?.method === method && r.items[0].standing === standing, `${dict}: ${JSON.stringify(r.items)}`); }
+}
+
+// Acrobat calls the first signature broken once anything is added to a file whose first table has gaps
+{
+  const sections = (b: Uint8Array) => [...lat(b).matchAll(/\nxref\n([\s\S]*?)trailer/g)].map((m) => m[1].split('\n').filter((l) => /^\d+ \d+$/.test(l)));
+  const gappy = await (await PDFDocument.load(plain)).save({ useObjectStreams: false });
+  const d = await PDFDocument.load(gappy); d.context.assign(PDFRef.of(40), d.context.obj({ Ust: 1 })); d.catalog.set(PDFName.of('Ust'), PDFRef.of(40));
+  const holes = await d.save({ useObjectStreams: false });
+  check(sections(holes)[0].length > 1, 'the library leaves gaps in the table');
+  const whole = wholeTable(holes), at = Number(/startxref\s+(\d+)/.exec(lat(holes))![1]);
+  check(sections(whole)[0].join() === '0 41', `the table in one piece: ${sections(whole)[0].join()}`);
+  check(lat(whole.subarray(0, at)) === lat(holes.subarray(0, at)), 'the objects stay where they are');
+  const seen = readXref(whole), before = readXref(holes);
+  check([...before].every(([n, e]) => JSON.stringify(seen.get(n)) === JSON.stringify(e)) && [...seen].every(([n, e]) => before.has(n) || (e.kind === 'free' && e.gen === 65535)), 'the same objects, the rest free');
+  check(wholeTable(whole) === whole && wholeTable(plain) === plain, 'a whole table and a file without one are left alone');
+  const who = cert('Tablo', P384);
+  const external = { certificate: raw(who.der), chain: [], signHash: async (h: Uint8Array) => x509.ecSign(x509.readEcPrivateKey(cms.fromDer(lat(who.key.export({ type: 'pkcs8', format: 'der' }))))!, h) };
+  const first = (await sign.signPdf(holes, undefined as any, { external })).bytes, second = (await sign.signPdf(first, undefined as any, { external })).bytes;
+  check(sections(first)[0].length === 1 && sections(first)[0][0].startsWith('0 '), `a signed file: ${sections(first)[0].join()}`);
+  check(lat(second.subarray(0, first.length)) === lat(first), 'the second signature is added to the first file');
+  const v = await sign.verifySignatures(second);
+  check(v.signatures.length === 2 && v.signatures.every((x) => x.intact && !x.problems.length), `both signatures hold: ${JSON.stringify(v.signatures.map((x) => x.problems))}`);
+  const locked = await encrypt(holes, { userPassword: 'uzun parola' });
+  check(sections(locked)[0].length === 1, 'a password-protected file has a whole table too');
+  // numbers taken from the file must not make a huge table, and a long table must not take long
+  const far = lat(holes).replace(/\n40 1\n(?=\d{10} )/, '\n9000000 1\n');
+  check(far !== lat(holes) && wholeTable(raw(far)).length === far.length, 'a far object number does not blow the file up');
+  const long = `%PDF-1.4\nxref\n0 1\n0000000000 65535 f \n3 400000\n${'0000000009 00000 n \n'.repeat(400000)}trailer\n<< >>\nstartxref\n9\n%%EOF`, t0 = Date.now();
+  check(sections(wholeTable(raw(long)))[0].join() === '0 400003' && Date.now() - t0 < 5000, `a table of 400,000 objects (${Date.now() - t0} ms)`);
 }
 
 console.log(`${failed ? 'FAILED' : 'OK'}: ${passed} passed, ${failed} failed`);

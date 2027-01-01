@@ -12,6 +12,7 @@ import type { FontProvider } from '../fonts.js';
 import { PdfToolError } from '../util.js';
 import { load } from './common.js';
 import { embedMissingFonts } from './pdfa.js';
+import { wholeTable } from './xref.js';
 
 const N = (s: string) => PDFName.of(s);
 const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return s; };
@@ -195,6 +196,6 @@ ${level === 'x4' ? '<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>' : 
   catalog.set(N('Metadata'), doc.context.register(meta));
   warnings.push('there is no free PDF/X validator: preflight the file (Acrobat Preflight, callas pdfToolbox) or ask the print shop to check it');
   // PDF/X-1a is based on PDF 1.4: no object streams
-  const out = await doc.save({ useObjectStreams: level === 'x4' , objectsPerTick: 5000});
+  const out = wholeTable(await doc.save({ useObjectStreams: level === 'x4' , objectsPerTick: 5000}));
   return { bytes: out, level: version, fixes, warnings };
 }

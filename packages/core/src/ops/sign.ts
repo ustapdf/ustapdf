@@ -9,7 +9,7 @@
  * carry signatures are signed with an incremental update, so earlier signatures stay valid.
  */
 import forge from 'node-forge';
-import { xrefProblems } from './xref.js';
+import { wholeTable, xrefProblems } from './xref.js';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, PDFPage, decodePDFRawStream } from '@cantoo/pdf-lib';
 import type { FontProvider } from '../fonts.js';
 import { resolveFont } from '../fonts.js';
@@ -248,7 +248,7 @@ async function placeSignature(bytes: Uint8Array, entries: Record<string, any>, o
     out.set(bytes);
     out.set(inc, bytes.length);
   } else {
-    out = await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false });
+    out = wholeTable(await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false }));
   }
 
   // search the bytes: a latin1 string of a 100 MB file alone took ~3 s

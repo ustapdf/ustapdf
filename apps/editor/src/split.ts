@@ -2,7 +2,7 @@
  * Split view: a second look at the open document under the page, with its own place and zoom, so that
  * two parts of a long document can be seen together. The lower view is for reading; editing happens above.
  */
-import { activeDoc, getPdf } from './app';
+import { activeDoc, drawing, getPdf } from './app';
 import { pdfjs, ws } from './host';
 import { lang } from './i18n';
 import { h } from './ui';
@@ -55,13 +55,13 @@ async function render(keepPlace = true) {
       if (!e.isIntersecting || el.dataset.done) continue;
       el.dataset.done = '1';
       void (async () => {
-        const page = await pdf.getPage(Number(el.dataset.page));
+        const page = await (await getPdf(d)).getPage(Number(el.dataset.page)); // (a page given up takes the document's worker with it)
         const vp1 = page.getViewport({ scale: k });
         const s = Math.min(dpr, Math.sqrt(MAX_PIXELS / Math.max(1, vp1.width * vp1.height)));
         const vp = page.getViewport({ scale: k * s });
         const canvas = h('canvas', {}) as HTMLCanvasElement;
         canvas.width = Math.max(1, Math.floor(vp.width)); canvas.height = Math.max(1, Math.floor(vp.height));
-        try { await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise; } catch { delete el.dataset.done; return; }
+        try { await drawing(d, page.pageNumber, () => page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport: vp, annotationMode: pdfjs.AnnotationMode.ENABLE })).promise; } catch { delete el.dataset.done; return; }
         if (mine === token) el.replaceChildren(canvas);
       })();
     }

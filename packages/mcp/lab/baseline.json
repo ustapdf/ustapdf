@@ -483,9 +483,9 @@
   }
  },
  "ocr-helvetica-1": {
-  "score": 0.99,
+  "score": 1,
   "parts": {
-   "words": 0.99
+   "words": 1
   }
  },
  "ocr-helvetica-2": {
@@ -519,9 +519,9 @@
   }
  },
  "ocr-times-1": {
-  "score": 0.996,
+  "score": 1,
   "parts": {
-   "words": 0.996
+   "words": 1
   }
  },
  "ocr-times-2": {

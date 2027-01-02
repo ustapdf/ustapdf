@@ -27,13 +27,17 @@ const TRIGGERS: Record<string, string> = {
   K: 'on keystroke', F: 'on format', V: 'on validate',
 };
 
+/** So much of one script is shown; a few kilobytes can unpack to hundreds of megabytes of blanks. */
+const MAX_SOURCE = 1_000_000;
+
 function text(o: unknown): string {
   if (o instanceof PDFString || o instanceof PDFHexString) return o.decodeText();
   if (o instanceof PDFRawStream) {
-    const b = decodePDFRawStream(o).decode();
+    const all = decodePDFRawStream(o).decode(), b = all.length > MAX_SOURCE ? all.subarray(0, MAX_SOURCE) : all;
+    const rest = b === all ? '' : `\n… (${all.length} bytes in all; the first ${MAX_SOURCE} are shown)`;
     // UTF-16BE with BOM, else PDFDocEncoding / Latin-1
-    if (b[0] === 0xfe && b[1] === 0xff) { let s = ''; for (let i = 2; i + 1 < b.length; i += 2) s += String.fromCharCode((b[i] << 8) | b[i + 1]); return s; }
-    let s = ''; for (const c of b) s += String.fromCharCode(c); return s;
+    if (b[0] === 0xfe && b[1] === 0xff) { let s = ''; for (let i = 2; i + 1 < b.length; i += 2) s += String.fromCharCode((b[i] << 8) | b[i + 1]); return s + rest; }
+    let s = ''; for (const c of b) s += String.fromCharCode(c); return s + rest;
   }
   if (o instanceof PDFStream) return '(unreadable stream)';
   return '';

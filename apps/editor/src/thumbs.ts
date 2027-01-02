@@ -1,5 +1,5 @@
 /* Page thumbnails: navigation, multi-select, drag to reorder, page operations. */
-import { app, activeDoc, getPdf } from './app';
+import { app, activeDoc, drawing, getPdf } from './app';
 import { t } from './i18n';
 import { fileBytes, h, icon, pickFiles, run } from './ui';
 
@@ -145,7 +145,9 @@ async function paintThumb(pdf: any, item: HTMLElement, key: string) {
     c.width = Math.ceil(vp.width);
     c.height = Math.ceil(vp.height);
     c.style.width = `${vp.width / Math.min(2, window.devicePixelRatio || 1)}px`;
-    await page.render({ canvas: c, canvasContext: c.getContext('2d', { alpha: false, willReadFrequently: true })!, viewport: vp }).promise;
+    const d = activeDoc();
+    if (!d || shown !== key) return;
+    await drawing(d, n, () => page.render({ canvas: c, canvasContext: c.getContext('2d', { alpha: false, willReadFrequently: true })!, viewport: vp }), 'small').promise;
     if (shown !== key) return;
     item.querySelector('.img')!.replaceChildren(c);
   } catch { /* document replaced while rendering */ } finally { delete item.dataset.busy; }

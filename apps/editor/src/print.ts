@@ -5,7 +5,7 @@
  * the pages are handed to the browser's print window, which has its own preview.
  */
 import { annotations, convert, markup, restrictionsOf, type DocEntry } from '@ustapdf/core';
-import { activeDoc, desktop, getPdf } from './app';
+import { activeDoc, desktop, drawing, getPdf } from './app';
 import { fonts, pdfjs } from './host';
 import { lang, t } from './i18n';
 import { annotationName } from './panels';
@@ -62,7 +62,7 @@ export async function drawSheet(job: PrintJob, sheet: Sheet, scale: number, gray
   g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
   for (const it of sheet.items) {
     const own = it.page <= job.sizes.length;
-    const page = await (own ? job.pdf.getPage(it.page) : job.tail!.pdf.getPage(it.page - job.sizes.length)), size = own ? job.sizes[it.page - 1] : job.tail!.sizes[it.page - job.sizes.length - 1];
+    const page = await (own ? (await getPdf(job.doc)).getPage(it.page) : job.tail!.pdf.getPage(it.page - job.sizes.length)), size = own ? job.sizes[it.page - 1] : job.tail!.sizes[it.page - job.sizes.length - 1];
     // only the part that lands on the sheet matters, but a page enlarged far past the paper must not exhaust memory
     const k = Math.min((it.width / size.width) * scale, Math.sqrt(MAX_PIXELS / Math.max(1, size.width * size.height)));
     const vp = page.getViewport({ scale: k });
@@ -71,7 +71,8 @@ export async function drawSheet(job: PrintJob, sheet: Sheet, scale: number, gray
     const tg = tmp.getContext('2d')!;
     tg.fillStyle = '#fff'; tg.fillRect(0, 0, tmp.width, tmp.height);
     // intent print: comments and form fields are drawn as the document has them, not left to the screen's inputs
-    await page.render({ canvas: tmp, canvasContext: tg, viewport: vp, intent: 'print', annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+    const start = () => page.render({ canvas: tmp, canvasContext: tg, viewport: vp, intent: 'print', annotationMode: pdfjs.AnnotationMode.ENABLE });
+    try { await (own ? drawing(job.doc, it.page, start) : start()).promise; } catch (e: any) { throw e?.code === 'slow' ? new Error(`${t.page} ${it.page}: ${t.slowPage}`) : e; }
     g.save();
     if (gray) g.filter = 'grayscale(1)';
     g.drawImage(tmp, it.x * scale, it.y * scale, it.width * scale, it.height * scale);

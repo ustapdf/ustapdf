@@ -3,7 +3,9 @@
  * injected so the same code runs in the browser (DOM canvas) and in Node (@napi-rs/canvas).
  * All coordinates returned are visual points, top-left origin (see util.pageFrame).
  */
+import { PAGE_MS, PageLimit, tooSlow } from './pagelimit.js';
 import { texText } from './util.js';
+export { PAGE_MS, PageLimit, tooSlow };
 export interface Rect { x: number; y: number; width: number; height: number }
 
 export interface RenderOptions {
@@ -58,17 +60,20 @@ export interface PageText {
 
 export interface OcrWord { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }
 
+/** within: give up after this many milliseconds (a look not worth more); a page is given up after a minute anyway */
+export interface Within { within?: number }
+
 export interface Engine {
   pageCount(bytes: Uint8Array): Promise<number>;
   renderPage(bytes: Uint8Array, page: number, opts?: RenderOptions): Promise<RenderedPage>;
   /** Render to raw RGBA pixels (for comparisons and colour sampling) */
-  renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number; /** false: the page without its text */ text?: boolean }): Promise<PagePixels>;
+  renderPixels?(bytes: Uint8Array, page: number, opts?: { dpi?: number; region?: Rect; annotations?: boolean; maxPixels?: number; /** false: the page without its text */ text?: boolean } & Within): Promise<PagePixels>;
   /** Encode raw RGBA pixels as PNG/JPEG */
   encodePixels?(px: { width: number; height: number; data: Uint8ClampedArray }, mime?: 'image/png' | 'image/jpeg' | 'image/webp', quality?: number): Promise<Uint8Array>;
   /** Decode an image file the host understands (WEBP, GIF, AVIF…) to RGBA pixels */
   decodeImage?(bytes: Uint8Array): Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
   /** fonts=true also resolves real font names (bold/italic detection), at the cost of parsing the page */
-  pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean; /** also the horizontal and vertical lines drawn on the page */ rules?: boolean }): Promise<PageText>;
+  pageText(bytes: Uint8Array, page: number, opts?: { fonts?: boolean; /** also the horizontal and vertical lines drawn on the page */ rules?: boolean } & Within): Promise<PageText>;
   /** Relative advance width of a string (any unit); used to locate characters inside a text run */
   measureText?(s: string): number;
   /** Optional OCR (tesseract.js) on an image; bbox in image pixels */
@@ -96,6 +101,8 @@ export interface PdfjsEngineOptions {
   ocr?: Engine['ocr'];
   /** how long an unused document stays open, ms (default a minute) */
   idleMs?: number;
+  /** how long one page may take, ms. Only where pdf.js has a worker of its own that can be ended (browsers); a host without one limits the whole engine. */
+  pageMs?: number;
 }
 
 /** A function to call at every use: `run` happens once nothing was used for `ms`. */
@@ -152,13 +159,34 @@ export function dropFakeSpaces<T extends { str: string; width: number; transform
   return out;
 }
 
+/** The same engine for a quick look: no page gets more than `ms`, and after the first that wanted more the others get a second; after five none is read. */
+export function quickLook(e: Engine, ms: number): Engine & { gaveUp: number[] } {
+  const look = Object.create(e) as Engine & { gaveUp: number[] }, late = look.gaveUp = [] as number[];
+  const one = async <T>(page: number, work: (o: Within) => Promise<T>): Promise<T> => {
+    const within = late.length ? Math.min(ms, 1000) : ms;
+    if (late.includes(page) || late.length >= 5) throw tooSlow(page, within);
+    try { return await work({ within }); } catch (x: any) { if (x?.code === 'slow') late.push(page); throw x; }
+  };
+  look.pageText = (b, n, o) => one(n, (w) => e.pageText(b, n, { ...o, ...w }));
+  if (e.renderPixels) look.renderPixels = (b, n, o) => one(n, (w) => e.renderPixels!(b, n, { ...o, ...w }));
+  return look;
+}
+
 export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngineOptions = {}): Engine {
-  interface Held { task: any; users: number }
+  interface Held { task: any; users: number; worker?: any }
   const cache = new Map<Uint8Array, Held>(); // the one used last comes last
   const drop = (bytes: Uint8Array, held: Held) => {
     if (cache.get(bytes) === held) cache.delete(bytes);
-    Promise.resolve(held.task.destroy()).catch(() => {});
+    const end = () => held.worker?.destroy();
+    Promise.resolve(held.task.destroy()).then(end, end);
   };
+  const limit = opts.pageMs ? new PageLimit((b) => {
+    const held = cache.get(b as Uint8Array);
+    if (!held) return;
+    cache.delete(b as Uint8Array);
+    held.worker?.destroy(); // at once: it is too busy to hear that it should stop
+    Promise.resolve(held.task.destroy()).catch(() => {});
+  }, opts.pageMs) : undefined;
   /** Close what is not in use: everything, or only what is over the limits. */
   const release = (all = true) => {
     let n = cache.size, size = 0;
@@ -177,8 +205,10 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     let held = cache.get(bytes);
     if (held) cache.delete(bytes);
     else {
+      const worker = limit ? new pdfjs.PDFWorker() : undefined;
       held = {
         users: 0,
+        worker,
         task: pdfjs.getDocument({
           data: saneDepths(bytes.slice()), // pdf.js transfers (detaches) the buffer it is given
           standardFontDataUrl: opts.standardFontDataUrl,
@@ -191,6 +221,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
           useSystemFonts: false,
           maxImageSize: 400e6, // pixels: a picture that claims billions keeps pdf.js busy for ever (400 million are 1.6 GB unpacked)
           verbosity: 0,
+          ...(worker ? { worker } : {}),
           ...opts.docParams,
         }),
       };
@@ -208,11 +239,12 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     }
   };
 
-  const withPage = <T>(bytes: Uint8Array, n: number, fn: (page: any) => Promise<T>): Promise<T> => withDoc(bytes, async (doc) => {
+  const limited = <T>(bytes: Uint8Array, n: number, work: () => Promise<T>, within?: number) => (limit ? limit.run(bytes, n, work, within) : work());
+  const withPage = <T>(bytes: Uint8Array, n: number, fn: (page: any) => Promise<T>, within?: number): Promise<T> => limited(bytes, n, () => withDoc(bytes, async (doc) => {
     if (!Number.isInteger(n) || n < 1 || n > doc.numPages) throw new Error(`Page ${n} is out of range (document has ${doc.numPages} pages)`);
     const page = await doc.getPage(n);
     try { return await fn(page); } finally { page.cleanup(); }
-  });
+  }), within);
 
   const { showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText } = pdfjs.OPS, shows = new Set<number>([showText, showSpacedText, nextLineShowText, nextLineSetSpacingShowText]);
   let measureCtx: any;
@@ -229,7 +261,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
     },
 
     async pageCount(bytes) {
-      return withDoc(bytes, async (doc) => doc.numPages);
+      return limited(bytes, 0, () => withDoc(bytes, async (doc) => doc.numPages));
     },
 
     renderPage(bytes, n, o = {}) {
@@ -314,7 +346,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
       const img = context.getImageData(0, 0, w, h);
       host.free?.(canvas);
       return { width: w, height: h, data: img.data as Uint8ClampedArray, scale, pageWidth: base.width, pageHeight: base.height, region: reg };
-      });
+      }, o.within);
     },
 
     async encodePixels(px, mime = 'image/png', quality = 0.88) {
@@ -361,7 +393,7 @@ export function createPdfjsEngine(pdfjs: any, host: CanvasHost, opts: PdfjsEngin
         text += it.str + (it.hasEOL ? '\n' : '');
       }
       return { page: n, width: vp.width, height: vp.height, text: text.replace(/[ \t]+\n/g, '\n').trim(), items, ...(po.rules && drawing ? { rules: drawnRules(pdfjs, drawing, vp.transform) } : {}) };
-      });
+      }, po.within);
     },
   };
 }

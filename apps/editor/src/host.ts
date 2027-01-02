@@ -1,7 +1,7 @@
 /* Browser host: the same Workspace / tools / engine as the MCP server, running locally in the page. */
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { createPdfjsEngine, whenIdle, Engine, FileHost, FontProvider, PdfToolError, ToolContext, UnicodeFontKey, Workspace } from '@ustapdf/core';
+import { createPdfjsEngine, PAGE_MS, whenIdle, Engine, FileHost, FontProvider, PdfToolError, ToolContext, UnicodeFontKey, Workspace } from '@ustapdf/core';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
@@ -87,14 +87,16 @@ export const fonts: FontProvider = {
 };
 
 // text recognition takes 100 MB and more: its worker goes a minute after the last page, or when another language is asked for
-interface Ocr { lang: string; ready: Promise<any>; users: number }
-let ocr: Ocr | undefined;
-const endOcr = (w: Ocr | undefined) => {
+/** one recogniser for each choice of languages: a page is read by several of them (core's ocrchoice.ts) */
+interface Ocr { ready: Promise<any>; users: number }
+const ocr = new Map<string, Ocr>();
+const endOcr = (lang: string) => {
+  const w = ocr.get(lang);
   if (!w || w.users) return;
-  if (ocr === w) ocr = undefined;
+  ocr.delete(lang);
   void w.ready.then((x) => x.terminate()).catch(() => {});
 };
-const ocrUsed = whenIdle(60_000, () => endOcr(ocr));
+const ocrUsed = whenIdle(60_000, () => { for (const lang of [...ocr.keys()]) endOcr(lang); });
 
 export const engine: Engine = createPdfjsEngine(pdfjs, {
   create(w, h) {
@@ -125,20 +127,24 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
   cMapUrl: `${ASSET_BASE}pdfjs/cmaps/`,
   wasmUrl: `${ASSET_BASE}pdfjs/wasm/`,
   iccUrl: `${ASSET_BASE}pdfjs/iccs/`,
+  pageMs: PAGE_MS,
   async ocr(image, lang) {
     // tesseract.js is loaded only when the user runs OCR (it fetches its language data once; data, not code)
-    if (ocr?.lang !== lang) {
+    let held = ocr.get(lang);
+    if (!held) {
       const mod: any = await import('tesseract.js');
       const T = mod.default ?? mod;
-      const old = ocr;
-      // the worker and the core are the app's own files (public/ocr); 1 = the LSTM engine, the only core shipped
-      const mine: Ocr = { lang, users: 0, ready: T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false }) };
-      ocr = mine;
-      endOcr(old);
-      // no connection the first time: try again at the next page, not only after a restart
-      mine.ready.catch(() => { if (ocr === mine) ocr = undefined; });
+      const spare = ocr.size >= 3 && [...ocr].find(([, x]) => !x.users);
+      if (spare) endOcr(spare[0]);
+      held = ocr.get(lang);
+      if (!held) {
+        // the worker and the core are the app's own files (public/ocr); 1 = the LSTM engine, the only core shipped
+        const mine: Ocr = held = { users: 0, ready: T.createWorker(lang.split('+'), 1, { workerPath: `${ASSET_BASE}ocr/worker.min.js`, corePath: `${ASSET_BASE}ocr`, workerBlobURL: false }) };
+        ocr.set(lang, mine);
+        // no connection the first time: try again at the next page, not only after a restart
+        mine.ready.catch(() => { if (ocr.get(lang) === mine) ocr.delete(lang); });
+      }
     }
-    const held = ocr!;
     held.users++;
     try {
     const w = await held.ready;
@@ -148,7 +154,7 @@ export const engine: Engine = createPdfjsEngine(pdfjs, {
     return words;
     } finally {
       held.users--;
-      if (ocr === held) ocrUsed(); else endOcr(held);
+      ocrUsed();
     }
   },
 });

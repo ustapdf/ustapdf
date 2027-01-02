@@ -18,6 +18,7 @@
     "defaultSettingsHint": "Settings is open: type .pdf in “Set a default for a file type” (Windows 10: “Choose default apps by file type”) and pick UstaPDF.",
     "defaultFailed": "The default PDF program could not be changed.",
     "print": "Print",
+    "slowPage": "This page could not be drawn: it holds an enormous number of drawing commands and took too long. The other pages can be used.",
     "printNoDoc": "Open a document first.",
     "printPreparing": "Preparing to print: page {page} of {total}…",
     "printForbidden": "The author of this document does not allow printing. The owner password takes the limit off (click the lock on its tab).",

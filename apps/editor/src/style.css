@@ -170,6 +170,7 @@ body.panning .viewer, body.panning .viewer * { cursor: grabbing !important; user
 .page { --panel: #ffffff; --ink: #202b3c; --muted: #566579; --line: #d6dee8; --accent: #2458c6; --accent-ink: #ffffff; --accent-soft: #e8efff; }
 .page { color: var(--ink); color-scheme: light; }
 .page canvas.pdf { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page .slowpage { position: absolute; inset: 0; display: grid; place-items: center; padding: 10%; text-align: center; color: var(--muted); overflow: hidden; }
 .page .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; opacity: 1; }
 .page .annotationLayer { z-index: 2; }
 /* a form field is as big as the document says and lets the page show through: the editor's own look for inputs

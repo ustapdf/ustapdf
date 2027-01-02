@@ -330,6 +330,21 @@ export async function looksDoc(): Promise<Uint8Array> {
   return doc.save();
 }
 
+/** More small files that kept a program busy: a page of endless nesting, bookmarks in a circle, a script of 200 MB of blanks, matches crowded over each other. */
+export async function stallDoc(kind: 'endless' | 'ring' | 'script' | 'matches'): Promise<Uint8Array> {
+  const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), ctx = doc.context, N = (s: string) => PDFName.of(s);
+  const pages = ['First page', 'Second page', 'Third page'].map((t) => { const p = doc.addPage([595, 842]); p.drawText(t, { x: 50, y: 800, size: 12, font }); return p; });
+  if (kind === 'endless') pages[1].node.addContentStream(ctx.register(ctx.flateStream('q '.repeat(600_000))));
+  if (kind === 'ring') {
+    const item = ctx.nextRef();
+    ctx.assign(item, ctx.obj({ Title: PDFString.of('Round'), First: item, Next: item, Parent: item }));
+    doc.catalog.set(N('Outlines'), ctx.register(ctx.obj({ First: item, Last: item })));
+  }
+  if (kind === 'script') doc.catalog.set(N('OpenAction'), ctx.obj({ S: 'JavaScript', JS: ctx.register(ctx.flateStream(new Uint8Array(200_000_000).fill(32))) }));
+  if (kind === 'matches') { pages[0].node.setFontDictionary(N('F1'), font.ref); pages[0].node.addContentStream(ctx.register(ctx.flateStream(Array.from({ length: 3000 }, (_, i) => `BT /F1 8 Tf ${10 + (i % 2) * 300} ${(780 - i * 0.05).toFixed(2)} Td (Ayse Yilmaz) Tj ET`).join(' ')))); }
+  return doc.save();
+}
+
 /** A form that draws itself again and again (200 times at every level), and a page full of rules, letters and small drawings: small files made to keep a program busy. */
 export async function busyDoc(kind: 'forms' | 'page' | 'lettering' | 'signs'): Promise<Uint8Array> {
   const doc = await PDFDocument.create(), page = doc.addPage([595, 842]), font = await doc.embedFont(StandardFonts.Helvetica), ctx = doc.context;

@@ -21,6 +21,7 @@
  * and widths. What the font file says needs no OCR and is not open to its misreadings; only codes
  * beyond it are learned from the page.
  */
+import { readWords } from './ocrchoice.js';
 import { PdfToolError } from '../util.js';
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, decodePDFRawStream } from '@cantoo/pdf-lib';
 import fontkit from '@cantoo/fontkit';
@@ -550,7 +551,7 @@ async function learn(engine: Engine, doc: PDFDocument, fonts: FontInfo[], lang: 
     const glyphs = glyphsOf.get(p)!;
     const img = await engine.renderPage(marked, p, { dpi: OCR_DPI, format: 'png' } as any);
     // a failed recognition is an error: an empty result would read as "nothing to fix"
-    const words = (await engine.ocr!(img.data, lang).catch((e) => { throw new PdfToolError(`The characters could not be read off the page: text recognition failed (${e?.message ?? e})`, { why: 'the recognition data could not be loaded (no network on first use, or OCR turned off)' }); })).filter((w) => w.confidence >= 25 && w.text.trim());
+    const words = (await readWords(engine, img.data, lang).catch((e) => { throw new PdfToolError(`The characters could not be read off the page: text recognition failed (${e?.message ?? e})`, { why: 'the recognition data could not be loaded (no network on first use, or OCR turned off)' }); })).filter((w) => w.confidence >= 25 && w.text.trim());
     // the picture is as large as the engine made it: long pages are rendered below the dpi asked for
     const s = 1 / img.scale;
     const inBox = (x0: number, x1: number, y0: number, y1: number) => glyphs.filter((g) => g.x >= x0 && g.x <= x1 && g.y >= y0 && g.y <= y1).sort((a, b) => a.x - b.x).map((g) => g.id);

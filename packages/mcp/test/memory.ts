@@ -4,7 +4,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createPdfjsEngine, fromBase64, toBase64, Workspace } from '@ustapdf/core';
+import { createPdfjsEngine, ocrchoice, type OcrWord, quickLook, fromBase64, toBase64, Workspace } from '@ustapdf/core';
 import { PDFDocument } from '@cantoo/pdf-lib';
 import { lazyEngine } from '../src/host.js';
 import { endPrograms, inTempFolder, runProgram, sweepKeys, sweepTemp } from '../src/leftovers.js';
@@ -119,6 +119,45 @@ const out = await fs.mkdtemp(path.join(os.tmpdir(), 'ustapdf-memtest-'));
   const d = await PDFDocument.create(); d.addPage(); d.addPage();
   check(e.measureText === undefined && await e.pageCount(await d.save()) === 2 && e.measureText!('abc') > 0, 'the engine is loaded at its first use');
   e.release!();
+}
+
+// ---- a page that never ends is given up; the rest goes on
+{
+  const d = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) d.addPage([300, 300]).drawText(`Page ${i + 1}`, { x: 20, y: 200 });
+  d.getPage(1).node.addContentStream(d.context.register(d.context.flateStream('q '.repeat(600_000))));
+  const bytes = await d.save(), e = lazyEngine({ pageMs: 5000 });
+  await e.pageText(bytes, 1);
+  let held = 0, last = Date.now();
+  const tick = setInterval(() => { held = Math.max(held, Date.now() - last); last = Date.now(); }, 20);
+  const t = Date.now(), slow = await e.pageText(bytes, 2).catch((x) => x), took = Date.now() - t;
+  check(slow?.code === 'slow' && /Page 2 takes too long/.test(slow.message) && took < 8000, `a page that never ends is given up (${took} ms)`);
+  clearInterval(tick);
+  check(held < 2000, `meanwhile the server answers others (${held} ms)`);
+  const t2 = Date.now(), again = await e.renderPage(bytes, 2).catch((x) => x);
+  check(again?.code === 'slow' && Date.now() - t2 < 1000, 'the next time it is refused at once');
+  const [a, c] = await Promise.all([e.pageText(bytes, 1), e.pageText(bytes, 3)]); // (in a new thread, whose start is not counted)
+  check(/Page 1/.test(a.text) && /Page 3/.test(c.text), 'the other pages are read');
+  const px = await e.renderPixels!(bytes, 1, { dpi: 36 });
+  check(px.data.length === px.width * px.height * 4 && px.data.some((v) => v < 100), 'pixels come back whole');
+  const look = quickLook(e, 3000);
+  await look.pageText(bytes.slice(), 2).catch(() => {});
+  check(look.gaveUp.join() === '2', 'a quick look says which page it gave up');
+  const gone = await e.pageText(new Uint8Array([1, 2, 3]), 1).catch((x) => x);
+  check(gone instanceof Error && /PDF/i.test(gone.message), `an error keeps its words (${gone?.message})`);
+  e.release!();
+}
+
+// ---- two languages: a word goes to the one that has its letters
+{
+  const words = (...l: [string, number][]): OcrWord[] => l.map(([text, confidence], i) => ({ text, confidence, bbox: { x0: i * 50, x1: i * 50 + 40, y0: 10, y1: 30 } }));
+  const read = async (by: Record<string, OcrWord[]>) => { const asked: string[] = []; const r = await ocrchoice.readWords({ ocr: async (_: Uint8Array, l: string) => { asked.push(l); return by[l] ?? []; } } as any, new Uint8Array(), 'tur+eng'); return `${r.map((w) => w.text).join(' ')} (${asked.join()})`; };
+  const a = await read({ 'tur+eng': words(['Kis', 93], ['ayında', 95], ['dağ', 95], ['ag.', 96], ['Igdir', 93]), tur: words(['Kış', 96], ['ayında', 95], ['dağ', 95], ['ağ.', 95], ['Iğdır', 92]) });
+  check(a === 'Kış ayında dağ ağ. Iğdır (tur+eng,tur)', `Turkish words keep their letters beside English: ${a}`);
+  const b = await read({ 'tur+eng': words(['the', 95], ['bag', 96], ['is', 95], ['with', 96], ['guarterly', 89], ['müdür', 93]), tur: words(['the', 80], ['bağ', 96], ['İs', 95], ['with', 70], ['guarterly', 89], ['müdür', 93]), eng: words(['the', 95], ['bag', 96], ['is', 95], ['with', 96], ['quarterly', 95], ['mudur', 50]) });
+  check(b === 'the bag is with quarterly müdür (tur+eng,tur,eng)', `English words get no Turkish letters, and their q: ${b}`);
+  const c = await read({ 'tur+eng': words(['plain', 95], ['words', 95]) });
+  check(c === 'plain words (tur+eng)', `a page without such letters is read once: ${c}`);
 }
 
 // ---- a server ends with the program that started it

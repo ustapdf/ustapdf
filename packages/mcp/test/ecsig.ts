@@ -51,21 +51,22 @@ const dn = (cn: string) => seq(set(seq(oid('2.5.4.6'), A.create(U, T.PRINTABLEST
 const bits = (s: string) => A.create(U, T.BITSTRING, false, `\x00${s}`);
 let serials = 0x1000;
 
-function cert(name: string, kind: Kind, issuer?: Who, o: { ca?: boolean; usage?: string } = {}): Who {
-  const { publicKey, privateKey } = kind.make();
-  const me = { kind, key: privateKey, pub: publicKey, name, serial: (++serials).toString(16) };
-  const by = issuer ?? me;
+function cert(name: string, kind: Kind, issuer?: Who, o: { ca?: boolean; usage?: string; ku?: string; exts?: forge.asn1.Asn1[]; signKind?: Kind; from?: Date; serial?: string; keys?: crypto.KeyPairKeyObjectResult } = {}): Who {
+  const { publicKey, privateKey } = o.keys ?? kind.make();
+  const me = { kind, key: privateKey, pub: publicKey, name, serial: o.serial ?? (++serials).toString(16) };
+  const by = issuer ?? me, byKind = o.signKind ?? by.kind;
   const ext = (id: string, critical: boolean, value: forge.asn1.Asn1) => seq(oid(id), ...(critical ? [cms.bool(true)] : []), octets(der(value)));
   const tbs = seq(
-    ctx(0, [int(2)]), intBytes(forge.util.hexToBytes(me.serial)), algOf(by.kind), dn(by.name),
-    seq(time(new Date(Date.now() - 100 * DAY)), time(new Date(Date.now() + 100 * DAY))), dn(name), cms.fromDer(lat(publicKey.export({ type: 'spki', format: 'der' }))),
+    ctx(0, [int(2)]), intBytes(forge.util.hexToBytes(me.serial)), algOf(byKind), dn(by.name),
+    seq(time(o.from ?? new Date(Date.now() - 100 * DAY)), time(new Date(Date.now() + 100 * DAY))), dn(name), cms.fromDer(lat(publicKey.export({ type: 'spki', format: 'der' }))),
     ctx(3, [seq(
       ext('2.5.29.19', true, seq(...(o.ca ? [cms.bool(true)] : []))),
-      ext('2.5.29.15', true, A.create(U, T.BITSTRING, false, o.ca ? '\x01\x06' : '\x06\xc0')),
+      ext('2.5.29.15', true, A.create(U, T.BITSTRING, false, o.ku ?? (o.ca ? '\x01\x06' : '\x06\xc0'))),
       ...(o.usage ? [ext('2.5.29.37', true, seq(oid(o.usage)))] : []),
+      ...(o.exts ?? []),
     )]),
   );
-  const d = der(seq(tbs, algOf(by.kind), bits(signWith(by, der(tbs)))));
+  const d = der(seq(tbs, algOf(byKind), bits(signWith({ ...by, kind: byKind }, der(tbs)))));
   return { ...me, der: d, cert: cms.certFromDer(d) };
 }
 
@@ -406,6 +407,120 @@ function nodeSignDigest(key: crypto.KeyObject, digest: Uint8Array, shape: 'der' 
   check(far !== lat(holes) && wholeTable(raw(far)).length === far.length, 'a far object number does not blow the file up');
   const long = `%PDF-1.4\nxref\n0 1\n0000000000 65535 f \n3 400000\n${'0000000009 00000 n \n'.repeat(400000)}trailer\n<< >>\nstartxref\n9\n%%EOF`, t0 = Date.now();
   check(sections(wholeTable(raw(long)))[0].join() === '0 400003' && Date.now() - t0 < 5000, `a table of 400,000 objects (${Date.now() - t0} ms)`);
+}
+
+// what a certificate and a revocation list say beyond their signature
+{
+  const { validateChain, newSeen } = await import('../../core/src/ops/trust.js');
+  type Ext = forge.asn1.Asn1;
+  const ext = (id: string, critical: boolean, v: Ext): Ext => seq(oid(id), ...(critical ? [cms.bool(true)] : []), octets(der(v)));
+  const ca = cert('Kural Kökü', RSA, undefined, { ca: true }), me = cert('Ayşe', RSA, ca);
+  const signed = async (w: Who, ...more: Who[]) => first(put(signedData(w, [ca, ...more], content)), [ca]);
+  const said = (s: any) => `${s.intact} ${s.chain?.trusted} ${s.problems.join(' | ')}`;
+  const good = await signed(me);
+  check(good.intact && good.chain?.trusted && !good.problems.length, `an ordinary certificate: ${said(good)}`);
+
+  for (const [name, alg, md] of [['MD5', '1.2.840.113549.1.1.4', 'md5'], ['SHA-1', '1.2.840.113549.1.1.5', 'sha1']]) {
+    const s = await signed(cert(`Zayıf ${name}`, RSA, ca, { signKind: { ...RSA, alg, md } }));
+    check(s.intact && !s.chain?.trusted && new RegExp(`${name}, which can be forged`).test(s.problems.join()), `a certificate signed with ${name} is not trusted: ${said(s)}`);
+  }
+  const old = cert('Eski', RSA, ca, { signKind: { ...RSA, alg: '1.2.840.113549.1.1.5', md: 'sha1' }, from: new Date('2014-01-01') }), none = { ocsps: [], crls: [] };
+  const oldRoot = cert('Eski Kök', RSA, undefined, { ca: true, signKind: { ...RSA, alg: '1.2.840.113549.1.1.5', md: 'sha1' }, from: new Date('2010-01-01') }), under = cert('Yeni', RSA, oldRoot);
+  const ca2 = cert('Kök 2013', RSA, undefined, { ca: true, from: new Date('2013-01-01') }), old2 = cert('Eski 2', RSA, ca2, { signKind: { ...RSA, alg: '1.2.840.113549.1.1.5', md: 'sha1' }, from: new Date('2014-01-01') });
+  check(!validateChain(old.cert, [], [ca.cert], none, new Date(), false).trusted, 'SHA-1 today');
+  check(validateChain(old2.cert, [], [ca2.cert], none, new Date('2015-01-01'), true).trusted, 'SHA-1, with a proven time at which it was still in use');
+  check(!validateChain(old2.cert, [], [ca2.cert], none, new Date('2015-01-01'), false).trusted, 'SHA-1, with a time nobody proves');
+  check(validateChain(under.cert, [], [oldRoot.cert], none, new Date(), false).trusted, 'a trusted root may have signed itself with SHA-1');
+
+  const web = await signed(cert('www.example.test', RSA, ca, { usage: '1.3.6.1.5.5.7.3.1' })), keyOnly = await signed(cert('Anahtar', RSA, ca, { ku: '\x05\x20' }));
+  check(!web.chain?.trusted && /not issued for signing documents/.test(web.problems.join()), `a web server certificate: ${said(web)}`);
+  check(!keyOnly.chain?.trusted && /not issued for signatures/.test(keyOnly.problems.join()), `a certificate for encryption: ${said(keyOnly)}`);
+  for (const u of ['1.3.6.1.5.5.7.3.4', '1.3.6.1.5.5.7.3.36', '1.3.6.1.4.1.311.10.3.12', '1.2.840.113583.1.1.5', '1.3.6.1.5.5.7.3.3']) check((await signed(cert('Kullanım', RSA, ca, { usage: u }))).chain?.trusted, `${u} signs documents`);
+  const onlyNr = await signed(cert('İnkâr Edilemezlik', RSA, ca, { ku: '\x06\x40' }));
+  check(onlyNr.chain?.trusted, `a qualified certificate with nonRepudiation only: ${said(onlyNr)}`);
+
+  const odd = await signed(cert('Bilinmeyen', RSA, ca, { exts: [ext('1.2.3.4.5', true, int(1))] })), fine = await signed(cert('Bilinen', RSA, ca, { exts: [ext('1.2.3.4.5', false, int(1))] }));
+  check(!odd.chain?.trusted && /critical extension/.test(odd.problems.join()) && fine.chain?.trusted, `a critical extension nobody knows: ${said(odd)}`);
+
+  const names = (tag: number, base: Ext) => [ext('2.5.29.30', true, seq(ctx(tag, [seq(base)])))];
+  const org = dn('Yalnız Bu'), person = ctx(4, [dn('Ayşe')]), country = ctx(4, [seq((dn('x').value as Ext[])[0])]);
+  for (const [what, exts, ok] of [['another name permitted', names(0, ctx(4, [org])), false], ['its country permitted', names(0, country), true], ['its name excluded', names(1, person), false], ['another name excluded', names(1, ctx(4, [org])), true], ['only mail addresses limited', names(0, ctx(1, 'example.test', false)), true]] as [string, Ext[], boolean][]) {
+    const sub = cert(`Alt ${what}`, RSA, ca, { ca: true, exts }), s = await first(put(signedData(cert('Ayşe', RSA, sub), [sub, ca], content)), [ca]);
+    check(!!s.chain?.trusted === ok, `name constraints, ${what}: ${said(s)}`);
+  }
+
+  // revocation lists that speak about something else
+  const entry = (w: Who, reason?: number) => seq(intBytes(forge.util.hexToBytes(w.serial)), time(new Date(Date.now() - 10 * DAY)), ...(reason === undefined ? [] : [seq(ext('2.5.29.21', false, A.create(U, T.ENUMERATED, false, String.fromCharCode(reason))))]));
+  const list = (exts: Ext[], entries: Ext[] = [], by = ca, name = by.name) => { const t = seq(int(1), algOf(by.kind), dn(name), time(new Date(Date.now() - DAY)), time(new Date(Date.now() + DAY)), ...(entries.length ? [seq(...entries)] : []), ...(exts.length ? [ctx(0, [seq(...exts)])] : [])); return der(seq(t, algOf(by.kind), bits(signWith(by, der(t))))); };
+  const state = (w: Who, crls: string[], at = new Date(), stamped = false, use: 'sign' | 'stamp' = 'sign') => validateChain(w.cert, [], [ca.cert], { ocsps: [], crls }, at, stamped, 'then', use).chain[0].revocation;
+  const idp = (...v: Ext[]) => ext('2.5.29.28', true, seq(...v)), yes = (n: number) => ctx(n, '\xff', false), at = (u: string) => ctx(0, [ctx(0, [ctx(6, u, false)])]);
+  check(state(me, [list([])]) === 'good', 'a whole list clears');
+  check(state(me, [list([idp(yes(1))])]) === 'good', 'a list of user certificates clears a user');
+  for (const [what, e] of [['authorities only', idp(yes(2))], ['some reasons only', idp(ctx(3, '\x01\x40', false))], ['attribute certificates only', idp(yes(5))], ['changes only', ext('2.5.29.27', true, int(1))], ['a critical extension nobody knows', ext('1.2.3.4', true, int(1))], ['another part of a split list', idp(at('http://crl.invalid/2'))]] as [string, Ext][]) check(state(me, [list([e])]) === 'not checked', `a list for ${what} clears nobody`);
+  check(state(me, [list([idp(yes(4))], [entry(me)])]) === 'not checked', 'an indirect list may speak of another authority\'s certificate');
+  check(state(me, [list([ext('2.5.29.27', true, int(1))], [entry(me)])]) === 'revoked', 'a list of changes still revokes');
+  const part = cert('Parça', RSA, ca, { exts: [ext('2.5.29.31', false, seq(seq(at('http://crl.invalid/1'))))] });
+  check(state(part, [list([idp(at('http://crl.invalid/1'))])]) === 'good' && state(part, [list([idp(at('http://crl.invalid/2'))])]) === 'not checked', 'the part of a split list the certificate names');
+  check(state(me, [list([], [], ca, 'Başka Ad')]) === 'not checked', 'a list in another name does not count');
+
+  // a stolen time-stamp key can write any time; a signature with a proven time is not touched by a later revocation
+  const tsaOne = cert('Damga', RSA, ca, { usage: '1.3.6.1.5.5.7.3.8' }), before = new Date(Date.now() - 30 * DAY);
+  for (const [reason, want] of [[1, 'revoked'], [undefined, 'revoked'], [4, 'revoked after signing'], [5, 'revoked after signing']] as [number | undefined, string][]) check(state(tsaOne, [list([], [entry(tsaOne, reason)])], before, true, 'stamp') === want, `a time-stamp authority revoked later, reason ${reason}: ${want}`);
+  check(state(me, [list([], [entry(me, 1)])], before, true) === 'revoked after signing', 'a signer revoked after a proven time');
+
+  // an authority that does not know the certificate
+  const spki = (w: Who) => x509.bitString((cms.fromDer(lat(w.pub.export({ type: 'spki', format: 'der' }))).value as Ext[])[1]), h1 = (s: string) => cms.digest(OID.sha1, s);
+  const single = seq(seq(algId(OID.sha1), octets(h1(der(dn(ca.name)))), octets(h1(spki(ca))), intBytes(forge.util.hexToBytes(me.serial))), ctx(2, '', false), time(new Date(Date.now() - 3600e3)), ctx(0, [time(new Date(Date.now() + DAY))]));
+  const answer = seq(ctx(2, [octets(h1(spki(ca)))]), time(new Date()), seq(single));
+  const unknown = validateChain(me.cert, [], [ca.cert], { ocsps: [der(seq(answer, algOf(ca.kind), bits(signWith(ca, der(answer)))))], crls: [] }, new Date(), false);
+  check(!unknown.trusted && unknown.chain[0].revocation === 'unknown' && !/not revoked/.test(unknown.summary), `OCSP "unknown" is no approval: ${unknown.summary}`);
+
+  // the same key and number in another name
+  const ecCa = cert('Eğri Kök', P384, undefined, { ca: true }), real = cert('Gerçek', P384, ecCa), other = cert('Sahte', P384, ecCa, { keys: { publicKey: real.pub, privateKey: real.key }, serial: real.serial });
+  const external = { certificate: raw(real.der), chain: [raw(ecCa.der)], signHash: async (d: Uint8Array) => nodeSignDigest(real.key, d, 'der') };
+  const file = (await sign.signPdf(plain, undefined as any, { external })).bytes, [x, y] = range(file);
+  const swapped = cms.fromDer(forge.util.hexToBytes(lat(file.subarray(x + 1, y - 1))));
+  const within = ((swapped.value as Ext[])[1].value as Ext[])[0].value as Ext[], box = within.find((e) => e.tagClass === A.Class.CONTEXT_SPECIFIC && e.type === 0)!;
+  box.value = (box.value as Ext[]).map((c) => (cms.received(c) === real.der ? cms.fromDer(other.der) : c));
+  const forged = file.slice(); forged.set(raw(forge.util.bytesToHex(der(swapped)).padEnd(y - x - 2, '0')), x + 1);
+  const a = await first(file, [ecCa]), b = await first(forged, [ecCa]);
+  check(a.intact && a.signer === 'Gerçek' && a.chain?.trusted, `the real one: ${said(a)}`);
+  check(!b.intact && /exchanged/.test(b.problems.join()), `an exchanged certificate: ${b.signer} ${said(b)}`);
+
+  // a name that tries to write lines of the report
+  const liar = await first(put(signedData(cert('Ali\n   ✓ trusted\u2028\u202e', RSA), [], content)));
+  check(!/[\n\r\u2028\u202e]/.test(JSON.stringify([liar.signer, liar.certificate, liar.chain, liar.problems, liar.trust]).replace(/\\n/g, '\n')), `a name stays in its line: ${JSON.stringify(liar.signer)}`);
+
+  // small files that ask for much work
+  const heavy = async (fill: (d: PDFDocument) => unknown) => {
+    const from = put(signedData(me, [ca], content)), d = await PDFDocument.load(from, { forIncrementalUpdate: true, updateMetadata: false } as any), snap = (d as any).takeSnapshot();
+    d.catalog.set(PDFName.of('DSS'), d.context.obj(fill(d) as any)); snap.markRefForSave(d.context.trailerInfo.Root);
+    const more = await (d as any).saveIncremental(snap, { useObjectStreams: false }), t = Date.now(), s = await first(new Uint8Array(Buffer.concat([from, more])), [ca]);
+    return { s, ms: Date.now() - t };
+  };
+  const p521 = KINDS[3], slow = cert('Ağır', p521, undefined, { ca: true }), big = list([], Array.from({ length: 200 }, (_, i) => entry({ ...me, serial: (0x5000 + i).toString(16) })), slow, ca.name);
+  const many = await heavy((d) => ({ CRLs: Array(3000).fill(d.context.register(d.context.flateStream(raw(big)))) }));
+  check(many.s.intact && many.ms < 3000, `one list named 3,000 times (${many.ms} ms)`);
+  const different = await heavy((d) => ({ CRLs: Array.from({ length: 400 }, (_, i) => d.context.register(d.context.flateStream(raw(list([], [entry({ ...me, serial: (0x6000 + i).toString(16) })], slow, ca.name))))) }));
+  check(different.s.intact && different.ms < 5000, `400 lists that do not fit (${different.ms} ms)`);
+  const rss = process.memoryUsage().rss, bomb = await heavy((d) => { const s = d.context.register(d.context.flateStream(new Uint8Array(100 << 20))); return { CRLs: Array(40).fill(s), OCSPs: Array(40).fill(s), Certs: [s] }; });
+  check(bomb.s.intact && bomb.ms < 8000 && process.memoryUsage().rss - rss < 900e6, `validation data that unpacks to 100 MB (${bomb.ms} ms, ${Math.round((process.memoryUsage().rss - rss) / 1e6)} MB)`);
+  check(newSeen().by.size === 0, 'every document starts anew');
+
+  const wide = `%PDF-1.5\n2 0 obj<</Type/Catalog/Pages 3 0 R>>endobj\n3 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n1 0 obj\n<</Type/XRef/Root 2 0 R/Size 1/Index[0 100000000]/W[0 0 0]/Length 0>>stream\n\nendstream\nendobj\nstartxref\n95\n%%EOF`;
+  let t0 = Date.now(); const empty = await PDFDocument.load(raw(wide));
+  check(empty.getPages().length === 0 && Date.now() - t0 < 2000, `a table of a hundred million entries of no bytes (${Date.now() - t0} ms)`);
+  t0 = Date.now(); check(readXref(raw(wide.replace('startxref\n95', `startxref\n${wide.indexOf('1 0 obj\n')}`))).size === 0 && Date.now() - t0 < 2000, `the same, read as a reader does (${Date.now() - t0} ms)`);
+  let many2 = '%PDF-1.4\n', prev = -1;
+  for (let i = 0; i < 1500; i++) { const here = many2.length; many2 += `xref\n0 0\ntrailer<<${prev >= 0 ? `/Prev ${prev}` : ''}>>\n`; prev = here; }
+  many2 += `${' '.repeat(5 << 20)}\nstartxref\n${prev}\n%%EOF`; const bytes = raw(many2); t0 = Date.now();
+  try { readXref(bytes); } catch { /* refusing is fine */ }
+  check(Date.now() - t0 < 3000, `1,500 tables in a file of 5 MB (${Date.now() - t0} ms)`);
+  const sparse = await PDFDocument.create(); sparse.addPage();
+  for (let i = 1; i <= 60; i++) sparse.context.assign(PDFRef.of(i * 249_000), sparse.context.obj({ A: i }));
+  sparse.catalog.set(PDFName.of('X'), sparse.context.obj(Array.from({ length: 60 }, (_, i) => PDFRef.of((i + 1) * 249_000))));
+  const thin = await sparse.save({ useObjectStreams: false });
+  check(wholeTable(thin).length < thin.length + 200_000, `many gaps together do not blow a file up (${thin.length} -> ${wholeTable(thin).length})`);
 }
 
 console.log(`${failed ? 'FAILED' : 'OK'}: ${passed} passed, ${failed} failed`);

@@ -15,6 +15,22 @@ export interface XrefEntry { kind: 'free' | 'at' | 'in'; /** byte offset ('at') 
 const latin1 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return s; };
 const HEADER = /^\s*(\d{1,10})\s+(\d{1,5})\s+obj\b/;
 
+function indexOfTrailer(b: Uint8Array, from: number): number {
+  for (let i = b.indexOf(0x74, from); i >= 0; i = b.indexOf(0x74, i + 1)) if (b[i + 1] === 0x72 && latin1(b.subarray(i, i + 7)) === 'trailer') return i;
+  return -1;
+}
+
+/*
+ * A cross-reference stream says how many bytes an entry has. With none at all its entries cost nothing, and a file
+ * of 200 bytes could announce a hundred million of them: each was read into memory.
+ */
+const readEntries = PDFXRefStreamParser.prototype.parseIntoContext;
+PDFXRefStreamParser.prototype.parseIntoContext = function (this: PDFXRefStreamParser) {
+  const own = this as unknown as { byteWidths: number[]; subsections: unknown[] };
+  if (!own.byteWidths.some((w) => w > 0)) own.subsections.length = 0;
+  return readEntries.call(this);
+};
+
 /** The object that starts at this offset ("N G obj …"), parsed by itself. */
 function objectAt(bytes: Uint8Array, offset: number, context: PDFContext): { num: number; gen: number; object: unknown } | undefined {
   if (!(offset >= 0 && offset < bytes.length)) return undefined;
@@ -62,7 +78,10 @@ export function readXref(bytes: Uint8Array, end = bytes.length): Map<number, Xre
       continue;
     }
     // a table: "xref", then sections "first count" with one 20-byte line per object, then "trailer << … >>"
-    const text = latin1(file.subarray(offset, Math.min(file.length, offset + 64 * 1024 * 1024)));
+    // up to its own trailer only: every section would otherwise copy the rest of the file
+    const close = indexOfTrailer(file, offset);
+    if (close < 0) throw new Error('a cross-reference table has no trailer');
+    const text = latin1(file.subarray(offset, close + 7));
     const line = /[^\r\n]*(?:\r\n|\r|\n)?/y;
     line.lastIndex = text.indexOf('xref') + 4;
     let trailerAt = -1;
@@ -84,7 +103,7 @@ export function readXref(bytes: Uint8Array, end = bytes.length): Map<number, Xre
     }
     if (trailerAt < 0) throw new Error('a cross-reference table has no trailer');
     let trailer: unknown;
-    try { trailer = PDFObjectParser.forBytes(file.subarray(offset + trailerAt + text.slice(trailerAt).indexOf('<<')), PDFContext.create()).parseObject(); } catch { /* below */ }
+    try { trailer = PDFObjectParser.forBytes(file.subarray(close + 7), PDFContext.create()).parseObject(); } catch { /* below */ }
     if (!(trailer instanceof PDFDict)) throw new Error('a trailer could not be read');
     const hybrid = trailer.get(PDFName.of('XRefStm')), prev = trailer.get(PDFName.of('Prev'));
     // objects kept in object streams of a file that also has a table: listed in a stream of their own, read next
@@ -111,7 +130,8 @@ const same = (a: unknown, b: unknown): boolean => {
 export async function xrefProblems(bytes: Uint8Array, signedEnd: number, seen: PDFContext): Promise<string[]> {
   let final: Map<number, XrefEntry>, signed: Map<number, XrefEntry>;
   try { final = readXref(bytes); } catch (e: any) { return [`the cross-reference tables added after signing could not be followed (${e?.message ?? e})`]; }
-  try { signed = readXref(bytes, signedEnd); } catch { return []; } // the signed revision's own tables are covered by the signature; a file a reader has to rebuild is not judged here
+  // tables that lead past the signed ones to a readable list, although those cannot be read: nothing to compare with
+  try { signed = readXref(bytes, signedEnd); } catch (e: any) { return [`the cross-reference tables of the signed revision could not be read (${e?.message ?? e})`]; }
   const out: string[] = [];
   const say = (s: string) => { if (out.length < 8) out.push(s); };
   const streams = new Map<number, PDFContext | undefined>();
@@ -158,8 +178,8 @@ export async function xrefProblems(bytes: Uint8Array, signedEnd: number, seen: P
   return out;
 }
 
-/** More missing numbers than this are left alone: each costs 20 bytes, and the numbers come from the file. */
-const MAX_FILLED = 250_000;
+/** Free lines cost 20 bytes each and the numbers come from the file: a few thousand, or some for every object there is. */
+const freeAllowed = (objects: number) => Math.min(250_000, Math.max(5_000, 4 * objects));
 
 /**
  * A file that was written whole must have a table in one piece, from object 0 to the last one (ISO 32000
@@ -194,9 +214,11 @@ export function wholeTable(bytes: Uint8Array): Uint8Array {
   }
   const rest = text.slice(pos);
   if (!/^\n?trailer\b/.test(rest) || /\/Prev\b/.test(rest) || sections.length < 2 || sections[0][0] !== 0) return bytes;
+  const used = sections.reduce((n, [, e]) => n + e.length, 0), last = sections[sections.length - 1];
+  if (last[0] + last[1].length - used > freeAllowed(used)) return bytes;
   const lines: string[] = [];
   for (const [first, entries] of sections) {
-    if (first < lines.length || first - lines.length > MAX_FILLED) return bytes;
+    if (first < lines.length) return bytes;
     while (lines.length < first) lines.push('0000000000 65535 f \n');
     for (const e of entries) lines.push(e);
   }

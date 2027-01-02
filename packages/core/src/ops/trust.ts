@@ -7,6 +7,7 @@
  */
 import forge from 'node-forge';
 import * as cms from './pades.js';
+import { crlCovers, crlScope, readExtensions, ruleProblems, sameDn, weakLink, type CrlScope } from './certrules.js';
 import { bitString, checkSignature, issuerAsn1, keyBits, keyInfo, readCertificate, subjectAsn1 } from './x509.js';
 
 type Asn1 = forge.asn1.Asn1;
@@ -15,7 +16,7 @@ const kids = (a: Asn1 | undefined) => (a && Array.isArray(a.value) ? (a.value as
 const oidOf = (a: Asn1 | undefined) => (a && a.type === A.Type.OID ? A.derToOid(a.value as string) : '');
 const timeOf = (a: Asn1) => (a.type === A.Type.UTCTIME ? A.utcTimeToDate(a.value as string) : A.generalizedTimeToDate(a.value as string));
 const normSerial = (s: string) => s.toLowerCase().replace(/^0+/, '');
-const cn = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? c.subject.getField('O')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
+const cn = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? c.subject.getField('O')?.value ?? 'certificate'); try { return cms.oneLine(forge.util.decodeUtf8(v)); } catch { return cms.oneLine(v); } };
 const fingerprint = (c: forge.pki.Certificate) => forge.md.sha256.create().update(cms.certDer(c)).digest().toHex();
 
 /** An OCSP answer without nextUpdate says nothing about later: it is used for this long after thisUpdate. */
@@ -33,7 +34,10 @@ export function parseCertificates(files: (Uint8Array | string)[]): { certs: forg
   return { certs, skipped };
 }
 
-export interface Revocation { ocsps: string[]; crls: string[] }
+export interface Revocation { ocsps: string[]; crls: string[]; /** what was read and checked already; shared by the chains of one document */ seen?: Seen }
+/** Every answer is read once, and its signature checked once per authority. */
+interface Seen { ocsps: Map<string, OcspEntry | undefined>; crls: Map<string, CrlEntry | undefined>; by: Map<object, Map<string, boolean>> }
+export const newSeen = (): Seen => ({ ocsps: new Map(), crls: new Map(), by: new Map() });
 export interface ChainLink { subject: string; /** kind of key: "ECDSA P-384" */ key: string; issuer: string; validFrom: string; validTo: string; validAtSigning: boolean; revocation: 'good' | 'revoked' | 'revoked after signing' | 'not checked' | 'unknown'; revokedAt?: string; source?: string }
 export interface ChainReport {
   /** the chain ends at a certificate in the trust list, every link verifies and none was revoked at signing time */
@@ -51,7 +55,7 @@ const issuerVerifies = (issuer: forge.pki.Certificate, child: forge.pki.Certific
 /** Signature over a DER structure (CRL / OCSP). */
 const verifyWith = (cert: forge.pki.Certificate, tbs: string, alg: Asn1, sig: string): boolean => checkSignature(cert, alg, sig, { data: tbs }).valid;
 
-interface CrlEntry { issuerDer: string; thisUpdate: Date; nextUpdate?: Date; revoked: Map<string, Date>; tbs: string; sigAlg: Asn1; sig: string }
+interface CrlEntry { issuer: Asn1; scope: CrlScope; thisUpdate: Date; nextUpdate?: Date; revoked: Map<string, { when: Date; reason?: number }>; tbs: string; sigAlg: Asn1; sig: string }
 function parseCrl(derStr: string): CrlEntry | undefined {
   try {
     const [tbs, alg, sig] = kids(cms.fromDer(derStr));
@@ -62,15 +66,21 @@ function parseCrl(derStr: string): CrlEntry | undefined {
     const thisUpdate = timeOf(t[k++]);
     let nextUpdate: Date | undefined;
     if (t[k] && t[k].tagClass === A.Class.UNIVERSAL && (t[k].type === A.Type.UTCTIME || t[k].type === A.Type.GENERALIZEDTIME)) nextUpdate = timeOf(t[k++]);
-    const revoked = new Map<string, Date>();
+    const revoked: CrlEntry['revoked'] = new Map();
     if (t[k] && t[k].type === A.Type.SEQUENCE && t[k].tagClass === A.Class.UNIVERSAL) {
-      for (const r of kids(t[k])) { const rr = kids(r); revoked.set(normSerial(forge.util.bytesToHex(rr[0].value as string)), timeOf(rr[1])); }
+      for (const r of kids(t[k])) {
+        const rr = kids(r), code = readExtensions(rr[2]).find((e) => e.id === '2.5.29.21');
+        const reason = code ? cms.fromDer(code.value).value : undefined;
+        revoked.set(normSerial(forge.util.bytesToHex(rr[0].value as string)), { when: timeOf(rr[1]), ...(typeof reason === 'string' && reason ? { reason: reason.charCodeAt(0) } : {}) });
+      }
+      k++;
     }
-    return { issuerDer: cms.der(issuer), thisUpdate, nextUpdate, revoked, tbs: cms.received(tbs), sigAlg: alg, sig: bitString(sig) };
+    const exts = t[k]?.tagClass === A.Class.CONTEXT_SPECIFIC && t[k].type === 0 ? readExtensions(kids(t[k])[0]) : [];
+    return { issuer, scope: crlScope(exts), thisUpdate, nextUpdate, revoked, tbs: cms.received(tbs), sigAlg: alg, sig: bitString(sig) };
   } catch { return undefined; }
 }
 
-interface OcspSingle { serial: string; hashOid: string; nameHash: string; keyHash: string; status: 'good' | 'revoked' | 'unknown'; revokedAt?: Date; thisUpdate?: Date; nextUpdate?: Date }
+interface OcspSingle { serial: string; hashOid: string; nameHash: string; keyHash: string; status: 'good' | 'revoked' | 'unknown'; revokedAt?: Date; reason?: number; thisUpdate?: Date; nextUpdate?: Date }
 interface OcspEntry { tbs: string; sigAlg: Asn1; sig: string; certs: forge.pki.Certificate[]; producedAt?: Date; singles: OcspSingle[] }
 function parseOcsp(derStr: string): OcspEntry | undefined {
   try {
@@ -98,7 +108,7 @@ function parseOcsp(derStr: string): OcspEntry | undefined {
       if (nu) try { nextUpdate = timeOf(kids(nu)[0]); } catch { /* ignore */ }
       return {
         serial: normSerial(forge.util.bytesToHex(certId[3].value as string)), hashOid: oidOf(kids(certId[0])[0]), nameHash: String(certId[1].value), keyHash: String(certId[2].value),
-        status, revokedAt: status === 'revoked' ? timeOf(kids(st)[0]) : undefined, thisUpdate, nextUpdate,
+        status, revokedAt: status === 'revoked' ? timeOf(kids(st)[0]) : undefined, reason: status === 'revoked' && kids(kids(st)[1])[0] ? String(kids(kids(st)[1])[0].value).charCodeAt(0) : undefined, thisUpdate, nextUpdate,
       };
     });
     const certs: forge.pki.Certificate[] = [];
@@ -131,34 +141,51 @@ function current(at: Date, thisUpdate?: Date, nextUpdate?: Date): boolean {
 
 /** An answer carries the responder and perhaps its chain; a hostile one could carry thousands. */
 const MAX_RESPONDERS = 12;
+/** Signatures checked for one certificate's status: a document has a few answers about it, a hostile one thousands. */
+const MAX_CHECKS = 64;
 
-function revocationOf(cert: forge.pki.Certificate, issuer: forge.pki.Certificate | undefined, rev: Revocation, at: Date, timestamped: boolean): Pick<ChainLink, 'revocation' | 'revokedAt' | 'source'> {
+function revocationOf(cert: forge.pki.Certificate, issuer: forge.pki.Certificate | undefined, rev: Revocation, at: Date, timestamped: boolean, selfDated: boolean): Pick<ChainLink, 'revocation' | 'revokedAt' | 'source'> {
   if (!issuer) return { revocation: 'not checked' };
   const serial = normSerial(cert.serialNumber);
   let good: Pick<ChainLink, 'revocation' | 'source'> | undefined;
-  let unknown = false, stale = '';
+  let unknown = false, stale = '', checks = 0;
+  const seen = (rev.seen ??= newSeen());
+  const read = <E>(known: Map<string, E>, text: string, parse: (s: string) => E): E => { if (!known.has(text)) known.set(text, parse(text)); return known.get(text)!; };
+  const signedBy = (c: forge.pki.Certificate, e: { tbs: string; sigAlg: Asn1; sig: string }): boolean => {
+    let by = seen.by.get(e);
+    if (!by) seen.by.set(e, by = new Map());
+    const key = fingerprint(c);
+    let ok = by.get(key);
+    if (ok === undefined) { if (++checks > MAX_CHECKS) return false; by.set(key, ok = verifyWith(c, e.tbs, e.sigAlg, e.sig)); }
+    return ok;
+  };
   for (const o of rev.ocsps) {
-    const r = parseOcsp(o);
+    if (checks > MAX_CHECKS) break;
+    const r = read(seen.ocsps, o, parseOcsp);
     const single = r?.singles.find((s) => s.serial === serial && certIdMatches(s, cert, issuer));
     if (!r || !single) continue;
     // signed by the CA itself, or by a responder the same CA issued for OCSP signing (id-kp-OCSPSigning)
-    const responder: forge.pki.Certificate | undefined = [issuer, ...r.certs.slice(0, MAX_RESPONDERS)].find((c) => verifyWith(c, r.tbs, r.sigAlg, r.sig));
+    const responder: forge.pki.Certificate | undefined = [issuer, ...r.certs.slice(0, MAX_RESPONDERS)].find((c) => signedBy(c, r));
     if (!responder) continue;
     if (fingerprint(responder) !== fingerprint(issuer)) {
-      if (!issuerVerifies(issuer, responder) || !cms.extKeyUsages(responder).includes(cms.EKU.ocspSigning)) continue;
+      if (!issuerVerifies(issuer, responder) || !cms.extKeyUsages(responder).includes(cms.EKU.ocspSigning) || weakLink(responder)) continue;
       const when = r.producedAt ?? single.thisUpdate;
       if (when && (when < responder.validity.notBefore || when > responder.validity.notAfter)) continue;
     }
-    if (single.status === 'revoked') return revokedResult(single.revokedAt, at, timestamped, 'OCSP');
+    if (single.status === 'revoked') return revokedResult(single.revokedAt, at, timestamped, 'OCSP', selfDated, single.reason);
     if (single.status === 'unknown') { unknown = true; continue; }
     if (current(at, single.thisUpdate, single.nextUpdate)) good ??= { revocation: 'good', source: `OCSP ${(single.thisUpdate ?? r.producedAt)?.toISOString().slice(0, 10) ?? ''}`.trim() };
     else stale ||= `OCSP ${single.thisUpdate?.toISOString().slice(0, 10) ?? ''}`.trim();
   }
+  const ku = ((issuer as any).extensions ?? []).find((e: any) => e.id === '2.5.29.15'), mayRevoke = !ku || ku.cRLSign === true;
   for (const c of rev.crls) {
-    const crl = parseCrl(c);
-    if (!crl || !verifyWith(issuer, crl.tbs, crl.sigAlg, crl.sig)) continue;
-    const when = crl.revoked.get(serial);
-    if (when) return revokedResult(when, at, timestamped, 'CRL');
+    if (checks > MAX_CHECKS) break;
+    const crl = read(seen.crls, c, parseCrl);
+    // a list of another authority, or one whose entries may belong to others, says nothing about this serial number
+    if (!crl || crl.scope.indirect || !mayRevoke || !sameDn(crl.issuer, subjectAsn1(issuer)) || !signedBy(issuer, crl)) continue;
+    const entry = crl.revoked.get(serial);
+    if (entry && entry.reason !== 8) return revokedResult(entry.when, at, timestamped, 'CRL', selfDated, entry.reason); // 8: taken off the list again
+    if (!crlCovers(crl.scope, cert)) continue;
     if (current(at, crl.thisUpdate, crl.nextUpdate)) good ??= { revocation: 'good', source: `CRL ${crl.thisUpdate.toISOString().slice(0, 10)}` };
     else stale ||= `CRL ${crl.thisUpdate.toISOString().slice(0, 10)}`;
   }
@@ -168,9 +195,11 @@ function revocationOf(cert: forge.pki.Certificate, issuer: forge.pki.Certificate
   return { revocation: 'not checked' };
 }
 
-function revokedResult(when: Date | undefined, at: Date, timestamped: boolean, source: string): Pick<ChainLink, 'revocation' | 'revokedAt' | 'source'> {
+function revokedResult(when: Date | undefined, at: Date, timestamped: boolean, source: string, selfDated: boolean, reason?: number): Pick<ChainLink, 'revocation' | 'revokedAt' | 'source'> {
   // revoked after a time-stamped signing time: the signature stays valid (that is what LTV is for)
-  const after = when && timestamped && when > at;
+  // but a time-stamp authority dates its own tokens: with a stolen key it can write any time, so there only
+  // reasons that leave the key safe count (RFC 3161 4: affiliation changed, superseded, ceased)
+  const after = when && timestamped && when > at && (!selfDated || [3, 4, 5].includes(reason ?? 0));
   return { revocation: after ? 'revoked after signing' : 'revoked', revokedAt: when?.toISOString(), source };
 }
 
@@ -194,8 +223,9 @@ function qcInfo(c: forge.pki.Certificate): { qualified: ChainReport['qualified']
  * is present, and pathLenConstraint respected. Without this, anyone holding an ordinary certificate
  * under a trusted root could issue a certificate in another name. A certificate from the trust list
  * is the anchor as it is; it issues others unless it says itself that it is not a CA.
+ * `use`: a signer's certificate, or that of a time-stamp authority (which states `at` itself).
  */
-export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Certificate[], roots: forge.pki.Certificate[], rev: Revocation, at: Date, timestamped: boolean, when = 'at signing time'): ChainReport {
+export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Certificate[], roots: forge.pki.Certificate[], rev: Revocation, at: Date, timestamped: boolean, when = 'at signing time', use: 'sign' | 'stamp' = 'sign'): ChainReport {
   const problems: string[] = [];
   const rootPrints = new Set(roots.map(fingerprint));
   const all = [...roots, ...pool]; // the trusted ones first: a file must not crowd them out
@@ -223,13 +253,15 @@ export function validateChain(signer: forge.pki.Certificate, pool: forge.pki.Cer
     chain.push(issuer);
     cur = issuer;
   }
+  problems.push(...ruleProblems(chain, !!anchored, use, timestamped && use === 'sign' ? at : undefined, cn));
   const links: ChainLink[] = chain.map((c, i) => {
     const validAtSigning = at >= c.validity.notBefore && at <= c.validity.notAfter;
     if (!validAtSigning) problems.push(`"${cn(c)}" was not valid ${when} (${c.validity.notBefore.toISOString().slice(0, 10)} – ${c.validity.notAfter.toISOString().slice(0, 10)})`);
     const isRoot = i === chain.length - 1 && issuerVerifies(c, c);
-    const r = isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : revocationOf(c, chain[i + 1], rev, at, timestamped);
+    const r = isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : revocationOf(c, chain[i + 1], rev, at, timestamped, use === 'stamp');
     if (r.revocation === 'revoked') problems.push(`"${cn(c)}" was revoked${r.revokedAt ? ` on ${r.revokedAt.slice(0, 10)}` : ''} (${r.source})`);
-    return { subject: cn(c), key: keyInfo(c).name, issuer: (() => { const v = String(c.issuer.getField('CN')?.value ?? ''); try { return forge.util.decodeUtf8(v); } catch { return v; } })(), validFrom: c.validity.notBefore.toISOString(), validTo: c.validity.notAfter.toISOString(), validAtSigning, ...(isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : r) };
+    if (r.revocation === 'unknown') problems.push(`the authority of "${cn(c)}" does not know this certificate (${r.source})`);
+    return { subject: cn(c), key: keyInfo(c).name, issuer: (() => { const v = String(c.issuer.getField('CN')?.value ?? ''); try { return cms.oneLine(forge.util.decodeUtf8(v)); } catch { return cms.oneLine(v); } })(), validFrom: c.validity.notBefore.toISOString(), validTo: c.validity.notAfter.toISOString(), validAtSigning, ...(isRoot ? { revocation: 'good' as const, source: 'trust anchor' } : r) };
   });
   const unchecked = links.slice(0, anchored ? -1 : undefined).filter((l) => l.revocation === 'not checked').length;
   const qc = qcInfo(signer);

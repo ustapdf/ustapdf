@@ -217,6 +217,14 @@ export function checkSignature(cert: Certificate, alg: Asn1 | undefined, signatu
   try { return { valid: ed25519.verify(cms.fromLatin1(signature), cms.fromLatin1(signed.data), key.bytes, { zip215: false }) }; } catch { return { valid: false }; }
 }
 
+/** The digest the authority signed this certificate with (its OID); undefined when the method has none of its own. */
+export function certificateDigest(c: Certificate): string | undefined {
+  const alg = kids(asn1Of(c))[1], id = oidOf(kids(alg)[0]);
+  if (id === RSA_PSS) { const p = kids(kids(alg)[1]).find((x) => x.tagClass === A.Class.CONTEXT_SPECIFIC && x.type === 0); return p ? oidOf(kids(kids(p)[0])[0]) : SHA1; }
+  const old: Record<string, string> = { '1.2.840.113549.1.1.2': '1.2.840.113549.2.2', '1.2.840.113549.1.1.4': '1.2.840.113549.2.5', '1.3.14.3.2.29': SHA1 };
+  return [old, RSA_MD, EC_MD].find((t) => Object.hasOwn(t, id))?.[id];
+}
+
 /** What was already checked: a chain asks for the same pairs again and again, and a curve takes milliseconds. */
 const checked = new WeakMap<Certificate, { by: WeakMap<Certificate, boolean>; failed: number }>();
 /** A file can carry thousands of certificates that share the issuer's name; real ones have a few (renewals, cross-signing). */

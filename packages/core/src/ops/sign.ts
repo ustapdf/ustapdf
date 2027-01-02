@@ -23,7 +23,7 @@ const { latin1, fromLatin1 } = cms;
 
 /* ------------------------------------------------------------------ certificates */
 
-const utf8 = (v: unknown) => { const s = String(v ?? ''); try { return forge.util.decodeUtf8(s); } catch { return s; } };
+const utf8 = (v: unknown) => { const s = String(v ?? ''); try { return cms.oneLine(forge.util.decodeUtf8(s)); } catch { return cms.oneLine(s); } };
 
 export interface CertificateInfo { subject: string; issuer: string; serial: string; validFrom: string; validTo: string; selfSigned: boolean; email?: string; /** kind of key: "RSA 2048", "ECDSA P-384" */ key: string }
 
@@ -919,6 +919,9 @@ function signatureFields(doc: PDFDocument): FoundField[] {
   return out;
 }
 
+/** Validation data read from a document: pieces, bytes of one (revocation lists of large authorities have some MB), bytes of all. */
+const DSS_ITEMS = 2000, DSS_ITEM_BYTES = 32 << 20, DSS_BYTES = 96 << 20;
+
 export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki.Certificate[] } = {}): Promise<{ signatures: SignatureReport[]; summary: string; dss?: { certs: number; ocsps: number; crls: number }; trustList: number }> {
   const load = (b: Uint8Array) => PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false, parseSpeed: 5000 } as any);
   const doc = await load(bytes);
@@ -930,19 +933,29 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
   const dss = dssDict ? { certs: count('Certs'), ocsps: count('OCSPs'), crls: count('CRLs') } : undefined;
   const vri = dssDict?.lookupMaybe(PDFName.of('VRI'), PDFDict);
   // validation material stored in the document (DSS)
+  let dssLeft = DSS_BYTES;
   const dssStreams = (k: string): string[] => {
     const arr = dssDict?.lookupMaybe(PDFName.of(k), PDFArray);
     const out: string[] = [];
-    for (let i = 0; i < (arr?.size() ?? 0); i++) {
+    const once = new Set<unknown>();
+    // the same object named a thousand times is one object, and a small file can unpack to gigabytes
+    for (let i = 0; i < (arr?.size() ?? 0) && once.size < DSS_ITEMS && dssLeft > 0; i++) {
       const s = arr!.lookup(i);
-      try { if (s instanceof PDFRawStream) out.push(latin1(decodePDFRawStream(s).decode())); } catch { /* skip */ }
+      if (!(s instanceof PDFRawStream) || once.has(s)) continue;
+      once.add(s);
+      try {
+        const b = decodePDFRawStream(s).getBytes(Math.min(DSS_ITEM_BYTES, dssLeft) + 1);
+        dssLeft -= b.length;
+        if (b.length <= DSS_ITEM_BYTES && dssLeft >= 0) out.push(latin1(new Uint8Array(b.buffer, b.byteOffset, b.length)));
+      } catch { /* skip */ }
     }
-    return out;
+    return [...new Set(out)];
   };
   const dssCerts = trust.parseCertificates(dssStreams('Certs')).certs;
+  const seen = trust.newSeen();
   const dssRev = { ocsps: dssStreams('OCSPs'), crls: dssStreams('CRLs') };
-  const chainOf = (cert: forge.pki.Certificate, certs: forge.pki.Certificate[], extra: trust.Revocation, at: Date, timestamped: boolean, when?: string) =>
-    trust.validateChain(cert, [...certs, ...dssCerts], roots, { ocsps: [...dssRev.ocsps, ...extra.ocsps], crls: [...dssRev.crls, ...extra.crls] }, at, timestamped, when);
+  const chainOf = (cert: forge.pki.Certificate, certs: forge.pki.Certificate[], extra: trust.Revocation, at: Date, timestamped: boolean, when?: string, use?: 'sign' | 'stamp') =>
+    trust.validateChain(cert, [...certs, ...dssCerts], roots, { ocsps: [...dssRev.ocsps, ...extra.ocsps], crls: [...dssRev.crls, ...extra.crls], seen }, at, timestamped, when, use);
 
   // the file as it is now and as it was when a signature was made: parsed apart from `doc`, whose form layer may add to it
   let whole: Promise<PDFDocument> | undefined;
@@ -955,11 +968,10 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
   };
 
   /** The time-stamp authority of a token: its chain to the trust list and its right to time-stamp. */
-  const authority = (tokenDer: string, time: Date) => {
+  const authority = (tokenDer: string, time: Date, cert: forge.pki.Certificate | undefined) => {
     const sd = cms.parseSignedData(tokenDer);
-    const cert = sd.certs.find((c) => c.serialNumber.replace(/^0+/, '') === sd.signers[0]?.serial.replace(/^0+/, '')) ?? sd.certs[0];
     if (!cert) return { trusted: false, why: 'its certificate is not in the time-stamp' };
-    const chain = chainOf(cert, sd.certs, { ocsps: [], crls: sd.crls }, time, true, 'at the time of the time-stamp');
+    const chain = chainOf(cert, sd.certs, { ocsps: [], crls: sd.crls }, time, true, 'at the time of the time-stamp', 'stamp');
     const forStamping = cms.extKeyUsages(cert).includes(cms.EKU.timeStamping);
     const why = !forStamping ? 'its certificate is not issued for time-stamping (no timeStamping extended key usage)' : chain.trusted ? undefined : chain.problems[0] ?? 'it does not chain to the trust list';
     return { cert, chain, forStamping, trusted: chain.trusted && forStamping, why };
@@ -1010,10 +1022,10 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
   for (const it of [...items.filter(isStamp), ...items.filter((x) => !isStamp(x))]) {
     const v = it.v;
     const problems: string[] = [];
-    const str = (k: string) => { const x = v.lookup(PDFName.of(k)); return x instanceof PDFString || x instanceof PDFHexString ? x.decodeText() : undefined; };
+    const str = (k: string) => { const x = v.lookup(PDFName.of(k)); return x instanceof PDFString || x instanceof PDFHexString ? cms.oneLine(x.decodeText()) : undefined; };
     const subFilter = nameOf(v.lookup(PDFName.of('SubFilter')));
     const kind: SignatureReport['kind'] = subFilter === 'ETSI.RFC3161' ? 'timestamp' : 'signature';
-    const rep: SignatureReport = { field: it.name, kind, intact: false, coversWholeDocument: false, ltv: false, trust: 'not checked against a trust list (UstaPDF has no certificate store)', problems, reason: str('Reason'), location: str('Location'), subFilter, page: it.page };
+    const rep: SignatureReport = { field: cms.oneLine(it.name), kind, intact: false, coversWholeDocument: false, ltv: false, trust: 'not checked against a trust list (UstaPDF has no certificate store)', problems, reason: str('Reason'), location: str('Location'), subFilter, page: it.page };
     done.push({ order: it.order, rep });
     if (it.removed) { rep.removed = true; rep.laterChangesAreValidationData = false; problems.push('a later change took this signature out of the document: its field was removed or given another value after signing'); }
     const br = v.lookup(PDFName.of('ByteRange'));
@@ -1064,7 +1076,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
         rep.intact = ts.imprintMatches && ts.signatureValid;
         if (ts.uncheckable) rep.uncheckable = ts.uncheckable;
         problems.push(...ts.problems);
-        const tsa = authority(der, ts.time);
+        const tsa = authority(der, ts.time, ts.cert);
         if (tsa.cert && tsa.chain) {
           rep.certificate = certInfo(tsa.cert);
           rep.chain = tsa.chain;
@@ -1101,7 +1113,7 @@ export async function verifySignatures(bytes: Uint8Array, o: { roots?: forge.pki
             if (!rep.timestamp.valid) problems.push(...ts.problems.map((p) => `time-stamp: ${p}`));
             else {
               problems.push(...ts.problems.filter((p) => /weak digest/.test(p)).map((p) => `time-stamp: ${p}`));
-              stampTrust = authority(tokDer, ts.time);
+              stampTrust = authority(tokDer, ts.time, ts.cert);
               rep.timestamp.trusted = stampTrust.trusted;
             }
           } catch (e: any) { problems.push(`time-stamp: ${e?.message ?? e}`); }

@@ -28,6 +28,7 @@ export const OID = {
   contentType: '1.2.840.113549.1.9.3',
   messageDigest: '1.2.840.113549.1.9.4',
   signingTime: '1.2.840.113549.1.9.5',
+  signingCertificate: '1.2.840.113549.1.9.16.2.12',
   signingCertificateV2: '1.2.840.113549.1.9.16.2.47',
   signatureTimeStamp: '1.2.840.113549.1.9.16.2.14',
   revocationInfoArchival: '1.2.840.113583.1.1.8',
@@ -359,10 +360,26 @@ export interface SignerCheck {
   problems: string[];
 }
 
+/**
+ * The certificate the signer named inside the signature (ESS signing-certificate, v2 or v1). The signature alone
+ * only proves the key: another certificate for the same key, in another name, would fit as well.
+ */
+function namesCertificate(signedAttrs: Asn1 | undefined): ((c: forge.pki.Certificate) => boolean) | undefined {
+  for (const type of [OID.signingCertificateV2, OID.signingCertificate]) {
+    const id = kids(kids(attrValues(signedAttrs, type)[0] ?? nul())[0] ?? nul())[0];
+    const parts = id ? kids(id) : [], hash = parts.find((x) => x.tagClass === U && x.type === T.OCTETSTRING);
+    const md = type === OID.signingCertificate ? OID.sha1 : parts[0]?.type === T.SEQUENCE && parts[0] !== hash && parts.indexOf(hash!) > 0 ? oidOf(kids(parts[0])[0]) : OID.sha256;
+    if (typeof hash?.value === 'string' && Object.hasOwn(DIGESTS, md)) return (c) => digest(md, certDer(c)) === hash.value;
+  }
+  return undefined;
+}
+
 /** Verify one SignerInfo. `content` is the detached content, or the encapsulated content. */
 export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certificate[], content: string | { digest: string }): SignerCheck {
   const problems: string[] = [];
-  const cert = certs.find((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial))) ?? (certs.length === 1 ? certs[0] : undefined);
+  const fits = certs.filter((c) => stripZeros(forge.util.hexToBytes(c.serialNumber)) === stripZeros(forge.util.hexToBytes(si.serial)));
+  const named = namesCertificate(si.signedAttrs), own = named && fits.find(named);
+  const cert = own ?? fits[0] ?? (certs.length === 1 ? certs[0] : undefined);
   if (!Object.hasOwn(DIGESTS, si.digestOid)) {
     if (WEAK_DIGESTS[si.digestOid]) return { cert, digestMatches: false, signatureValid: false, problems: [`weak digest algorithm ${WEAK_DIGESTS[si.digestOid]}: the signature cannot be relied on`] };
     // nothing was compared: that must not read as a changed document
@@ -382,7 +399,9 @@ export function verifySignerInfo(si: ParsedSignerInfo, certs: forge.pki.Certific
   } else signed = typeof content === 'string' ? { data: content } : { digest: contentDigest };
   const v: Verdict = cert ? checkSignature(cert, si.sigAlg, si.signature, { ...signed, digestOid: si.digestOid }) : { valid: false, uncheckable: 'the certificate of the signer is not in it' };
   if (v.problem) problems.push(v.problem);
-  return { cert, digestMatches, signatureValid: v.valid, uncheckable: v.uncheckable, signingTime, problems };
+  const exchanged = !!cert && !!named && !own && !named(cert);
+  if (exchanged) problems.push('the certificate is not the one the signer named in the signature: it was exchanged');
+  return { cert, digestMatches, signatureValid: v.valid && !exchanged, uncheckable: v.uncheckable, signingTime, problems };
 }
 
 /* ------------------------------------------------------------------ time-stamps (RFC 3161) */
@@ -428,7 +447,7 @@ export const defaultHttp: HttpFn = async (url, body, contentType) => {
 
 export interface TsaOptions { url: string; http?: HttpFn; policy?: string; username?: string; password?: string }
 
-export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; /** why its signature could not be checked */ uncheckable?: string; /** kind of key of the authority */ key?: string; problems: string[] }
+export interface TimeStampInfo { time: Date; tsa?: string; serial: string; policy: string; imprintMatches: boolean; signatureValid: boolean; /** why its signature could not be checked */ uncheckable?: string; /** kind of key of the authority */ key?: string; /** certificate the token was checked with */ cert?: forge.pki.Certificate; problems: string[] }
 
 /** Request a time-stamp token for the given data hash (SHA-256). Returns the token (ContentInfo DER). */
 export async function requestTimestamp(hash: string, o: TsaOptions): Promise<string> {
@@ -494,7 +513,7 @@ export function checkTimestamp(tokenDer: string, data: { hash?: string; content?
     else if (!v.signatureValid) problems.push('the time-stamp signature is invalid');
     if (v.cert) tsa = tsa ?? cnOf(v.cert);
   }
-  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, ...(v?.cert ? { key: keyInfo(v.cert).name } : {}), ...(v?.uncheckable && v.digestMatches && imprintMatches ? { uncheckable: v.uncheckable } : {}), problems };
+  return { time, tsa, serial, policy, imprintMatches, signatureValid: !!v && v.signatureValid && v.digestMatches, ...(v?.cert ? { key: keyInfo(v.cert).name, cert: v.cert } : {}), ...(v?.uncheckable && v.digestMatches && imprintMatches ? { uncheckable: v.uncheckable } : {}), problems };
 }
 
 /* ------------------------------------------------------------------ revocation data (OCSP / CRL) */
@@ -517,7 +536,9 @@ export const ocspUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.aia, 
 export const caIssuerUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.aia, OID.caIssuers);
 export const crlUrls = (c: forge.pki.Certificate) => extensionUris(c, OID.crlDp);
 
-const cnOf = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? 'certificate'); try { return forge.util.decodeUtf8(v); } catch { return v; } };
+/** Text from a file for a report: no line breaks or direction marks that would make it look like lines of the report. */
+export const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').trim();
+const cnOf = (c: forge.pki.Certificate) => { const v = String(c.subject.getField('CN')?.value ?? 'certificate'); try { return oneLine(forge.util.decodeUtf8(v)); } catch { return oneLine(v); } };
 
 /**
  * Same distinguished name: equal attribute types and values. forge's isIssuer compares DER hashes

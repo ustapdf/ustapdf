@@ -387,10 +387,7 @@ async function ocrDoc(ctx: ToolContext, r: Rng, id: string, set: FontSet): Promi
   const pic = await pictureOf(ctx, r, { dpi: 150, set });
   const doc = await PDFDocument.create();
   doc.addPage([W, H]).drawImage(await doc.embedPng(pic.png), { x: 0, y: 0, width: W, height: H });
-  // English words read with the default languages (Turkish and English together): the recogniser takes a "q" for a
-  // "g" in a word or two ("guarter"), as Turkish has no q. With lang "eng" every word is right; that is the engine's.
-  const known = set === 'helvetica' || set === 'times' ? 'with Turkish among the languages, the recogniser reads "qu" as "gu" in a few English words; lang "eng" reads them right' : undefined;
-  return { id, kind: 'ocr', note: `scanned at 150 dpi, ${set}`, bytes: await doc.save(), truth: { words: [pic.words] }, slow: true, known };
+  return { id, kind: 'ocr', note: `scanned at 150 dpi, ${set}`, bytes: await doc.save(), truth: { words: [pic.words] }, slow: true };
 }
 
 /** A scanned page set in one face: editable OCR is to draw its words in the bundled face that is nearest. */

@@ -13,7 +13,7 @@ import { hostileTests } from './hostile.js';
 import { cleanSecTests } from './cleansec.js';
 import { sigSecTests } from './sigsec.js';
 import { acrobatForm, flatForm, layeredDoc } from './formfx.js';
-import { busyDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, texFacesDoc, wideFormulaDoc, spanningHeaderDoc } from './textfx.js';
+import { busyDoc, stallDoc, closeColumnsDoc, ebcdicDoc, formulasDoc, formulaTableDoc, glyphNumbersDoc, hardToEditDoc, inlineFormulaDoc, looksDoc, manyTablesDoc, nestedTableDoc, notNamesDoc, priceTablesDoc, ruledTablesDoc, texFacesDoc, wideFormulaDoc, spanningHeaderDoc } from './textfx.js';
 import { createNodeContext, terminateOcr } from '../src/host.js';
 
 // every run gets a fresh folder: save_pdf refuses to overwrite files left by an earlier run
@@ -1564,6 +1564,28 @@ async function main() {
     if (kind === 'forms') await call('replace_text', { find: 'Plain line', replace: 'Changed line', pages: '1', area: { x: 50, y: 120, width: 300, height: 40 } });
     else await call('export_document', { format: 'docx', path: `mesgul-${kind}.docx` });
     check(Date.now() - t0 < 60000, `a file made to keep the program busy (${kind}) ends in time (${Date.now() - t0} ms)`);
+    await call('close_document', {});
+  }
+
+  // the same by other means: a page that never ends, bookmarks in a circle, a script that unpacks to hundreds of megabytes, a page crowded with matches
+  {
+    const t0 = Date.now(), name = async (kind: Parameters<typeof stallDoc>[0]) => { await fs.writeFile(path.join(out, `dur-${kind}.pdf`), await stallDoc(kind)); return call('open_pdf', { path: `dur-${kind}.pdf` }); };
+    const endless = await name('endless');
+    check((endless.data as any).slowPages?.join() === '2' && /Takes unusually long to read: page 2/.test(endless.text) && Date.now() - t0 < 40000, `a file with a page that never ends opens, and says so (${Date.now() - t0} ms)`);
+    check(/Third page/.test((await call('get_text', { pages: '3' })).text), 'its other pages are read');
+    await call('close_document', {});
+    const ring = await name('ring');
+    check((ring.data as any).info?.outlineCount !== undefined || /Opened/.test(ring.text), 'a file whose bookmarks run in a circle opens');
+    await call('close_document', {});
+    await name('script');
+    const shown = await call('show_javascript', {});
+    check(/bytes in all/.test(JSON.stringify(shown.data)) && JSON.stringify(shown.data).length < 3e6, 'of a giant script the beginning is shown');
+    await call('sanitize', {});
+    check(!((await call('show_javascript', {})).data as any)?.scripts?.length, 'and it is removed');
+    await call('close_document', {});
+    await name('matches');
+    const t1 = Date.now(), many = await call('redact', { queries: ['Ayse'], preview: true });
+    check(/3000 area/.test(many.text) && Date.now() - t1 < 30000, `thousands of matches over each other are placed in time (${Date.now() - t1} ms)`);
     await call('close_document', {});
   }
 

@@ -8,7 +8,7 @@ import { addRedactMark, cropDialog } from './page-extras';
 import { areaClick, cancelMeasure, measureLine } from './measure';
 import { boxNear, calloutBox, markShapes, type Box } from './page-hit';
 import { editSteps, FONT_CHOICES, nextTri, type TextFormat } from './text-format';
-import { app, activeDoc, getPdf, type Layout } from './app';
+import { app, activeDoc, drawing, gaveUp, getPdf, type Layout } from './app';
 import { lang, t } from './i18n';
 import { ask, busy, fileBytes, h, modal, pickFiles, run, toast } from './ui';
 import { recentList } from './recent';
@@ -450,6 +450,12 @@ function releaseFar() {
   });
 }
 
+/** In place of a page that was given up. */
+function slowNote(v: PageView) {
+  v.el.querySelectorAll('canvas.pdf, .textLayer, .annotationLayer, .slowpage').forEach((x) => x.remove());
+  v.el.prepend(h('div', { class: 'slowpage', role: 'note' }, t.slowPage));
+}
+
 async function paint(v: PageView | undefined, d: DocEntry) {
   if (!v) return;
   const key = `${d.id}:${d.version}:${look()}`;
@@ -458,6 +464,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   if (v.key === key) return;
   v.key = key;
   v.task?.cancel();
+  if (gaveUp(d, v.n)) return slowNote(v);
   const vp = viewportOf(v.proxy, app.zoom);
   const dpr = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(MAX_PIXELS / (vp.width * vp.height)));
   const canvas = h('canvas', { class: 'pdf' }) as HTMLCanvasElement;
@@ -469,17 +476,17 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   // released, or drawn anew, while this was going on
   const stale = () => v.key !== key || v.task !== task;
   try {
-    task = v.task = v.proxy.render({
+    task = v.task = drawing(d, v.n, () => v.proxy.render({
       // drawn in ordinary memory, as pdf.js does by default: on the graphics card a scan takes a gigabyte that is given back late
       canvas, canvasContext: canvas.getContext('2d', { alpha: false, willReadFrequently: true })!, viewport: vp,
       transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
       // form fields are HTML inputs on the annotation layer: the canvas leaves them out
       annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
       annotationCanvasMap,
-    });
+    }));
     await task.promise;
   } catch (e: any) {
-    if (e?.name !== 'RenderingCancelledException') console.warn(e);
+    if (e?.code !== 'slow' && e?.name !== 'RenderingCancelledException') console.warn(e);
     canvas.width = canvas.height = 0;
     return;
   }
@@ -492,7 +499,7 @@ async function paint(v: PageView | undefined, d: DocEntry) {
   const tl = h('div', { class: 'textLayer' });
   v.el.insertBefore(tl, v.el.querySelector('.overlay'));
   try {
-    const tc = await v.proxy.getTextContent();
+    const tc: any = await drawing(d, v.n, () => ({ promise: v.proxy.getTextContent() }), 'text').promise;
     if (stale()) { tl.remove(); return; }
     tc.items = dropFakeSpaces(tc.items as any[]); // no spaces inside words when copied
     const layer = new pdfjs.TextLayer({ textContentSource: tc, container: tl, viewport: vp });

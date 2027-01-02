@@ -3,7 +3,7 @@ import './raf'; // before anything draws: frames keep coming while the window is
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './style.css';
 import { BUILD, callTool, clientDisplayName, describeBuild, document as docOps, fromBase64, toBase64, isPdf, removedContent, restrictionsOf } from '@ustapdf/core';
-import { app, activeDoc, desktop, dropPdf, ToolName } from './app';
+import { app, activeDoc, desktop, dropPdf, ToolName, suspectPages } from './app';
 import { ctx, download, files, ws } from './host';
 import { lang, languages, setLanguage, t } from './i18n';
 import { ask, fileBytes, h, icon, logoSvg, modal, onErrorOffer, pickFiles, run, said, saidError, toast, unlock } from './ui';
@@ -197,6 +197,8 @@ function updateStatus() {
 const prevView = app.viewChanged;
 app.viewChanged = () => { prevView(); updateStatus(); };
 
+app.redraw = () => { app.refreshViewer(true); void renderThumbs(true); };
+
 let raf = 0;
 function scheduleRefresh() {
   cancelAnimationFrame(raf);
@@ -255,6 +257,8 @@ async function openBytes(bytes: Uint8Array, name: string, path?: string, o: { of
     if (path) d.path = path;
     d.dirty = !!o.unsaved;
     openedAs.set(d.id, { name, bytes });
+    const slow = (r.data as { slowPages?: number[] } | undefined)?.slowPages;
+    if (slow) suspectPages(d.id, slow);
     renderTabs();
   }
   noteRecent(name, path);

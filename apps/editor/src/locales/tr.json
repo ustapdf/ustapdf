@@ -18,6 +18,7 @@
     "defaultSettingsHint": "Ayarlar açıldı: “Dosya türü için varsayılan ayarla” kutusuna .pdf yazın (Windows 10: “Dosya türüne göre varsayılan uygulamaları seçin”) ve UstaPDF'i seçin.",
     "defaultFailed": "Varsayılan PDF programı değiştirilemedi.",
     "print": "Yazdır",
+    "slowPage": "Bu sayfa çizilemedi: olağanüstü çok çizim komutu içeriyor ve çok uzun sürdü. Öteki sayfalar kullanılabilir.",
     "printNoDoc": "Önce bir belge açın.",
     "printPreparing": "Yazdırmaya hazırlanıyor: sayfa {page} / {total}…",
     "printForbidden": "Bu belgenin yazarı yazdırmaya izin vermiyor. Sahip parolası sınırı kaldırır (sekmesindeki kilide tıklayın).",

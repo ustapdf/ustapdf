@@ -2,27 +2,16 @@ import { promises as fsp, existsSync } from 'node:fs';
 import { nodeHttp } from './nethttp.js';
 import path from 'node:path';
 import os from 'node:os';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { veraPdfValidator } from './verapdf.js';
 import { inTempFolder, runProgram } from './leftovers.js';
+import { pageEngine, pkgDir, threadEngine } from './engine.js';
 import { windowsCertStore } from './certstore.js';
 import { pkcs11CertStore } from './pkcs11.js';
 import {
-  createPdfjsEngine, Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore, whenIdle,
+  Engine, FileHost, FontProvider, OcrWord, OfficeConverter, PdfToolError, textWorkflowStore, ToolContext, UnicodeFontKey, Workspace, WorkflowStore, whenIdle,
 } from '@ustapdf/core';
-
-const require = createRequire(import.meta.url);
-
-function pkgDir(name: string): string {
-  const tries = [require];
-  try { tries.push(createRequire(require.resolve('@ustapdf/core'))); } catch { /* ignore */ }
-  for (const r of tries) {
-    try { return path.dirname(r.resolve(`${name}/package.json`)); } catch { /* next */ }
-  }
-  throw new Error(`Cannot locate package ${name}`);
-}
 
 /* ------------------------------------------------------------------ fonts */
 
@@ -247,58 +236,11 @@ export async function terminateOcr() {
   await Promise.race([Promise.allSettled(all.map(async (w) => (await w.ready).terminate())), new Promise((r) => { setTimeout(r, 2000).unref(); })]);
 }
 
-/** The engine, loaded at its first use: many servers are started by an AI app and never asked for anything. */
-export function lazyEngine(): Engine {
-  let real: Engine | undefined, loading: Promise<Engine> | undefined;
-  const load = () => (loading ??= nodeEngine().then((e) => (real = e), (e) => { loading = undefined; throw e; }));
-  return {
-    pageCount: async (...a) => (await load()).pageCount(...a),
-    renderPage: async (...a) => (await load()).renderPage(...a),
-    renderPixels: async (...a) => (await load()).renderPixels!(...a),
-    encodePixels: async (...a) => (await load()).encodePixels!(...a),
-    decodeImage: async (...a) => (await load()).decodeImage!(...a),
-    pageText: async (...a) => (await load()).pageText(...a),
-    // text is measured only after a page was read, so the engine is there by then
-    get measureText() { return real?.measureText?.bind(real); },
-    ocr: nodeOcr,
-    release: () => real?.release?.(),
-  };
-}
+/** An engine that works in the thread of its caller. */
+export const nodeEngine = (): Promise<Engine> => pageEngine(nodeOcr);
 
-export async function nodeEngine(): Promise<Engine> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const canvasMod: any = await import('@napi-rs/canvas');
-  const dir = pkgDir('pdfjs-dist');
-  const slash = (p: string) => p.split(path.sep).join('/') + '/';
-  return createPdfjsEngine(pdfjs, {
-    create(w, h) {
-      const canvas = canvasMod.createCanvas(w, h);
-      return { canvas, context: canvas.getContext('2d') };
-    },
-    async encode(canvas, mime, quality) {
-      const q = Math.round((quality ?? 0.85) * 100);
-      const buf = mime === 'image/jpeg' ? await canvas.encode('jpeg', q) : mime === 'image/webp' ? await canvas.encode('webp', q) : await canvas.encode('png');
-      return new Uint8Array(buf);
-    },
-    async decode(bytes) {
-      const img = new canvasMod.Image();
-      img.src = Buffer.from(bytes);
-      if (!img.width) throw new Error('This image format cannot be read here');
-      if (img.width * img.height > 200e6) throw new PdfToolError(`The picture is too large to open (${img.width} × ${img.height})`);
-      const canvas = canvasMod.createCanvas(img.width, img.height);
-      const c = canvas.getContext('2d');
-      c.drawImage(img, 0, 0);
-      return c.getImageData(0, 0, img.width, img.height);
-    },
-    free(canvas) { try { canvas.width = canvas.height = 1; } catch { /* freed later */ } },
-  }, {
-    standardFontDataUrl: slash(path.join(dir, 'standard_fonts')),
-    cMapUrl: slash(path.join(dir, 'cmaps')),
-    wasmUrl: slash(path.join(dir, 'wasm')),
-    iccUrl: slash(path.join(dir, 'iccs')),
-    ocr: nodeOcr,
-  });
-}
+/** The engine of this process, its pages drawn in a thread of its own. */
+export const lazyEngine = (o: { pageMs?: number } = {}): Engine => threadEngine({ ...o, ocr: nodeOcr });
 
 /* ------------------------------------------------------------------ LibreOffice */
 

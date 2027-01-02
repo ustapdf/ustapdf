@@ -7,8 +7,8 @@ export class PdfToolError extends Error {
   /** what the caller (often an AI agent) should do next */
   next?: string;
   /** for programs: what kind of refusal this is */
-  code?: 'restricted';
-  constructor(message: string, o: { why?: string; next?: string; code?: 'restricted' } = {}) {
+  code?: 'restricted' | 'slow';
+  constructor(message: string, o: { why?: string; next?: string; code?: 'restricted' | 'slow' } = {}) {
     super(message);
     this.name = 'PdfToolError';
     this.why = o.why;

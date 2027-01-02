@@ -3,7 +3,7 @@
  * reports that say what an edit or a conversion did. Each task runs the same tools as the ribbon,
  * in the order the job needs them.
  */
-import { pagesToCheck, scan, type ConversionQuality, type ToolResult } from '@ustapdf/core';
+import { quickLook, pagesToCheck, scan, type ConversionQuality, type ToolResult } from '@ustapdf/core';
 import { app, activeDoc, desktop } from './app';
 import { ctx, engine, files, ws } from './host';
 import { lang, t } from './i18n';
@@ -84,10 +84,11 @@ export async function offerScan(data: Record<string, any>): Promise<boolean> {
   if (!d || total <= at) { offerOcr(first); return !!first?.pages.length; }
   const { id, bytes } = d, pages = [...(first?.pages ?? [])];
   const same = () => { try { return ws.get(id).bytes === bytes; } catch { return false; } };
+  const look = quickLook(engine, 10_000);
   for (let from = at + 1; from <= total; from += SCAN_PART) {
     await new Promise((r) => setTimeout(r, 0)); // the window stays usable between parts
     if (!same()) return false; // closed or changed meanwhile: the page numbers no longer hold
-    const part = await scan.scannedPages(engine, bytes, total, { from, to: Math.min(total, from + SCAN_PART - 1) });
+    const part = await scan.scannedPages(look, bytes, total, { from, to: Math.min(total, from + SCAN_PART - 1) });
     if (part) pages.push(...part.pages);
   }
   if (!same()) return false;

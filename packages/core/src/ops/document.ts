@@ -108,10 +108,12 @@ export interface OutlineItem { title: string; page: number | null; children?: Ou
 function countOutline(doc: PDFDocument): number {
   const root = doc.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict);
   let n = 0;
-  const walk = (d: PDFDict | undefined, guard = 0) => {
-    while (d && guard++ < 10000) {
+  const seen = new Set<PDFDict>();
+  const walk = (d: PDFDict | undefined, depth = 0) => {
+    while (d && !seen.has(d) && depth < 64) {
+      seen.add(d);
       n++;
-      walk(d.lookupMaybe(PDFName.of('First'), PDFDict));
+      walk(d.lookupMaybe(PDFName.of('First'), PDFDict), depth + 1);
       d = d.lookupMaybe(PDFName.of('Next'), PDFDict);
     }
   };

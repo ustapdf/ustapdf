@@ -1,4 +1,5 @@
 import { PDFArray, PDFDict, PDFDocument, PDFFont, PDFName, PDFRef, PDFStream, degrees, popGraphicsState, pushGraphicsState, rgb, setCharacterSqueeze } from '@cantoo/pdf-lib';
+import { readWords } from './ocrchoice.js';
 import type { Engine, PagePixels, PageText, Rect, RenderOptions } from '../engine.js';
 import { FontProvider, resolveFont } from '../fonts.js';
 import { pageFrame, parsePages, PdfToolError, uniqueSorted } from '../util.js';
@@ -123,28 +124,62 @@ function estimate(pt: PageText, p: Part, measure?: (s: string) => number): Rect 
 
 const inkChars = (t: string) => [...t.normalize('NFKC')].filter((ch) => !/\s/.test(ch));
 
+/** What stands at one height of a page: where each run begins among the characters of the line, and the characters as drawn. */
+interface Line { before: Map<PageText['items'][number], number>; drawn: { ch: string; g: Glyph }[] | undefined }
+/** Runs and characters of the lines kept at one time. */
+const KEEP_LINES = 1_500_000;
+/** The lines of a page, each put together once however many matches it has. Runs and glyphs are kept by height, so that a page crowded with text does not read all of it for every line. */
+class Lines {
+  private runs: { it: PageText['items'][number]; at: number; y: number }[];
+  private glyphs: { g: Glyph; y: number }[];
+  private made = new Map<string, Line>();
+  private kept = 0;
+  constructor(pt: PageText, private pg: PageGlyphs) {
+    this.runs = pt.items.flatMap((it, at) => (it.baseline !== undefined && it.str.trim() ? [{ it, at, y: it.baseline }] : [])).sort((a, b) => a.y - b.y);
+    this.glyphs = pg.glyphs.filter((g) => g.upright && !pg.shows.get(g.op)?.invisible).map((g) => ({ g, y: g.baseline })).sort((a, b) => a.y - b.y);
+  }
+
+  private near<T extends { y: number }>(all: T[], y: number, tol: number): T[] {
+    let lo = 0, hi = all.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (all[mid].y <= y - tol) lo = mid + 1; else hi = mid; }
+    const out: T[] = [];
+    for (; lo < all.length && all[lo].y < y + tol; lo++) if (Math.abs(all[lo].y - y) < tol) out.push(all[lo]);
+    return out;
+  }
+
+  at(y: number, tol: number): Line {
+    const key = `${y} ${tol}`;
+    let line = this.made.get(key);
+    if (line) return line;
+    line = { before: new Map(), drawn: [] };
+    let n = 0;
+    for (const { it } of this.near(this.runs, y, tol).sort((a, b) => a.it.x - b.it.x || a.at - b.at)) { line.before.set(it, n); n += inkChars(it.str).length; }
+    for (const { g } of this.near(this.glyphs, y, tol).sort((a, b) => a.g.x0 - b.g.x0)) {
+      const u = this.pg.shows.get(g.op)?.font.unicode?.(g.code);
+      if (u === undefined) { line.drawn = undefined; break; } // a glyph of this line cannot be read: no counting
+      for (const ch of inkChars(u)) line.drawn!.push({ ch, g });
+    }
+    const size = (l: Line) => l.before.size + (l.drawn?.length ?? 0);
+    this.kept += size(line);
+    for (const [k, l] of this.made) { if (this.kept <= KEEP_LINES) break; this.made.delete(k); this.kept -= size(l); }
+    this.made.set(key, line);
+    return line;
+  }
+}
+
 /**
  * Where the characters of a part really are: the glyphs the page content draws for them.
  * The part is found by counting: it is the n-th to m-th character of its line, in the text as extracted
  * and in the glyphs as drawn. Both must spell the same there, otherwise nothing is returned.
  */
-function glyphExtent(pt: PageText, pg: PageGlyphs, p: Part): { x0: number; x1: number } | undefined {
+function glyphExtent(pt: PageText, lines: Lines, p: Part): { x0: number; x1: number } | undefined {
   const it = pt.items[p.item];
   if (it.baseline === undefined) return undefined; // rotated: only the box of the run is known
-  const tol = Math.max(1.5, it.fontSize * 0.4);
-  const line = pt.items.filter((o) => o.baseline !== undefined && Math.abs(o.baseline - it.baseline!) < tol && o.str.trim()).sort((x, y) => x.x - y.x || pt.items.indexOf(x) - pt.items.indexOf(y));
-  let before = 0;
-  for (const o of line) { if (o === it) break; before += inkChars(o.str).length; }
-  if (!line.includes(it)) return undefined;
-  const first = before + inkChars(it.str.slice(0, p.a)).length;
   const want = inkChars(it.str.slice(p.a, p.b));
   if (!want.length) return undefined;
-  const drawn: { ch: string; g: Glyph }[] = [];
-  for (const g of pg.glyphs.filter((g) => g.upright && Math.abs(g.baseline - it.baseline!) < tol && !pg.shows.get(g.op)?.invisible).sort((x, y) => x.x0 - y.x0)) {
-    const u = pg.shows.get(g.op)?.font.unicode?.(g.code);
-    if (u === undefined) return undefined; // a glyph of this line cannot be read: no counting
-    for (const ch of inkChars(u)) drawn.push({ ch, g });
-  }
+  const { before, drawn } = lines.at(it.baseline, Math.max(1.5, it.fontSize * 0.4)), from = before.get(it);
+  if (from === undefined || !drawn) return undefined;
+  const first = from + inkChars(it.str.slice(0, p.a)).length;
   let x0 = Infinity, x1 = -Infinity;
   for (let k = 0; k < want.length; k++) {
     const d = drawn[first + k];
@@ -189,7 +224,7 @@ export async function findOnPages<R extends Range>(engine: Engine | undefined, b
   pages: for (const i of parsePages(o.pages, count)) {
     const pt = await e.pageText(bytes, i + 1);
     const idx = indexPage(pt);
-    let pg: PageGlyphs | undefined | null = null;
+    let lines: Lines | undefined | null = null;
     const found = find(idx.full).map((r) => ({ r, idx, parts: partsFor(pt, idx, r.start, r.end), from: r.start }));
     const taken = new Map<number, { a: number; b: number }[]>();
     const cols = o.columns !== false ? columnsOf(pt) : [];
@@ -202,11 +237,11 @@ export async function findOnPages<R extends Range>(engine: Engine | undefined, b
     for (const { r: { start: a, end: b, ...more }, idx: src, parts, from: s } of found.sort((x, y) => x.from - y.from)) {
       const text = src.full.slice(a, b), end = s + b - a;
       if (o.limit !== undefined && hits.length >= o.limit) { hits.truncated = true; break pages; }
-      if (pg === null) pg = await glyphsOf(i + 1);
+      if (lines === null) { const pg = await glyphsOf(i + 1); lines = pg && new Lines(pt, pg); }
       let exact = parts.length > 0;
       const rects = parts.map((p) => {
         const est = estimate(pt, p, e.measureText?.bind(e));
-        const g = pg ? glyphExtent(pt, pg, p) : undefined;
+        const g = lines ? glyphExtent(pt, lines, p) : undefined;
         if (!g) { exact = false; return est; }
         return { x: Math.round(g.x0 * 10) / 10, y: est.y, width: Math.round((g.x1 - g.x0) * 10) / 10, height: est.height };
       });
@@ -810,7 +845,7 @@ export async function ocr(engine: Engine | undefined, fonts: FontProvider, bytes
       if (pt.text.replace(/\s/g, '').length > 40 && !(await writtenOnScan(e, bytes, i + 1, pt).catch(() => false))) { report.push({ page: i + 1, words: 0, skipped: 'page already has text (use force)' }); continue; }
     }
     const r = await e.renderPage(bytes, i + 1, { dpi: o.dpi ?? 300, annotations: false, maxPixels: 5000 });
-    const all = (await e.ocr(r.data, lang)).filter((w) => w.text.trim()), verdict = wellRead(all);
+    const all = (await readWords(e, r.data, lang)).filter((w) => w.text.trim()), verdict = wellRead(all);
     // nothing but guesses: neither shown nor hidden, they would stand in the page as if they were its text. Where a
     // language was chosen the script is known, and a poor reading (vocalised Arabic) still helps to find words.
     const chosenLang = lang.split('+').some((l) => !DEFAULT_LANG.split('+').includes(l));

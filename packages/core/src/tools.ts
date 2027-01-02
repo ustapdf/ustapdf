@@ -4,7 +4,7 @@ import { withPermission } from './ops/seal.js';
 import { z } from 'zod';
 import { describeUnknown, editDistance, unknownArgs } from './argcheck.js';
 import { zipSync } from 'fflate';
-import type { Engine, Rect } from './engine.js';
+import { type Engine, quickLook, type Rect } from './engine.js';
 import type { FontProvider } from './fonts.js';
 import { Workspace, DocEntry } from './workspace.js';
 import { PdfToolError, countSignatures, fromBase64, isIncrementalOf, isPdf, parsePages, tailProblems, toBase64 } from './util.js';
@@ -453,10 +453,11 @@ export const tools: ToolDef[] = [
       // text that copies as garbage (fonts without a character map): a quick look, no OCR. The file is parsed
       // already; a big one that is not (it was decrypted here) is not parsed a second time for this
       const parsed = probe.encrypted ? undefined : probe.parsed;
-      const brokenText = !restricted && !!ctx.engine && (!!parsed || bytes.length < 30e6) && !countSignatures(bytes) && await textenc.hasBrokenText(ctx.engine, bytes, parsed);
+      const look = ctx.engine && quickLook(ctx.engine, 10_000); // a page made to take for ever does not hold up the opening
+      const brokenText = !restricted && !!ctx.engine && (!!parsed || bytes.length < 30e6) && !countSignatures(bytes) && await textenc.hasBrokenText(look!, bytes, parsed);
       // pages without text but with something drawn on them: a scan
       // every page is read (a sample would miss a scan between two pages read); a host that finishes later reads the first ones here
-      const scanned = brokenText ? undefined : await scan.scannedPages(ctx.engine, bytes, info.pageCount, { to: ctx.scanAtOpen });
+      const scanned = brokenText ? undefined : await scan.scannedPages(look, bytes, info.pageCount, { to: ctx.scanAtOpen });
       const name = a.name ?? (a.path ? ctx.files!.basename(a.path) : 'document.pdf');
       const d = await ctx.ws.add(bytes, name, { path: a.path && ctx.files?.resolve ? ctx.files.resolve(a.path) : a.path, origin: ctx.origin, pageCount: info.pageCount, dirty: false, protection }); // opening is not a change
       const sigs = countSignatures(d.bytes);
@@ -466,6 +467,8 @@ export const tools: ToolDef[] = [
         const may = allowedInWords(restricted).filter((w) => !/printed/.test(w));
         r.text += `\n🔒 Restricted by its author: it can be viewed, searched and saved as it is${may.length ? `; ${may.join(', ')}, and it stays protected` : ''}${restricted.copying ? '' : '; its text may not be copied'}. Anything else needs the owner password (decrypt_pdf).`;
       }
+      if (look?.gaveUp.length) r.data = { ...(r.data as object), slowPages: [...look.gaveUp] };
+      if (look?.gaveUp.length) r.text += `\n⚠ Takes unusually long to read: page ${scan.pageRanges([...look.gaveUp].sort((x, y) => x - y))}${look.gaveUp.length >= 5 ? ' and perhaps more' : ''}, with an enormous number of drawing commands. Work on such a page is given up after a minute; the other pages can be used.`;
       if (brokenText) {
         r.text += '\n⚠ Its text copies, searches and extracts as garbage: some fonts do not say which character each code is (e.g. IBM EBCDIC statements, or fonts that write glyph numbers). Next: fix_text_encoding gives them a character map, from the font files where they settle it and otherwise read off the page with OCR; run it before get_text, extract_tables or export_document.';
         r.data = { ...(r.data as object), brokenText: true };
@@ -3143,6 +3146,7 @@ export async function callTool(name: string, rawArgs: unknown, ctx: ToolContext)
     return r;
   } catch (e: any) {
     if (e instanceof PdfToolError) return errorResult(e);
+    if (e instanceof RangeError && /call stack|Invalid (array|string|typed array) length|allocation failed/i.test(e.message)) return errorResult(new PdfToolError(`${name} could not work with this document: its parts refer to each other in a circle, or are nested or repeated beyond measure`, { why: 'the file is damaged, or was made to keep a program busy', next: 'the document is unchanged; repair writes it anew and may help' }));
     // an unexpected failure: usually a PDF construct the library does not handle
     return errorResult(new PdfToolError(`${name} failed: ${e?.message ?? e}`, { why: 'an unexpected problem, often an unusual or damaged structure in this PDF', next: 'the document is unchanged; try the step on fewer pages, or optimize the document first and retry; if it keeps failing, report it with the file at github.com/ustapdf/ustapdf/issues' }));
   }

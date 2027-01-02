@@ -261,6 +261,7 @@ export const ICONS: Record<string, string> = {
   compress_as_images: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
   optimize: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   convert_to_pdfa: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
+  check_quantum_readiness: '<circle cx="12" cy="12" r="1.6"/><ellipse cx="12" cy="12" rx="9.5" ry="3.8" transform="rotate(30 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="3.8" transform="rotate(150 12 12)"/>',
   check_pdfa: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M9 14l2 2 4-4"/>',
   check_accessibility: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="7.3" r="1.3"/><path d="M7.5 10l4.5 1 4.5-1M12 11v3.2l-2.5 3.8M12 14.2l2.5 3.8"/>',
   auto_tag: '<path d="M3 12V4h8l9 9-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>',

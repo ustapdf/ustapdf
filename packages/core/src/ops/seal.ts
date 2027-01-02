@@ -15,6 +15,7 @@
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObject, PDFObjectCopier, PDFParser, PDFRef, PDFStream, PDFString } from '@cantoo/pdf-lib';
 import { PdfToolError } from '../util.js';
 import { mentionsEncrypt } from '../restrict.js';
+import { wholeTable } from './xref.js';
 
 type Enc = (data: Uint8Array) => Uint8Array;
 /** What encrypts the strings and the streams of the object with this number. */
@@ -163,7 +164,7 @@ export async function saveEncrypted(doc: PDFDocument): Promise<Uint8Array> {
   if (!security) throw new PdfToolError('The document is not set to be encrypted');
   await settle(doc);
   encryptStrings(doc, (o, g) => security.getEncryptFn(o, g));
-  return doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false, addDefaultPage: false });
+  return wholeTable(await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false, addDefaultPage: false }));
 }
 
 /** Write a document opened with openSealed() with the protection it came with. */
@@ -185,7 +186,7 @@ export async function saveSealed(doc: PDFDocument): Promise<Uint8Array> {
   const same = (o: number, g: number) => meta instanceof PDFRef && meta.objectNumber === o && meta.generationNumber === g;
   encryptStrings(doc, seal.keys.strings);
   (ctx as any).security = { getEncryptFn: (o: number, g: number): Enc => (same(o, g) ? (d) => d : seal.keys.streams(o, g)) };
-  const out = await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false, addDefaultPage: false });
+  const out = wholeTable(await doc.save({ useObjectStreams: false, objectsPerTick: 5000, updateFieldAppearances: false, addDefaultPage: false }));
   if (seal.scope?.active) allowed.set(out, seal.scope); // the operation may open what it wrote (a second pass)
   return out;
 }

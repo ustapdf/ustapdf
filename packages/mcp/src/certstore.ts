@@ -42,8 +42,15 @@ switch ($env:USTAPDF_CS_OP) {
   'sign' {
     $c = Get-Cert
     $k = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)
-    if (-not $k) { throw 'the certificate has no RSA private key' }
-    $sig = $k.SignHash([Convert]::FromBase64String($env:USTAPDF_CS_DIGEST), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $d = [Convert]::FromBase64String($env:USTAPDF_CS_DIGEST)
+    if ($k) {
+      if ($d.Length -ne 32) { throw 'an RSA key signs a SHA-256 digest here' }
+      $sig = $k.SignHash($d, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    } else {
+      $e = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($c)
+      if (-not $e) { throw 'the certificate has no RSA or ECDSA private key' }
+      $sig = $e.SignHash($d)
+    }
     [Convert]::ToBase64String($sig)
   }
 }

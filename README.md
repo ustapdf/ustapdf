@@ -7,7 +7,7 @@ UstaPDF üç parçadan oluşur. Üçü de aynı PDF motorunu kullanır:
 
 | Parça | Ne işe yarar |
 |---|---|
-| `packages/core` | PDF motoru: 132 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
+| `packages/core` | PDF motoru: 133 araç, ortak araç kaydı (zod şemaları), geri alma/yineleme |
 | `packages/mcp` | MCP sunucusu: Claude Desktop, Claude Code ve MCP destekleyen her istemci için |
 | `apps/editor` | Editör: tarayıcıda veya masaüstü uygulaması (Electron) olarak çalışır, içinde yapay zekâ asistanı vardır |
 
@@ -46,9 +46,13 @@ Ayrıntılı gizlilik metni: [PRIVACY.md](PRIVACY.md).
   - **Uzun süreli doğrulama (LTV, PAdES B-LT/B-LTA):** `add_ltv` sertifika zincirini ve iptal bilgisini (OCSP/CRL) belgenin DSS bölümüne gömer (VRI dahil). İsteğe bağlı olarak arkasından belge zaman damgası ekler.
   - **İmza doğrulama:**
     - İmzalayan, sertifika ve imza zamanı
+    - RSA (PSS dahil), ECDSA (P-256/384/521 ve brainpool) ve Ed25519 anahtarları; Kamu SM'nin Mayıs 2025'ten beri verdiği EC384 e-imzalar da bunların içindedir
+    - Kuantuma dayanıklı imzalar: ML-DSA (FIPS 204) ve SLH-DSA (FIPS 205); sertifika zinciri, iptal kaydı ve zaman damgası da bu yöntemlerle olabilir. PDF standardı bunları henüz tanımlamadığı için CMS kurallarına (RFC 9882, RFC 9814) göre denetlenir
+    - Tanınmayan bir yöntemle atılmış imza için "bozuk" değil "denetlenemedi" denir
     - Zaman damgasının geçerliliği ve hangi sunucudan geldiği
     - LTV verisinin bulunup bulunmadığı
     - Sonraki revizyonlar: yalnızca doğrulama verisi mi eklenmiş, yoksa içerik mi değişmiş?
+  - **Kuantum hazırlığı raporu:** `check_quantum_readiness` belgedeki imza, sertifika, zaman damgası ve şifreleme yöntemlerini listeler; hangilerinin ileride bir kuantum bilgisayarla aşılabileceğini ve ne yapılabileceğini söyler. UstaPDF kuantuma dayanıklı imzaları doğrular ama henüz atmaz.
   - Test ve kurum içi kullanım için kendinden imzalı sertifika oluşturma
   - Belgedeki JavaScript'i ve riskli eylemleri (dosya çalıştırma, form gönderme) yerleri ve tetikleyicileriyle listeleme
   - Temizleme: meta veri, JavaScript ve gömülü dosyalar
@@ -151,7 +155,7 @@ Kaynaktan derlenen sunucuyu kullanmak için yukarıdaki yapılandırmada `npx -y
 ### Yeni sürüm yayımlama (geliştiriciler için)
 
 1. `packages/core`, `packages/mcp` ve `apps/editor` içindeki `version` alanlarını ve `server.json` dosyasını aynı sürüme getirin (`@ustapdf/mcp`'nin `@ustapdf/core` bağımlılığı da).
-2. `git tag v0.6.14 && git push --tags` komutlarını çalıştırın.
+2. `git tag v0.6.15 && git push --tags` komutlarını çalıştırın.
 3. GitHub Actions testleri çalıştırır, paketleri npm'e yayımlar ve Windows, macOS, Linux kurulumlarını bir taslak sürüme ekler. Taslağı GitHub'da gözden geçirip yayımlayın.
 
 Taslak sürüme şunlar eklenir: Windows kurulumları, Microsoft Store paketi (`*-store-x64.appx`), macOS ve Linux kurulumları ve her platform için Claude Desktop eklentisi (`.mcpb`). Test sürümleri için `v0.1.0-beta.3` gibi bir etiket yeterlidir: aynı iş akışı Windows, macOS ve Linux kurulumlarını ve tüm `.mcpb` paketlerini bir taslak ön sürüme (pre-release) ekler; npm'e, MCP kayıt defterine ve Store'a hiçbir şey yayımlamaz. Aynı paketler yerelde de üretilebilir: `npm run mcpb` (bu bilgisayar için `.mcpb`), `npm run dist:store -w @ustapdf/editor` (Store paketi).
@@ -194,7 +198,7 @@ MCP adresi `http://127.0.0.1:7801/mcp`, editör adresi `http://127.0.0.1:7801/` 
 | | `USTAPDF_READ_PAGES`, `USTAPDF_READ_IMAGES=0`, `USTAPDF_READ_MAX_PAGES` | Yapay zekânın okuyabileceğini sınırlar: yalnızca bu sayfalar (örn. `1-3`), sayfa görüntüsü yok, bir çağrıda en fazla N sayfa. Editörde: AI Asistan → **Yapay zekâ neyi okuyabilir?** |
 | | `USTAPDF_TRUST_DIR`, `USTAPDF_TRUST_SYSTEM=1` | İmza doğrulamada güvenilen kök sertifikalar: klasördeki her `.pem/.crt/.cer` dosyası (varsayılan `~/.ustapdf/trust`). Türkiye'deki nitelikli imzalar için Kamu SM köklerini [kamusm.bilgem.tubitak.gov.tr](https://kamusm.bilgem.tubitak.gov.tr) adresinden indirip parmak izlerini oradaki değerlerle karşılaştırarak bu klasöre koyun. `USTAPDF_TRUST_SYSTEM=1` işletim sisteminin web köklerini de ekler. |
 | | `USTAPDF_CERTSTORE=0` | Windows'ta akıllı kart / sistem sertifika deposuyla imzalamayı kapatır. Açıkken `list_signing_certificates` karttaki sertifikaları listeler, `sign_pdf` da `storeCertificate` ile kartla imzalar. Özel anahtar karttan çıkmaz, PIN'i Windows ya da kartın sürücüsü sorar. |
-| | `USTAPDF_PKCS11_MODULE`, `USTAPDF_PKCS11_PIN`, `USTAPDF_PKCS11_SLOT`, `USTAPDF_PKCS11_TOOL` | Akıllı kartla kartın kendi PKCS#11 kitaplığı üzerinden imzalama (Linux ve macOS'ta kartla imzanın yolu; Windows'ta da kullanılabilir). `USTAPDF_PKCS11_MODULE` kart üreticisinin kitaplığının yoludur (ör. AKİS için `libakisp11.so`, OpenSC için `opensc-pkcs11.so`). İşi OpenSC'nin `pkcs11-tool` programı yapar; kurulu olmalıdır (yolu `USTAPDF_PKCS11_TOOL` ile verilebilir). PIN `USTAPDF_PKCS11_PIN` ile verilir ve programa komut satırında değil ortam değişkeniyle iletilir; yanlış PIN ikinci kez denenmez (kart kilitlenmesin diye). Birden çok kart takılıysa `USTAPDF_PKCS11_SLOT` yuva sırasını seçer. Özel anahtar karttan çıkmaz. Yazılım belirteciyle (SoftHSM) denendi; gerçek kartla denenmedi. Yalnızca RSA anahtarlar; masaüstü uygulamasında henüz yok (yalnızca MCP sunucusu ve komut satırı). |
+| | `USTAPDF_PKCS11_MODULE`, `USTAPDF_PKCS11_PIN`, `USTAPDF_PKCS11_SLOT`, `USTAPDF_PKCS11_TOOL` | Akıllı kartla kartın kendi PKCS#11 kitaplığı üzerinden imzalama (Linux ve macOS'ta kartla imzanın yolu; Windows'ta da kullanılabilir). `USTAPDF_PKCS11_MODULE` kart üreticisinin kitaplığının yoludur (ör. AKİS için `libakisp11.so`, OpenSC için `opensc-pkcs11.so`). İşi OpenSC'nin `pkcs11-tool` programı yapar; kurulu olmalıdır (yolu `USTAPDF_PKCS11_TOOL` ile verilebilir). PIN `USTAPDF_PKCS11_PIN` ile verilir ve programa komut satırında değil ortam değişkeniyle iletilir; yanlış PIN ikinci kez denenmez (kart kilitlenmesin diye). Birden çok kart takılıysa `USTAPDF_PKCS11_SLOT` yuva sırasını seçer. Özel anahtar karttan çıkmaz. Yazılım belirteciyle (SoftHSM) denendi; gerçek kartla denenmedi. RSA ve ECDSA (P-256, P-384, P-521) anahtarlar; masaüstü uygulamasında henüz yok (yalnızca MCP sunucusu ve komut satırı). |
 
 ### veraPDF
 
@@ -206,7 +210,7 @@ PDF/A ve PDF/UA doğrulaması için veraPDF kullanılır. veraPDF bir Java progr
 
 ### Neler sunar
 
-- **135 araç** (132 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), kısa metin yanıtı ve görsel sonuçlar bulunur. Bilinmeyen bir parametre sessizce yok sayılmaz, reddedilir. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
+- **136 araç** (133 PDF aracı ve editör köprüsü araçları). Her birinde okuma, yıkıcı ve idempotent ipuçları (annotations), kısa metin yanıtı ve görsel sonuçlar bulunur. Bilinmeyen bir parametre sessizce yok sayılmaz, reddedilir. `render_page` sayfayı modele resim olarak gösterir; isteğe bağlı koordinat ızgarası, arama vurgusu ve bölgeye yakınlaştırma destekler.
 - **Kaynaklar:**
   - `ustapdf://documents`: açık belgelerin listesi
   - `ustapdf://doc/{id}/info`: belge bilgisi
@@ -288,7 +292,7 @@ Asistan, editördeki tüm PDF araçlarını kullanır ve sayfaları görüntü o
 
 - **Sağlayıcılar:** Anthropic (varsayılan), OpenAI, Google Gemini ve OpenAI uyumlu sunucular (Ollama, LM Studio, OpenRouter). Uyumlu sunucuda adres ve model adı yazılır. Güvenlik nedeniyle yalnızca bu bilgisayardaki sunuculara ve `openrouter.ai` adresine bağlanılır.
 - **Önce plan:** asistan belgeyi değiştirecek, kaydedecek ya da dönüştürecek bir iş yapmadan önce hangi araçları hangi sırayla çalıştıracağını listeler ve onayınızı bekler. Geri alınamayan adımlar (karartma, düzleştirme, temizleme) ve dosyaya yazan adımlar ayrıca işaretlenir. Onaylanan planda olmayan bir değişiklik çalıştırılmaz. Yalnızca okuyan araçlar plan gerektirmez; seçenek asistan ayarlarından kapatılabilir.
-- **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 132 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
+- **Küçük ve yerel modeller:** “Yalnızca temel araçlar” seçeneği modele 133 yerine en sık kullanılan 26 aracı verir. Sunucunun bağlam uzunluğunu (context) yüksek tutun.
 - **Claude modelleri:** Claude Opus 5.5 (varsayılan), Sonnet 5.5, Haiku 5.5. Düşünme derecesi (effort) seçilebilir.
 - **Yedek model (fallback) Claude'da açıktır.** Model bir isteği güvenlik gerekçesiyle reddederse, istek sunucu tarafında otomatik olarak uygun bir modelle yeniden denenir. Ekstra bir ayar gerekmez; istemezseniz `apps/editor/src/ai-anthropic.ts` dosyasından `fallbacks` satırını kaldırabilirsiniz.
 
@@ -318,7 +322,7 @@ Sonuç:
 Bunlar bilinçli olarak yapılmadı ya da henüz yapılmadı:
 
 - **Kurum sistemlerinde kabul:** PDF/A çıktısı veraPDF ile denetlenir; UYAP, e-Devlet, KEP ve e-Arşiv sistemlerinin bu dosyaları kabul edip etmediği henüz denenmedi. Deneme belgeleri ve nasıl bildirileceği: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
-- **İmza güveni:** sertifika zinciri, güvenilir kök listelerine (AATL, AB güvenilir listeleri) karşı denetlenmez. Doğrulama yalnızca imzanın bütünlüğünü, zaman damgasını ve LTV verisinin varlığını raporlar. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
+- **İmza güveni:** sertifika zinciri yalnızca sistemin ve sizin eklediğiniz kök sertifikalara (`trustedRoots`, `USTAPDF_TRUST_DIR`) karşı denetlenir; AATL ve AB güvenilir listeleri kendiliğinden kullanılmaz. Kendinden imzalı sertifika belgenin değişmediğini kanıtlar ama kimliği kanıtlamaz; yasal geçerlilik için güvenilir bir sağlayıcının sertifikası (e-imza) gerekir.
 - **PDF/A dönüştürme:** gömülemeyen CID fontları kullanan sayfalar resme çevrilir.
 - **Otomatik etiketleme** sezgisel çalışır. Okuma sırası ve tablo yapısı sayfa düzeninden çıkarılır. Karmaşık sayfa düzenlerinde sonucu bir insanın gözden geçirmesi önerilir. Resimlere yer tutucu alternatif metin konur ve gerçek açıklamanın `set_alt_text` ile yazılması gerekir. Belgenin kendi fontlarından kaynaklanan PDF/UA hataları düzeltilmez; örneğin sembolik TrueType fontta `/Encoding` bulunması.
 - **Metni değiştirme** satır içinde çalışır; paragrafı yeniden sarmaz. Dolu bir satıra çok daha uzun bir metin yazılırsa sonuç notunda uyarı verilir. Bu durumda `redact` ve `add_text` ile paragraf yeniden yazılabilir.

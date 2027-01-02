@@ -558,6 +558,8 @@ async function main() {
     check(!sg.isError && /Signed by/.test(sg.text), `signs through the Windows key API (PowerShell / .NET)${sg.isError ? `: ${sg.text}` : ''}`);
     const vf = await callTool('verify_signatures', {}, ctx);
     check(/1 intact/.test(vf.text) && /Kart Testi/.test(vf.text), 'the store signature verifies');
+    const qr = await call('check_quantum_readiness');
+    check(/RSA 2048 · ⚠ not resistant/.test(qr.text) && /No published attack.*\n.*after 2028/.test(qr.text), `quantum readiness of a signed document: ${qr.text}`);
     check((await callTool('sign_pdf', { storeCertificate: 'yok böyle' }, ctx)).isError, 'an unknown store certificate is refused with the list');
     // the real store can be read (nothing is opened, no PIN)
     const real = await windowsCertStore().list().then((l) => Array.isArray(l), () => false);
@@ -567,6 +569,9 @@ async function main() {
   } else {
     const ls = await call('list_signing_certificates');
     check(/No system certificate store/.test(ls.text), 'no store outside Windows: the tool says how to sign instead');
+    await call('create_pdf', { pages: 1, name: 'q.pdf' });
+    check(/relies on cryptography/.test((await call('check_quantum_readiness')).text), 'quantum readiness of a plain document');
+    await call('close_document');
   }
 
   // ---------------------------------------------------------------- a card through its PKCS#11 library (#9)
@@ -613,6 +618,18 @@ async function main() {
       check(!sg.isError && /Signed by/.test(sg.text), `PKCS#11: signs on the token through pkcs11-tool${sg.isError ? `: ${sg.text}` : ''}`);
       const vf = await callTool('verify_signatures', {}, ctx);
       check(/1 intact/.test(vf.text) && /Kart PKCS11 Testi/.test(vf.text) && /Deneme Kok/.test(vf.text), 'PKCS#11: the signature verifies and carries the chain');
+      // a key on a curve, as cards carry them now
+      sh('openssl', ['genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-384', '-out', `${d}/e8.pem`]);
+      sh('openssl', ['req', '-new', '-key', `${d}/e8.pem`, '-out', `${d}/e.csr`, '-subj', '/CN=Kart EC384/C=TR']);
+      sh('openssl', ['x509', '-req', '-in', `${d}/e.csr`, '-CA', `${d}/ca.pem`, '-CAkey', `${d}/ca.key`, '-CAcreateserial', '-out', `${d}/e.pem`, '-days', '30', '-extfile', `${d}/ext.cnf`]);
+      sh('openssl', ['x509', '-in', `${d}/e.pem`, '-outform', 'DER', '-out', `${d}/e.der`]);
+      sh('softhsm2-util', ['--import', `${d}/e8.pem`, '--token', 'ustapdf', '--label', 'egri', '--id', '03', '--pin', '1234']);
+      sh('pkcs11-tool', ['--module', mod!, '--login', '--pin', '1234', '--write-object', `${d}/e.der`, '--type', 'cert', '--id', '03', '--label', 'egri']);
+      await call('text_to_pdf', { text: 'PKCS#11 ile EC384 imza', name: 'p11ec.pdf' });
+      const se = await callTool('sign_pdf', { storeCertificate: 'Kart EC384' }, ctx);
+      const ve = await callTool('verify_signatures', {}, ctx);
+      check(!se.isError && /1 intact/.test(ve.text) && /ECDSA P-384/.test(ve.text), `PKCS#11: signs with a P-384 key${se.isError ? `: ${se.text}` : ''}`);
+      await call('close_document');
       process.env.USTAPDF_PKCS11_PIN = '9999';
       const bad = await callTool('sign_pdf', { storeCertificate: '01' }, ctx);
       check(bad.isError && /refused the PIN/.test(bad.text) && /not tried again/.test(bad.text), 'PKCS#11: a wrong PIN is refused in words and not tried again');
